@@ -1,0 +1,21 @@
+{
+  "name": "getnotic",
+  "description": "Your personal context engine. Gives Claude Code read-only access to your local GetNotic meeting library on macOS, Windows, or Linux (alpha) via the /getnotic:recall command, the getnotic-cli skill, and a stdio MCP server, and /getnotic:setup to install and set up GetNotic on a Mac with your approval.",
+  "version": "0.1.0",
+  "author": {
+    "name": "stevyhacker",
+    "url": "https://github.com/stevyhacker"
+  },
+  "homepage": "https://www.getnotic.com",
+  "repository": "https://github.com/stevyhacker/getnotic",
+  "license": "GPL-3.0",
+  "keywords": ["meetings", "transcription", "local-llm", "mcp", "privacy"],
+  "commands": ["./Distribution/claude-plugin/commands"],
+  "skills": ["./.agents/skills/getnotic-cli"],
+  "mcpServers": {
+    "getnotic": {
+      "command": "getnotic-cli",
+      "args": ["mcp"]
+    }
+  }
+}

@@ -1,0 +1,16 @@
+# Rust build output
+getnotic-rs/target/
+getnotic-rs/dist/
+getnotic-rs/macos-bridge/.build/
+
+# Swift and Xcode build output
+DerivedData/
+**/.build/
+**/xcuserdata/
+*.xcuserstate
+*.dSYM/
+
+# Local tooling and OS files
+.DS_Store
+.env
+.venv/

@@ -1,0 +1,22 @@
+{
+  "name": "getnotic",
+  "description": "GetNotic meeting recall and setup for Claude Code.",
+  "owner": {
+    "name": "stevyhacker",
+    "url": "https://github.com/stevyhacker"
+  },
+  "plugins": [
+    {
+      "name": "getnotic",
+      "source": "./",
+      "description": "Your personal context engine. Gives Claude Code read-only access to your local GetNotic meeting library on macOS, Windows, or Linux (alpha) via the /getnotic:recall command, the getnotic-cli skill, and a stdio MCP server, and /getnotic:setup to install and set up GetNotic on a Mac with your approval.",
+      "version": "0.1.0",
+      "author": {
+        "name": "stevyhacker",
+        "url": "https://github.com/stevyhacker"
+      },
+      "homepage": "https://www.getnotic.com",
+      "keywords": ["meetings", "transcription", "local-llm", "mcp", "privacy"]
+    }
+  ]
+}

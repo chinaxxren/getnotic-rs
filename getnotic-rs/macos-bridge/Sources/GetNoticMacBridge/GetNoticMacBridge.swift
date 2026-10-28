@@ -1,0 +1,601 @@
+import AppKit
+import ApplicationServices
+import CoreGraphics
+import ImageIO
+import ScreenCaptureKit
+import EventKit
+
+@available(macOS 13.0, *)
+private final class AudioStreamOutput: NSObject, SCStreamOutput, SCStreamDelegate {
+    let ring: UnsafeMutableRawPointer
+    init(ring: UnsafeMutableRawPointer) { self.ring = ring }
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .audio,
+              let format = CMSampleBufferGetFormatDescription(sampleBuffer),
+              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
+              let block = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
+        var length = 0
+        var pointer: UnsafeMutablePointer<Int8>?
+        guard CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: &length, totalLengthOut: nil, dataPointerOut: &pointer) == noErr,
+              let pointer else { return }
+        let channels = max(Int(asbd.mChannelsPerFrame), 1)
+        let samples: [Float]
+        if asbd.mFormatFlags & kAudioFormatFlagIsFloat != 0,
+           asbd.mBitsPerChannel == 32 {
+            let values = pointer.withMemoryRebound(to: Float.self, capacity: length / 4) {
+                Array(UnsafeBufferPointer(start: $0, count: length / 4))
+            }
+            samples = stride(from: 0, to: values.count, by: channels).map { index in
+                let end = min(index + channels, values.count)
+                return values[index..<end].reduce(0, +) / Float(max(end - index, 1))
+            }
+        } else if asbd.mFormatFlags & kAudioFormatFlagIsSignedInteger != 0,
+                  asbd.mBitsPerChannel == 16 {
+            let values = pointer.withMemoryRebound(to: Int16.self, capacity: length / 2) {
+                Array(UnsafeBufferPointer(start: $0, count: length / 2))
+            }
+            samples = stride(from: 0, to: values.count, by: channels).map { index in
+                let end = min(index + channels, values.count)
+                return values[index..<end].reduce(0.0) { $0 + Float($1) / 32768.0 } / Float(max(end - index, 1))
+            }
+        } else {
+            return
+        }
+        let ring = Unmanaged<AudioRing>.fromOpaque(ring).takeUnretainedValue()
+        ring.lock.lock(); ring.samples.append(contentsOf: samples); ring.lock.unlock()
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        audioStreamRunning = false
+        audioStream = nil
+        audioStreamOutput = nil
+    }
+}
+
+@available(macOS 13.0, *)
+private var audioStream: SCStream?
+private var audioStreamOutput: AudioStreamOutput?
+private var audioStreamRunning = false
+private let audioStreamLock = NSLock()
+
+@_cdecl("getnotic_macos_audio_stream_running")
+public func getnotic_macos_audio_stream_running() -> Bool { audioStreamRunning }
+private var statusItem: NSStatusItem?
+private var eventTap: CFMachPort?
+private var eventTapSource: CFRunLoopSource?
+private var keyCallback: (@convention(c) (UInt16) -> Bool)?
+
+private func getnoticIcon() -> NSImage? {
+    guard let image = NSImage(systemSymbolName: "waveform.and.mic", accessibilityDescription: "GetNotic") else {
+        return nil
+    }
+    image.isTemplate = true
+    return image
+}
+
+@_cdecl("getnotic_macos_key_tap_start")
+public func getnotic_macos_key_tap_start(_ callback: (@convention(c) (UInt16) -> Bool)?) -> Bool {
+    keyCallback = callback
+    guard eventTap == nil else { return true }
+    let mask = (CGEventMask(1) << CGEventType.keyDown.rawValue)
+    guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: mask, callback: { _, type, event, _ in
+        guard type == .keyDown, let callback = keyCallback else { return Unmanaged.passUnretained(event) }
+        let key = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
+        return callback(key) ? nil : Unmanaged.passUnretained(event)
+    }, userInfo: nil) else { return false }
+    eventTap = tap
+    eventTapSource = CFMachPortCreateRunLoopSource(nil, tap, 0)
+    if let source = eventTapSource { CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes) }
+    CGEvent.tapEnable(tap: tap, enable: true)
+    return true
+}
+
+@_cdecl("getnotic_macos_key_tap_stop")
+public func getnotic_macos_key_tap_stop() {
+    if let source = eventTapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
+    if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: false) }
+    eventTapSource = nil; eventTap = nil; keyCallback = nil
+}
+
+@_cdecl("getnotic_macos_post_key")
+public func getnotic_macos_post_key(_ key: UInt16) {
+    guard let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true),
+          let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false) else { return }
+    down.post(tap: .cghidEventTap)
+    up.post(tap: .cghidEventTap)
+}
+private var menuCallback: (@convention(c) (UnsafePointer<CChar>) -> Void)?
+
+private final class MenuActionTarget: NSObject {
+    @objc func selected(_ sender: NSMenuItem) {
+        guard let callback = menuCallback else { return }
+        sender.identifier?.rawValue.withCString { callback($0) }
+    }
+}
+private let menuActionTarget = MenuActionTarget()
+
+@_cdecl("getnotic_macos_menu_bar_set_callback")
+public func getnotic_macos_menu_bar_set_callback(_ callback: (@convention(c) (UnsafePointer<CChar>) -> Void)?) {
+    menuCallback = callback
+}
+private let eventStore = EKEventStore()
+
+@_cdecl("getnotic_macos_calendar_access")
+public func getnotic_macos_calendar_access() -> Int32 {
+    switch EKEventStore.authorizationStatus(for: .event) {
+    case .authorized: return 1
+    case .denied, .restricted: return -1
+    default: return 0
+    }
+}
+
+@_cdecl("getnotic_macos_request_calendar_access")
+public func getnotic_macos_request_calendar_access() {
+    if #available(macOS 14.0, *) {
+        eventStore.requestFullAccessToEvents { _, _ in }
+    } else {
+        eventStore.requestAccess(to: .event) { _, _ in }
+    }
+}
+
+@_cdecl("getnotic_macos_calendar_events_json")
+public func getnotic_macos_calendar_events_json() -> UnsafeMutablePointer<CChar>? {
+    guard EKEventStore.authorizationStatus(for: .event) == .authorized else { return copyCString("[]") }
+    let start = Date().addingTimeInterval(-24 * 60 * 60)
+    let end = Date().addingTimeInterval(24 * 60 * 60)
+    let events = eventStore.events(matching: eventStore.predicateForEvents(withStart: start, end: end, calendars: nil))
+    let values: [[String: Any]] = events.map {
+        [
+            "id": $0.eventIdentifier ?? "",
+            "title": $0.title ?? "",
+            "start": $0.startDate.timeIntervalSince1970,
+            "end": $0.endDate.timeIntervalSince1970,
+            "location": $0.location ?? "",
+            "url": $0.url?.absoluteString ?? "",
+            "calendar": $0.calendar?.title ?? "",
+            "notes": $0.notes ?? "",
+            "attendees": ($0.attendees ?? []).compactMap { participant in
+                ["name": participant.name ?? "", "url": participant.url.absoluteString]
+            },
+        ]
+    }
+    guard let data = try? JSONSerialization.data(withJSONObject: values), let json = String(data: data, encoding: .utf8) else { return copyCString("[]") }
+    return copyCString(json)
+}
+
+@_cdecl("getnotic_macos_menu_bar_start")
+public func getnotic_macos_menu_bar_start() -> Bool {
+    let install = {
+        guard statusItem == nil else { return }
+        if let icon = getnoticIcon() {
+            NSApplication.shared.applicationIconImage = icon
+        }
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.button?.image = getnoticIcon()
+        item.button?.imagePosition = .imageOnly
+        item.button?.toolTip = "GetNotic"
+        let menu = NSMenu()
+        menu.addItem(NSMenuItem(title: "GetNotic", action: nil, keyEquivalent: ""))
+        menu.addItem(.separator())
+        let quit = NSMenuItem(title: "Quit GetNotic", action: #selector(MenuActionTarget.selected(_:)), keyEquivalent: "q")
+        quit.identifier = NSUserInterfaceItemIdentifier("quit")
+        quit.target = menuActionTarget
+        menu.addItem(quit)
+        item.menu = menu
+        statusItem = item
+    }
+    if Thread.isMainThread { install() } else { DispatchQueue.main.sync(execute: install) }
+    return true
+}
+
+@_cdecl("getnotic_macos_menu_bar_stop")
+public func getnotic_macos_menu_bar_stop() {
+    let remove = {
+        if let item = statusItem { NSStatusBar.system.removeStatusItem(item) }
+        statusItem = nil
+    }
+    if Thread.isMainThread { remove() } else { DispatchQueue.main.sync(execute: remove) }
+}
+
+@_cdecl("getnotic_macos_menu_bar_recording")
+public func getnotic_macos_menu_bar_recording(_ recording: Bool) {
+    DispatchQueue.main.async {
+        statusItem?.button?.title = recording ? "●" : "L"
+        statusItem?.button?.contentTintColor = recording ? .systemRed : nil
+    }
+}
+
+@_cdecl("getnotic_macos_menu_bar_set_items")
+public func getnotic_macos_menu_bar_set_items(_ json: UnsafePointer<CChar>?) {
+    guard let json, let data = String(cString: json).data(using: .utf8),
+          let items = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return }
+    DispatchQueue.main.async {
+        guard let statusItem else { return }
+        let menu = NSMenu()
+        for item in items {
+            if item["separator"] as? Bool == true { menu.addItem(.separator()); continue }
+            let title = item["label"] as? String ?? ""
+            let id = item["id"] as? String ?? ""
+            let enabled = item["enabled"] as? Bool ?? true
+            let menuItem = NSMenuItem(title: title, action: #selector(MenuActionTarget.selected(_:)), keyEquivalent: "")
+            menuItem.identifier = NSUserInterfaceItemIdentifier(id)
+            menuItem.target = menuActionTarget
+            menuItem.isEnabled = enabled
+            menu.addItem(menuItem)
+        }
+        statusItem.menu = menu
+    }
+}
+
+@_cdecl("getnotic_macos_start_audio_stream")
+public func getnotic_macos_start_audio_stream(_ ring: UnsafeMutableRawPointer?) -> Bool {
+    guard #available(macOS 13.0, *), let ring else { return false }
+    audioStreamLock.lock()
+    if let old = audioStream {
+        audioStream = nil
+        audioStreamOutput = nil
+        audioStreamRunning = false
+        Task { try? await old.stopCapture() }
+    }
+    audioStreamLock.unlock()
+    let semaphore = DispatchSemaphore(value: 0)
+    var started = false
+    let address = UInt(bitPattern: ring)
+    Task {
+        defer { semaphore.signal() }
+        guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+              let display = content.displays.first else { return }
+        let filter = SCContentFilter(display: display, excludingWindows: [])
+        let configuration = SCStreamConfiguration()
+        configuration.capturesAudio = true
+        configuration.excludesCurrentProcessAudio = true
+        configuration.sampleRate = 48_000
+        configuration.channelCount = 2
+        let output = AudioStreamOutput(ring: UnsafeMutableRawPointer(bitPattern: address)!)
+        let stream = SCStream(filter: filter, configuration: configuration, delegate: output)
+        do {
+            try stream.addStreamOutput(output, type: .audio, sampleHandlerQueue: .global(qos: .userInitiated))
+            try await stream.startCapture()
+            audioStream = stream
+            audioStreamOutput = output
+            audioStreamRunning = true
+            started = true
+        } catch {
+            audioStream = nil
+            audioStreamOutput = nil
+            audioStreamRunning = false
+        }
+    }
+    _ = semaphore.wait(timeout: .now() + 10)
+    return started
+}
+
+@_cdecl("getnotic_macos_stop_audio_stream")
+public func getnotic_macos_stop_audio_stream() {
+    guard #available(macOS 13.0, *) else { return }
+    audioStreamLock.lock()
+    let stream = audioStream
+    audioStream = nil
+    audioStreamOutput = nil
+    audioStreamRunning = false
+    audioStreamLock.unlock()
+    Task { try? await stream?.stopCapture() }
+}
+import UserNotifications
+
+private final class AudioRing {
+    let lock = NSLock()
+    var samples: [Float] = []
+    let capacity = 480_000
+}
+
+@_cdecl("getnotic_macos_audio_ring_create")
+public func getnotic_macos_audio_ring_create() -> UnsafeMutableRawPointer {
+    UnsafeMutableRawPointer(Unmanaged.passRetained(AudioRing()).toOpaque())
+}
+
+@_cdecl("getnotic_macos_audio_ring_destroy")
+public func getnotic_macos_audio_ring_destroy(_ handle: UnsafeMutableRawPointer?) {
+    guard let handle else { return }
+    Unmanaged<AudioRing>.fromOpaque(handle).release()
+}
+
+@_cdecl("getnotic_macos_audio_ring_push")
+public func getnotic_macos_audio_ring_push(
+    _ handle: UnsafeMutableRawPointer?,
+    _ samples: UnsafePointer<Float>?,
+    _ count: Int
+) {
+    guard let handle, let samples, count > 0 else { return }
+    let ring = Unmanaged<AudioRing>.fromOpaque(handle).takeUnretainedValue()
+    ring.lock.lock(); defer { ring.lock.unlock() }
+    ring.samples.append(contentsOf: UnsafeBufferPointer(start: samples, count: count))
+    if ring.samples.count > ring.capacity {
+        ring.samples.removeFirst(ring.samples.count - ring.capacity)
+    }
+}
+
+@_cdecl("getnotic_macos_audio_ring_read")
+public func getnotic_macos_audio_ring_read(
+    _ handle: UnsafeMutableRawPointer?,
+    _ output: UnsafeMutablePointer<Float>?,
+    _ capacity: Int
+) -> Int {
+    guard let handle, let output, capacity > 0 else { return 0 }
+    let ring = Unmanaged<AudioRing>.fromOpaque(handle).takeUnretainedValue()
+    ring.lock.lock(); defer { ring.lock.unlock() }
+    let count = min(capacity, ring.samples.count)
+    ring.samples.withUnsafeBufferPointer { source in
+        output.initialize(from: source.baseAddress!, count: count)
+    }
+    ring.samples.removeFirst(count)
+    return count
+}
+
+/// Small C ABI surface for the Rust app. Ownership of returned strings stays
+/// with the caller and must be released with `getnotic_macos_free_string`.
+@_cdecl("getnotic_macos_accessibility_granted")
+public func getnotic_macos_accessibility_granted() -> Bool {
+    AXIsProcessTrusted()
+}
+
+@_cdecl("getnotic_macos_request_accessibility")
+public func getnotic_macos_request_accessibility() -> Bool {
+    AXIsProcessTrustedWithOptions([
+        kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true
+    ] as CFDictionary)
+}
+
+@_cdecl("getnotic_macos_frontmost_bundle_id")
+public func getnotic_macos_frontmost_bundle_id() -> UnsafeMutablePointer<CChar>? {
+    copyCString(NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
+}
+
+@_cdecl("getnotic_macos_frontmost_name")
+public func getnotic_macos_frontmost_name() -> UnsafeMutablePointer<CChar>? {
+    copyCString(NSWorkspace.shared.frontmostApplication?.localizedName)
+}
+
+/// Returns a privacy-filterable snapshot as UTF-8 JSON. Values are intentionally
+/// limited to the focused window and control; no full accessibility tree is read.
+@_cdecl("getnotic_macos_accessibility_snapshot")
+public func getnotic_macos_accessibility_snapshot() -> UnsafeMutablePointer<CChar>? {
+    guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication else {
+        return copyCString("{\"available\":false}")
+    }
+    let element = AXUIElementCreateApplication(app.processIdentifier)
+    var window: CFTypeRef?
+    var focused: CFTypeRef?
+    AXUIElementCopyAttributeValue(element, kAXFocusedWindowAttribute as CFString, &window)
+    AXUIElementCopyAttributeValue(element, kAXFocusedUIElementAttribute as CFString, &focused)
+    let windowElement = window.map { unsafeBitCast($0, to: AXUIElement.self) } ?? element
+    let focusedElement = focused.map { unsafeBitCast($0, to: AXUIElement.self) } ?? element
+    let title = stringAttribute(windowElement, kAXTitleAttribute)
+    let role = stringAttribute(focusedElement, kAXRoleAttribute)
+    let value = stringAttribute(focusedElement, kAXValueAttribute)
+    let secure = stringAttribute(focusedElement, kAXSubroleAttribute) == kAXSecureTextFieldSubrole
+    var textParts: [String] = []
+    var seen = Set<String>()
+    collectText(windowElement, parts: &textParts, seen: &seen, nodes: 0)
+    let object: [String: Any] = [
+        "available": true,
+        "app": app.localizedName ?? "",
+        "bundle_id": app.bundleIdentifier ?? "",
+        "window_title": title ?? "",
+        "focused_role": role ?? "",
+        "focused_value": secure ? "" : (value ?? ""),
+        "focused_secure": secure,
+        "visible_text": textParts.joined(separator: "\n"),
+    ]
+    guard let data = try? JSONSerialization.data(withJSONObject: object),
+          let json = String(data: data, encoding: .utf8) else { return nil }
+    return copyCString(json)
+}
+
+@_cdecl("getnotic_macos_ax_set_focused_value")
+public func getnotic_macos_ax_set_focused_value(_ text: UnsafePointer<CChar>?) -> Bool {
+    guard AXIsProcessTrusted(), let text,
+          let app = NSWorkspace.shared.frontmostApplication else { return false }
+    let appElement = AXUIElementCreateApplication(app.processIdentifier)
+    var focused: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+          let focused else { return false }
+    let element = unsafeBitCast(focused, to: AXUIElement.self)
+    if stringAttribute(element, kAXSubroleAttribute) == kAXSecureTextFieldSubrole { return false }
+    let value = String(cString: text) as CFString
+    return AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, value) == .success
+}
+
+@_cdecl("getnotic_macos_input_monitoring_granted")
+public func getnotic_macos_input_monitoring_granted() -> Bool {
+    CGPreflightListenEventAccess()
+}
+
+@_cdecl("getnotic_macos_request_input_monitoring")
+public func getnotic_macos_request_input_monitoring() -> Bool {
+    CGRequestListenEventAccess()
+}
+
+@_cdecl("getnotic_macos_ax_selected_text")
+public func getnotic_macos_ax_selected_text() -> UnsafeMutablePointer<CChar>? {
+    guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication else { return nil }
+    let appElement = AXUIElementCreateApplication(app.processIdentifier)
+    var focused: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+          let focused else { return nil }
+    let element = unsafeBitCast(focused, to: AXUIElement.self)
+    return copyCString(stringAttribute(element, kAXSelectedTextAttribute))
+}
+
+@_cdecl("getnotic_macos_ax_selection_json")
+public func getnotic_macos_ax_selection_json() -> UnsafeMutablePointer<CChar>? {
+    guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication else { return nil }
+    let appElement = AXUIElementCreateApplication(app.processIdentifier)
+    var focused: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &focused) == .success, let focused else { return nil }
+    let element = unsafeBitCast(focused, to: AXUIElement.self)
+    var raw: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &raw) == .success, let raw else { return nil }
+    var range = CFRange()
+    guard AXValueGetValue(unsafeBitCast(raw, to: AXValue.self), .cfRange, &range) else { return nil }
+    return copyCString("{\"location\":\(range.location),\"length\":\(range.length)}")
+}
+
+@_cdecl("getnotic_macos_ax_set_selection")
+public func getnotic_macos_ax_set_selection(_ location: Int64, _ length: Int64) -> Bool {
+    guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication else { return false }
+    let appElement = AXUIElementCreateApplication(app.processIdentifier)
+    var focused: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &focused) == .success, let focused else { return false }
+    var range = CFRange(location: CFIndex(location), length: CFIndex(length))
+    guard let value = AXValueCreate(.cfRange, &range) else { return false }
+    return AXUIElementSetAttributeValue(unsafeBitCast(focused, to: AXUIElement.self), kAXSelectedTextRangeAttribute as CFString, value) == .success
+}
+
+@_cdecl("getnotic_macos_ax_bounds_for_range")
+public func getnotic_macos_ax_bounds_for_range(_ location: Int64, _ length: Int64) -> UnsafeMutablePointer<CChar>? {
+    guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication else { return nil }
+    let appElement = AXUIElementCreateApplication(app.processIdentifier)
+    var focused: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &focused) == .success, let focused else { return nil }
+    var range = CFRange(location: CFIndex(location), length: CFIndex(length))
+    guard let parameter = AXValueCreate(.cfRange, &range) else { return nil }
+    var raw: CFTypeRef?
+    guard AXUIElementCopyParameterizedAttributeValue(unsafeBitCast(focused, to: AXUIElement.self), kAXBoundsForRangeParameterizedAttribute as CFString, parameter, &raw) == .success, let raw else { return nil }
+    var rect = CGRect.zero
+    guard AXValueGetValue(unsafeBitCast(raw, to: AXValue.self), .cgRect, &rect) else { return nil }
+    return copyCString("{\"x\":\(rect.origin.x),\"y\":\(rect.origin.y),\"width\":\(rect.size.width),\"height\":\(rect.size.height)}")
+}
+
+@_cdecl("getnotic_macos_request_notifications")
+public func getnotic_macos_request_notifications() {
+    UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+}
+
+@_cdecl("getnotic_macos_screen_recording_granted")
+public func getnotic_macos_screen_recording_granted() -> Bool {
+    CGPreflightScreenCaptureAccess()
+}
+
+@_cdecl("getnotic_macos_screen_capturekit_available")
+public func getnotic_macos_screen_capturekit_available() -> Bool {
+    if #available(macOS 13.0, *) {
+        return true
+    }
+    return false
+}
+
+@_cdecl("getnotic_macos_screen_capturekit_has_content")
+public func getnotic_macos_screen_capturekit_has_content() -> Bool {
+    if #available(macOS 13.0, *) {
+        let semaphore = DispatchSemaphore(value: 0)
+        var available = false
+        Task {
+            if let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) {
+                available = !content.displays.isEmpty
+            }
+            semaphore.signal()
+        }
+        _ = semaphore.wait(timeout: .now() + 5)
+        return available
+    }
+    return false
+}
+
+@_cdecl("getnotic_macos_request_screen_recording")
+public func getnotic_macos_request_screen_recording() -> Bool {
+    CGRequestScreenCaptureAccess()
+}
+
+@_cdecl("getnotic_macos_focused_window_id")
+public func getnotic_macos_focused_window_id() -> UInt32 {
+    guard let app = NSWorkspace.shared.frontmostApplication else { return 0 }
+    guard let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID)
+            as? [[String: Any]] else { return 0 }
+    for window in windows {
+        guard let owner = window[kCGWindowOwnerPID as String] as? Int,
+              owner == Int(app.processIdentifier),
+              let layer = window[kCGWindowLayer as String] as? Int,
+              layer == 0,
+              let number = window[kCGWindowNumber as String] as? UInt32 else { continue }
+        return number
+    }
+    return 0
+}
+
+@_cdecl("getnotic_macos_capture_window_png")
+public func getnotic_macos_capture_window_png(
+    _ windowID: UInt32,
+    _ bytes: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>,
+    _ length: UnsafeMutablePointer<Int>
+) -> Bool {
+    guard windowID != 0,
+          let image = CGWindowListCreateImage(
+            .null,
+            .optionIncludingWindow,
+            CGWindowID(windowID),
+            [.bestResolution, .boundsIgnoreFraming]
+          ),
+          let data = CFDataCreateMutable(nil, 0),
+          let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil) else {
+        return false
+    }
+    CGImageDestinationAddImage(destination, image, nil)
+    guard CGImageDestinationFinalize(destination), let source = CFDataGetBytePtr(data) else { return false }
+    let count = CFDataGetLength(data)
+    let output = UnsafeMutablePointer<UInt8>.allocate(capacity: count)
+    output.initialize(from: source, count: count)
+    bytes.pointee = output
+    length.pointee = count
+    return true
+}
+
+@_cdecl("getnotic_macos_free_bytes")
+public func getnotic_macos_free_bytes(_ bytes: UnsafeMutablePointer<UInt8>?) {
+    bytes?.deallocate()
+}
+
+@_cdecl("getnotic_macos_free_string")
+public func getnotic_macos_free_string(_ value: UnsafeMutablePointer<CChar>?) {
+    guard let value else { return }
+    value.deallocate()
+}
+
+private func copyCString(_ value: String?) -> UnsafeMutablePointer<CChar>? {
+    guard let value else { return nil }
+    let bytes = Array(value.utf8) + [0]
+    let result = UnsafeMutablePointer<CChar>.allocate(capacity: bytes.count)
+    bytes.withUnsafeBytes { raw in
+        result.initialize(from: raw.bindMemory(to: CChar.self).baseAddress!, count: bytes.count)
+    }
+    return result
+}
+
+private func stringAttribute(_ element: AXUIElement, _ attribute: String) -> String? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else {
+        return nil
+    }
+    return value as? String
+}
+
+private func collectText(
+    _ element: AXUIElement,
+    parts: inout [String],
+    seen: inout Set<String>,
+    nodes: Int
+) {
+    guard nodes < 320, parts.joined().count < 24_000 else { return }
+    for attribute in [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute] {
+        guard let raw = stringAttribute(element, attribute), !raw.isEmpty,
+              raw.count <= 8_000, seen.insert(raw).inserted else { continue }
+        parts.append(raw)
+    }
+    var children: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &children) == .success,
+          let array = children as? [AXUIElement] else { return }
+    for child in array {
+        collectText(child, parts: &parts, seen: &seen, nodes: nodes + 1)
+        if parts.joined().count >= 24_000 { return }
+    }
+}

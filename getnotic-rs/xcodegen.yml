@@ -1,0 +1,43 @@
+name: GetNotic
+options:
+  minimumXcodeGenVersion: 2.38.0
+  deploymentTarget:
+    macOS: "13.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    PRODUCT_BUNDLE_IDENTIFIER: com.getnotic.GetNotic
+    MACOSX_DEPLOYMENT_TARGET: "13.0"
+fileGroups:
+  - crates
+  - macos-bridge
+  - packaging
+  - scripts
+  - Cargo.toml
+  - Cargo.lock
+targets:
+  GetNotic:
+    type: tool
+    platform: macOS
+    buildToolPath: /bin/bash
+    buildArgumentsString: "scripts/package-macos.sh"
+    workingDirectory: $(SRCROOT)
+    settings:
+      base:
+        PRODUCT_NAME: GetNotic
+        DEVELOPMENT_TEAM: ""
+schemes:
+  GetNotic:
+    build:
+      targets:
+        GetNotic: all
+      preActions:
+        - title: Build Rust macOS app
+          script: "export PATH=\"$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; bash \"$PROJECT_FILE_PATH/../scripts/package-macos.sh\""
+          settingsTarget: GetNotic
+    run:
+      config: Debug
+      executable: dist/GetNotic.app/Contents/MacOS/getnotic
+      workingDirectory: $(SRCROOT)
+    archive:
+      config: Release

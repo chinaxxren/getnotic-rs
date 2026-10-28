@@ -1,0 +1,9 @@
+# GetNotic (alpha). The getnotic package added this file so that
+# `sudo apt upgrade` installs new versions. Your edits are kept on upgrades;
+# add "Enabled: no" to stop updates from this repository.
+Types: deb
+URIs: https://pkg.getnotic.com/apt
+Suites: stable
+Components: main
+Architectures: amd64
+Signed-By: /usr/share/keyrings/getnotic-archive-keyring.gpg

@@ -1,0 +1,1087 @@
+# GetNotic Privacy Policy
+
+Effective: October 26, 2026
+
+GetNotic is a local-first application for macOS, with Windows and Linux in
+alpha. It has no GetNotic account, analytics service, advertising SDK, or
+telemetry backend. The project does not receive your recordings, transcripts,
+summaries, screenshots, prompts, files, email, calendar events, or usage history.
+
+The sections below describe the Mac app. [GetNotic for Linux and
+Windows](#getnotic-for-linux-and-windows) lists where the Windows and Linux app
+differs.
+
+## Data stored on your Mac
+
+GetNotic can store the following under its Application Support directory:
+
+- meeting microphone and system-audio tracks, and an AAC copy of the audio
+  in recordings you import;
+- transcripts, summaries, notes, search indexes, and meeting metadata,
+  including attendee names and emails for calendar-matched meetings and,
+  only when you turn on **Use invitation agendas**, the invitation's agenda
+  with joining details, links, phone numbers, and addresses removed;
+- the names GetNotic added to a meeting's transcription vocabulary;
+- the projects you track in Projects, suggestions you mark **Not a Project**,
+  and the "Where it stands" notes written for tracked projects;
+- downloaded transcription, embedding, speech, and language models;
+- permission-gated app/window activity history;
+- permission-gated visible screen text and encrypted screenshots;
+- encrypted meeting-speaker evidence and voice profiles of the people you
+  name;
+- saved screen moments, optional unencrypted daily-memory and meeting note
+  exports, and optional routine drafts at folders you choose;
+- records of local coding-agent sessions (Claude Code and Codex), a setup
+  choice that is on by default;
+- opt-in Agent Mode sessions and the agent runtime;
+- facts, preferences, goals, and principles you ask Ask to remember about
+  you, encrypted;
+- conversations downloaded from email accounts you connect, encrypted (see
+  **Email** under [Network access](#network-access)); and
+- preferences, diagnostic logs, and encryption keys.
+
+Fresh installs select activity-only day tracking. Visible text and encrypted
+screenshots are opt-in and require the applicable macOS Accessibility and
+Screen Recording permissions. You can switch to accessible text without pixels,
+visual context, or fully off. Pixels are deleted after 14 days by default, and
+captured text, screenshot titles, URLs, and document names follow the same
+retention unless you explicitly choose to keep screen text and metadata forever.
+Activity titles expire on the configured schedule even with that exception;
+app names and duration totals remain. Saved moments remain until you unsave or delete them. Dictation scratch
+audio is deleted after transcription by default. Dictated text is not kept,
+except briefly for learning while **Learn from my dictation** is on (see Personal
+Context below). You can delete an individual
+audio is deleted after transcription by default. Dictated text is kept only as
+the last 10 results for 7 days, encrypted, so you can copy one again (see
+**Recent dictations** below), and briefly for learning while **Learn from my
+dictation** is on (see About you below). You can delete an individual
+meeting in the app or remove the entire GetNotic Application Support directory.
+
+**Read coding agent sessions** is on by default. On a new install, setup shows
+this choice with the other capture choices, and GetNotic reads no session until
+you finish setup. When GetNotic already has microphone access, as after a
+reinstall, setup is skipped and the saved or default choice applies. You can turn it off in
+**Imported recordings.** When you drop an audio or video file onto Meetings or
+choose **Import Recording…**, GetNotic reads the file without changing or
+moving it and saves an AAC copy of its audio as the meeting's system track.
+The meeting is dated from the file and processed like a recorded meeting with
+your current Transcribe and Think choices. Its voices are treated like a call's
+other participants: naming one remembers that voice, and remembered voices can
+name its speakers. Screen memory from the file's time span is not attached to it,
+because the recording was not made on this Mac.
+
+**Sample meeting.** GetNotic includes a short made-up recording with synthetic
+voices. **Try a sample meeting** imports that bundled file the same way, so it
+needs no network access beyond the models you choose to download first. The
+meeting is marked as a sample. Ask, search, and external agents can read it,
+but day memory, digests, people, projects, action lists, Personal Context, transcription
+vocabulary, and note exports leave it out. **Remove sample** deletes it in one
+step, and nothing records that you tried it.
+
+**Read coding agent sessions** is on by default and can be turned off in
+Settings → Day Memory. While it is on, GetNotic reads Claude Code session files
+under `~/.claude/projects`, Codex session files under `~/.codex/sessions` and
+`~/.codex/archived_sessions`, and Codex's `session_index.jsonl` for session
+titles. It never opens the agents' credentials, settings, or databases, and
+never changes their files. From each session it keeps your requests, the
+agent's final report, the project folder name and branch, changed file names,
+and actions parsed from commands the agent ran: commit messages, pull request
+titles and links, merges, releases, pushes, and test runs. Tool output, command
+output, file contents, reasoning, and instructions the agents inject are not
+kept, and detected credentials are redacted. Subagent sessions and sessions in
+folders you exclude are skipped. Sessions that read GetNotic's library through
+its CLI or MCP keep no reply text. Work is saved after ten quiet minutes, joins
+the day digest, and follows the screen-text retention above. The Timeline also
+uses saved records, on this Mac and without a model, to name work sessions by
+project and task, split tracked time by project, and list each session's
+requests, pull requests, and commits. Turning the
+setting off stops reading and keeps saved records; **Delete saved agent
+sessions** removes them and withdraws unedited journals that used them.
+
+Library health reports stay in the library's `diagnostics/health` folder on
+this Mac. Development builds check the previous day each morning; released
+builds check only when you choose **Run Health Check Now**. **Export
+Diagnostics…** writes a zip to a location you choose and sends nothing. It
+contains recent diagnostic logs (which can name apps and calendar meetings),
+health reports, scrubbed capture-test traces, library row counts, and your
+settings with keys, tokens, passwords, and URL credentials removed (settings
+can include exclusion lists and custom prompts). It never includes meeting
+audio, transcripts, notes, screenshots, or screen text. Review the file before
+you share it.
+
+Development and UI-test builds use separate default libraries and Keychain
+namespaces from the release app. Their retention settings do not apply to the
+release library. An explicit storage-root override still selects that folder.
+
+Dream reports and durable work memory record their source dependencies.
+Deleting or correcting those sources retracts dependent facts, including pinned
+entries. Scheduled retention is not a deletion for this purpose: when screen
+text, activity titles, or coding-agent records expire, the Dream reports and
+work memory derived from them remain, so they can outlast the screen-retention
+window. **Clear work memory** under Settings → Overnight review deletes every
+report and all work memory, including pinned entries. After a review, and only
+while agents may read all retained screen history, GetNotic also condenses up
+to three finished weeks or months of reports into one line each, at most once
+a night, kept in the library's
+`dreams/rollups` folder for the agent briefing. It uses the same Think model and
+approved-server rule as the review. A line records which reports it came from:
+deleting or rebuilding one of those reports deletes the line, and Clear work
+memory deletes them all. Older memory without
+source attribution is conservatively retracted when its sources are deleted or
+corrected. If cleanup fails, a durable revocation record blocks that memory
+from further use until cleanup succeeds. Exported copies remain where you saved
+them.
+
+Unchanged, app-generated daily journals are withdrawn when you delete their
+sources: a meeting, a meeting's trimmed boundaries, a captured screen or
+capture range, saved agent sessions, or older captures when you apply a shorter
+retention. Reprocessing a meeting, transcript and action-item edits, saved
+moments, and re-read agent sessions keep the journal, marked out of date, until
+it is regenerated. Scheduled retention is not a deletion for this purpose
+either: like Dream reports, a day's journal outlasts the screen text, titles,
+and agent sessions it was written from, so it can hold text that has since
+expired. Delete a day's journal from the library's `journal` folder to remove
+it. Edited and legacy unsigned journals are user-owned files and remain there
+until you remove them.
+
+**Personal Context** (Settings → Personal Context) holds what you tell Ask to remember
+about yourself: messages that start with "Remember …" in Ask or Quick Recall,
+and items you add there. With **Learn about me from my meetings and work**
+(on by default, part of the overnight review) it also learns about you.
+After each review, GetNotic sends your own words from that day to your Think
+model. That means your transcript lines from meetings, the requests you
+typed to Claude Code or Codex (only while **Read coding agent sessions** is
+on), the questions you asked in Ask, and, only with **Learn from my
+dictation** on, what you dictated into other apps. Only lines with first-person words
+such as "I" or "my" are sent, at most 40 lines (15 of them typed) and 6,000
+characters, plus what Personal Context already holds. Other speakers' lines
+are never sent. Microphone speech counts as yours while **My microphone is
+me** is on, or when you confirmed the voice; echo and overlapping speech never
+count. When your microphone picked up several voices, only a clearly dominant
+one is used, and none if no voice dominates. This follows the same
+approved-server rule as the overnight review. Up to three items a night come
+from this. Each day is read once: when the overnight review is rebuilt for a
+day, GetNotic reads it again only if your lines from that day changed. Facts and goals from meetings are saved and
+used without review. Preferences, and anything learned from what you typed
+or dictated, wait for you to keep or dismiss them. A goal or project the overnight
+review's work memory has kept for two weeks, and seen in the last week, is
+also suggested for review; that step makes no model call. Principles and
+values are never learned. Each learned item must come from one of your lines, shows
+that line, and is labelled as learned wherever it is used. When the model
+words an item in another language than your line (for example an English
+item from a Serbian line), GetNotic compares their meaning with its local
+embedding model, which needs semantic search. Nothing is downloaded for
+this, and nothing leaves your Mac. An item it isn't sure of waits for your
+review even if it is a fact or goal. An item is removed when what it came
+from no longer has the line it quotes: the meeting is deleted, or the line is
+corrected or attributed to someone else; the day's saved agent sessions are
+deleted; the work-memory item is gone; or the Ask conversation is deleted.
+Other changes to the same meeting or day keep it. The exception is an item
+you chose to keep with **Keep Even If the … Is Deleted**. Forgetting a learned item, or dismissing a
+suggestion, keeps a one-way hash for 180 days so the same text isn't
+learned again. Unreviewed suggestions are dropped after 14 days.
+
+The items are AES-GCM encrypted with the same per-install key as
+saved Ask conversations, in the library's `memory` folder. Each Ask question
+includes the relevant items in its prompt to your Think model, which may be
+an approved remote server. A question limited to some sources or days gets
+only items you stated, not learned ones.
+The answer lists the items it was given. External agents can read only items
+you mark **Share with agents**, and only while the separate personal-context
+grant described under External-agent access is on. Agent Mode, Autocomplete,
+notes, exports, and diagnostics never get them.
+Turning off **Remember what I tell Ask** stops saving and using them and
+keeps what is saved; **Forget**, **Forget everything…**, or Undo on the Ask
+reply deletes them. Deleting the conversation a "Remember …" message came
+from keeps the item. Like conversations, they have an independent lifetime.
+
+**Learn from my dictation** is off by default and needs the learning setting
+above. While it is on, GetNotic keeps the words you dictate into other apps
+until that night's learning pass reads them, and never more than two days.
+It keeps only what you spoke, never a Compose draft, and only when the text
+was pasted into a field it could identify. Excluded apps and websites,
+private and incognito windows, password fields, GetNotic itself, and browser
+pages whose address it can't read are skipped. To check that, it reads the
+window title and page address once, right after the paste, and keeps neither.
+Card numbers and IBANs are redacted first. At most 200 dictations are kept,
+in `memory/dictation-for-learning.json.enc`, encrypted with the same key as
+Personal Context. The learning pass deletes them once it has read their day; a
+dictation that is also a request you sent to a coding agent is read only
+once. Items found there always wait for your review and stay until you
+forget them, since the dictated words are already gone. Turning the setting
+off, or Forget everything, deletes what is kept.
+
+Saved Ask conversations and Agent history also
+have independent lifetimes: delete conversations in Ask or use **Clear saved
+Agent history**. Source expiry does not erase text already copied into those
+conversations. Daily-memory exports, meeting note exports, and routine outputs
+remain in your chosen folders until removed; deleting a meeting does not delete
+its exported note. Disabling these features stops future runs; it does not
+delete those existing copies.
+
+Browser meeting detection checks the Meet document URL and call controls through Accessibility. When the controls cannot be read, it checks whether the call's window and tab are still open by their titles. These transient lifecycle checks do not retain page text, participant names, or pixels, and the call tab's title is kept in memory only. Calendar entries and browser audio alone cannot authorize automatic recording. Reviewed meeting boundaries limit derived transcripts and summaries while preserving original audio.
+
+An authorized browser recording continues when call observation is unavailable,
+including a temporarily missing browser host. It stops when you press Stop or
+when GetNotic positively verifies the call ended or its bound tab closed. The
+recording UI keeps the uncertainty visible. Capture is scoped to an application
+process, not reliably to one tab, so continuing browser capture may include
+other tabs playing audio in that process. A replacement browser host must verify
+the same call before recovery attaches; uncertainty does not authorize another
+app, a global audio tap, or a new automatic recording. Microphone-only recording
+never acquires system audio through recovery.
+
+Recordings also keep local PCM recovery checkpoints, manifests, and capture-health
+reports beside the original tracks. These follow the meeting's deletion rules
+and never bypass exclusions or permission revocation. Complete duplicate audio
+is removed only after the primary file is verified; incomplete recovery keeps
+its surviving sources. Reopening the app can repair existing media but does not
+restart recording from recovery metadata. Reviewed and legacy boundaries stay
+in place until you explicitly rebuild a different range.
+
+GetNotic does not read Google Meet participant names or speaking activity.
+Earlier versions offered an off-by-default **Meeting speaker identification**
+setting that did; it has been removed. Files it left behind are deleted
+automatically, while names you already applied to transcripts remain.
+
+Compact speaker evidence, such as voice samples from the microphone and the
+call audio and unaccepted name suggestions, is AES-GCM encrypted with a per-install Keychain key. It expires
+under the screen retention period, even when capture is disabled. Applied
+names, user corrections, suppression choices, and the audio-turn anchors needed
+to remember those choices remain with the meeting. Deleting meeting speaker
+evidence keeps those choices.
+
+GetNotic always remembers the speakers you name. When you name a speaker,
+whether they spoke into this Mac's microphone or on a call, enough clear speech
+enrolls an encrypted local voice profile for that person, and saving the same
+name again adds to the same profile when the voice agrees. Remembering includes
+the other participants of your calls, who are not asked. A call voice is
+recognized from its average over many speaking turns; when it closely matches
+one remembered person and no other, GetNotic names the speaker automatically,
+and you can undo or correct the name in the transcript. Microphone voices are
+only suggested. Names you gave before this, including names saved in
+transcripts, are learned once in the background by analyzing those meetings'
+call audio on this Mac. Meetings from the last two weeks then show the voices
+they recognize, and **Apply Names** names them as if you had; a saved
+transcript is never renamed in the background, and a name you gave is never
+replaced. The sample meeting's synthetic voices
+are never remembered or matched.
+
+The profile stores bounded speaker vectors with their source recording and
+confirmation, not audio clips; a call voice keeps one average vector per
+meeting. Automatic names never train profiles. Profiles remain until forgotten
+or their source contributions are removed. Correcting a name revokes the
+previous contribution, and deleting a meeting revokes its contributions.
+Settings offers Rename, Forget, and Clear all controls. Cleanup failures are
+reported instead of claiming deletion.
+
+Speaker evidence, suggestions, vectors, and profile identity links do not enter
+search indexes, normal exports, CLI/MCP results, or inference prompts. An applied
+display name is part of the transcript and follows its existing export and
+approved remote-inference settings. Correcting a name does not automatically
+send a new request to a remote model; existing summaries have a refresh action.
+
+## Network access
+
+Core recording and local inference do not require a GetNotic-operated server.
+The app may make these outbound connections:
+
+- **Models:** model metadata and model files from Hugging Face or a model
+  publisher's download host. Selected first-use models can download
+  automatically; other downloads start when you request them.
+  If you choose HF-Mirror (hf-mirror.com) or ModelScope (modelscope.cn) under
+  Settings → Models, Hugging Face model files download from that source
+  instead, falling back to Hugging Face; with ModelScope, GetNotic also reads
+  ModelScope's file listings to find files identical to the pinned ones. Files
+  from every source are checked against the size and SHA-256 that GetNotic pins
+  before they are used. Browse Hugging Face still searches huggingface.co.
+  Nemotron speaker diarization, the default on fresh installs, downloads its
+  pinned CoreML model on first use. With Qwen3-ASR, or a transcription server
+  that does not return word times, speaker separation also downloads a pinned
+  Qwen3 forced aligner (about 1 GB) that times each word; alignment and speaker
+  processing remain on this Mac. Remembering voices also uses the local
+  Pyannote models, which download on first use like the speaker models.
+- **Updates:** the public GitHub Releases appcast and a signed update. Automatic
+  checks are enabled for new installs and can be disabled in Settings; you can
+  also run a manual check.
+- **Email (optional):** nothing is read until you connect an account under
+  Settings → Personal Context → Email, after a notice that says what is read. GetNotic
+  signs in to Google with its own OAuth client, which has no secret: Google's
+  consent page opens in macOS's sign-in sheet and returns only to GetNotic. If
+  you import your own Google Cloud client instead, its id and secret are kept
+  in the Keychain and the sign-in opens in your browser, returning to a
+  listener on `127.0.0.1` that accepts only that redirect. Either way GetNotic
+  asks only for Google's read-only Gmail permission (`gmail.readonly`), never
+  sees your password, and keeps the session tokens in the Keychain. While the
+  app runs it checks `gmail.googleapis.com` for new mail at launch, every
+  three hours, after 06:00 each day, and 30 minutes before a meeting with
+  attendees. To find conversations with people on your calendar, it searches
+  your mailbox for their addresses; those searches go only to Google. What it
+  downloads, how it is stored, and how it is deleted is under
+  [Email from Gmail](#email-from-gmail).
+- **Optional remote inference:** an Ollama or OpenAI-compatible URL that you
+  configure. Loopback URLs stay on your Mac. Before a non-loopback server can
+  receive meeting, workday, Personal Context, or agent context, GetNotic requires
+  approval for that exact origin. Native inference requests may redirect only within that
+  origin; Agent inference rejects redirects entirely. Configure the final
+  endpoint URL when a server redirects. The operator of that server controls
+  its privacy terms.
+  When the URL is Anthropic's API (`api.anthropic.com`), Think uses its
+  Messages API and marks the system prompt and supplied context for prompt
+  caching, so Anthropic keeps those prompt prefixes for about five minutes to
+  answer a repeated request at its cache rate. For Claude models that support
+  it, GetNotic also opts into Anthropic's server-side fallback: a request the
+  selected model declines under Anthropic's safety policies may be answered by
+  another Claude model that Anthropic chooses. Agent Mode reaches the same
+  origin through Anthropic's OpenAI-compatible endpoint.
+  Before writing meeting notes with an approved OpenRouter origin, GetNotic
+  also reads the selected model's published endpoint list from that origin to
+  learn its context window. That request carries only the model id, with no
+  API key or content, and the answer is kept in local preferences. With any
+  other OpenAI-compatible server allowed for inference, GetNotic reads that
+  server's model list for the same purpose, at most once a day (from
+  Anthropic's API, only the selected model's entry); for a server
+  on this Mac it may also read llama-server's settings or LM Studio's details
+  for the selected model. These requests carry the API key you configured,
+  which the server already receives with every inference request, and no
+  content. The answer is kept in local preferences. To offer
+  the reasoning levels a model accepts, GetNotic reads OpenRouter's public
+  model list from that approved origin at most once a day, or asks an allowed
+  Ollama server for the selected model's capabilities. These requests carry
+  no API key or content; the Ollama one names only the model.
+  Meeting notes sent to an approved server can include the calendar title,
+  invited participants' names, titles of documents on screen during the call,
+  and, when enabled, the invitation agenda; each has its own setting.
+  Follow-up drafts and pre-meeting briefs are written only by an on-device
+  Think model. A tracked project's "Where it stands" note uses the Think model
+  you chose: **Write Note** or **Update** sends the project's names, the lines
+  of its ten most recent meetings that name it, the decisions and open actions
+  that name it, and its overnight review notes.
+  The same origin approval covers scheduled daily summaries and overnight Dream
+  runs, which may send activity titles, captured screen text, meeting evidence,
+  saved coding-agent session records, and retained Dream memory without a
+  prompt each time. It also lets opening a tracked project write its note when
+  the note is missing or older than its evidence. Missed runs catch up
+  for at most the last seven days. Changing or revoking the server approval
+  cancels pending scheduled work.
+- **Optional autocomplete server:** Autocomplete runs on this Mac unless you
+  choose Think's server or another OpenAI-compatible server under Settings →
+  Models → Autocomplete. A server on a loopback address keeps your typing on
+  this Mac. Any other server receives typing only after you approve its exact
+  origin for autocomplete there; an approval for Think does not cover
+  autocomplete, and one for autocomplete does not cover Think. Choosing and
+  approving a server is your consent to send it what autocomplete uses, so
+  your Settings → Writing choices apply as set. While you type where
+  autocomplete can suggest, each request sends the text before the caret,
+  your writing profile (name, style, languages, and notes), the API key you
+  configured, and whichever of these you have turned on: the app and window
+  title, the clipboard, visible text above the field, focused-window text,
+  meeting and work memory, screen-derived memory, and learned examples.
+  Settings → Writing → Context names the server they go to. Secure fields and
+  excluded apps and sites are never read. A server on the internet must
+  use HTTPS. A server on your own network (a private, link-local, or Tailscale
+  address, or a `.local`, `.home.arpa`, `.ts.net`, or single-label name) may
+  use plain HTTP once approved, and Settings warns that GetNotic does not
+  encrypt that traffic. macOS asks for Local Network access the first time
+  GetNotic reaches such a server. Requests use raw text completion, or the
+  server's chat endpoint for hosted chat APIs and for a server that answers
+  that it has no raw route; a request that fails or times out is not
+  repeated, except that a chat reply the model spent entirely on reasoning
+  is asked once more of the same server, with room for that reasoning.
+  With OpenRouter, the provider data policy chosen for Think applies. The
+  operator of that server controls its privacy terms.
+- **Optional transcription server:** Transcribe can use a speech-to-text
+  server you choose in Settings → Models → Transcribe, such as OpenAI, Groq,
+  OpenRouter, or whisper.cpp on another computer, instead of a model on this
+  Mac. It is off unless you select it. GetNotic then sends that server audio:
+  each meeting track, imported recordings included, as WAV clips of at most
+  30 seconds cut at pauses,
+  dictation recordings, the live preview while recording when you turn it on,
+  and the Transcribe model check's built-in spoken sample. Each clip carries
+  the model id, the language hint, and the transcription vocabulary, including
+  names added from your calendar, related meetings, and projects. The server
+  returns text. For a meeting track with several voices, MAI-Transcribe-2,
+  Gemini 3.5 Transcribe, and Whisper large-v3 turbo on OpenRouter are also
+  asked when each word was spoken in the clip, and GetNotic matches those words
+  to voices without the word aligner; other servers are asked for text only,
+  and the aligner times their words on this Mac. Speaker
+  separation, speech detection, echo cancellation, and voice profiles still run
+  on this Mac. A loopback server stays on your Mac.
+  Any other origin needs its own approval to receive audio, separate from the
+  Think server approval: approving one never approves the other. Internet
+  servers require HTTPS. A server on your own network (private and link-local
+  addresses, including USB networking, `.local` names, and Tailscale
+  `100.64.0.0/10` addresses or `.ts.net` names) may use plain HTTP, and
+  Settings warns that audio then crosses that network unencrypted. Requests
+  may redirect only within the approved origin. An API key you enter is kept
+  in the Keychain and sent only to that server; if you enter none and the
+  server's origin matches the Think OpenAI-compatible server, Think's key is
+  used. Once approved, recordings are transcribed automatically after each
+  meeting without a prompt each time. Revoking the approval in Settings →
+  Models, or choosing an on-device model, stops audio uploads; meetings then
+  wait for transcription. The operator of that server controls its privacy
+  terms and what it keeps.
+- **Optional subscription plans:** Think can run on your own ChatGPT or Claude
+  plan instead of an API key. Each plan is set up and approved where you
+  choose the Think model (Settings → Models → Think), separately from any
+  API-server approval for the same company; signing in alone sends no
+  content, and an approval takes effect only when you choose Use model. Once approved, the plan receives
+  the same Think context described above, including scheduled daily summaries
+  and Dream runs, and the provider's terms for your account apply to it.
+  Requests count toward that plan's usage limits; when a limit is reached,
+  requests stop with a message and are never moved to another provider.
+  Agent Mode can use the ChatGPT plan but not the Claude plan; follow-up
+  drafts and pre-meeting briefs don't use a plan.
+  - **ChatGPT plan** uses OpenAI's Sign in with ChatGPT for open-source apps.
+    Sign-in opens `auth.openai.com` in your browser and returns to a listener
+    on `127.0.0.1` that accepts only that redirect. GetNotic receives your
+    name, email, and an OpenAI account id, never your password or ChatGPT
+    conversations, and stores the session tokens, its app registration, and a
+    random per-Mac id in the Keychain. Think requests go to OpenAI's Responses
+    API at `api.openai.com` with storage turned off; listing your plan's models
+    sends only the token. Agent Mode tasks reach the same API through a relay
+    GetNotic runs on `127.0.0.1` for each task: the agent runtime sends its
+    requests there with a random key for that task, and GetNotic adds the plan
+    token, so the runtime and the commands it runs never hold your ChatGPT
+    tokens. Those requests carry the task's conversation, attached context, and
+    tool results, as with any Agent Mode model. Signing out asks OpenAI to
+    revoke the session and clears its tokens; you can also disconnect GetNotic
+    in ChatGPT settings.
+  - **Claude plan** runs the Claude Code you installed and signed in to
+    yourself (`claude -p`), unmodified. GetNotic never reads, stores, or
+    forwards your Claude credentials and never offers a Claude login of its
+    own. Each request runs in an empty temporary folder with Claude Code's
+    tools, MCP servers, settings files, and customizations turned off, and
+    without saving a session, so the prompt is not written to
+    `~/.claude/projects`. Content goes to Claude Code over stdin and a
+    private temporary file, never in its command line; the folder is deleted
+    afterwards. Claude Code then sends the request to Anthropic. To show
+    whether it is signed in, GetNotic runs `claude auth status`, which reports
+    the account email and plan without credentials. Claude Code's own
+    telemetry and data settings apply to the requests it sends.
+- **Optional Agent Mode:** enabling Agent Mode downloads its pinned runtime.
+  Commands you approve can read files or access the network with your macOS
+  user permissions; their destinations and data handling are outside
+  GetNotic's control. Files and meetings you explicitly attach are read locally
+  and included when you send; saved screen moments additionally require the
+  current screen-memory grant and include retained text and notes, never pixels.
+  Attached context goes to the task's displayed inference destination and is
+  retained in its local conversation history. Drafts, queued messages, and
+  attachment references are also saved locally. Archiving preserves this data;
+  **Clear saved Agent history** deletes conversations and task metadata.
+  New tasks default to a working folder outside the private library. Raw reads
+  of protected library/runtime files enter the tool-approval flow even when
+  a broader parent folder is selected; the selected approval mode still applies.
+  Existing tasks rooted inside the private
+  library remain readable but cannot run. Shell commands whose complete text
+  cannot be reviewed are rejected.
+
+Those services receive normal connection metadata such as your IP address and
+request headers. GetNotic does not add an advertising identifier and does not
+use those requests to track you.
+
+GetNotic's own automated tests send only synthetic fixture text to remote
+model providers, from the project's CI; they never use a user's library.
+
+## Email from Gmail
+
+This section is GetNotic's disclosure for data it receives from Google APIs.
+GetNotic's use and transfer to any other app of information received from
+Google APIs will adhere to the [Google API Services User Data
+Policy](https://developers.google.com/terms/api-services-user-data-policy) and
+the [Google Workspace API User Data and Developer
+Policy](https://developers.google.com/workspace/workspace-api-user-data-developer-policy),
+including the Limited Use requirements.
+
+- **What GetNotic reads.** With the read-only Gmail permission, GetNotic reads
+  your Gmail address and its verified "Send mail as" addresses, Gmail's
+  record of what changed since the last check, the headers and labels of
+  threads that match its searches, and the text of conversations that
+  qualify: ones you wrote in (Gmail's Sent label), and ones where someone on
+  your calendar in the last 90 or next 14 days takes part and the mail isn't
+  bulk mail (Gmail's Promotions, Social, Updates, and Forums tabs, mailing
+  lists, and automated senders). It never reads Spam, Trash, or Drafts or the
+  contents of attachments, whose names, types, and sizes it keeps. HTML mail is
+  turned into text without loading images, tracking pixels, or links. Google
+  refuses any change to your mail under this permission, so GetNotic can't
+  send, delete, label, or mark mail as read.
+- **How it is used.** Only for features you see in GetNotic on your Mac. Today
+  that is the account list and its status in Settings; nothing else reads the
+  downloaded mail yet, not search, Ask, briefs, Dream reviews, Personal
+  Context, exports, model prompts, or the CLI and MCP. Before a feature such as
+  a meeting brief uses your mail, this policy will describe it and GetNotic
+  will ask you.
+- **Where it is kept.** Only on your Mac: each conversation is sealed with
+  AES-GCM, using a key kept in your macOS Keychain, in `email/` in the
+  library, and the sign-in tokens are kept in the Keychain. GetNotic has no
+  server, so nothing is uploaded anywhere.
+- **Who receives it.** No one. GetNotic doesn't transfer or sell Gmail data to
+  the GetNotic project, advertisers, data brokers, AI providers, or anyone
+  else; doesn't use it for advertising or to decide credit-worthiness; and
+  doesn't let any person read it. It is never used to develop, improve, or
+  train AI or machine-learning models. Text from your mail is not sent to
+  remote AI models; if that ever becomes an option, it will be off until you
+  turn it on for that feature.
+- **How long it is kept, and deleting it.** Messages older than 90 days are
+  deleted automatically, and mail you trash, delete, or that stops
+  qualifying is removed at the next check. **Disconnect** deletes that
+  account's mail and tokens on your Mac at once, then asks Google to revoke
+  GetNotic's access; you can also remove it at
+  [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
+  Deleting GetNotic's library folder removes all downloaded mail.
+
+## Permissions
+
+GetNotic asks only for permissions needed by enabled features. macOS does not
+grant optional permissions until you approve them:
+
+- Microphone and system audio for recording meetings.
+- Calendar access for meeting detection, titles, local speaker-name
+  suggestions, and names used as transcription vocabulary and meeting-notes
+  context. The separate, off-by-default **Use invitation agendas** setting
+  also reads the invitation's notes, keeps only the agenda text, and saves it
+  with calendar-matched recordings; agendas already saved stay with their
+  meeting until it is deleted. Attendee emails remain in meeting metadata, are
+  deleted with the meeting, and are never added to transcripts, exports, CLI
+  or MCP results, or model prompts. On this Mac they help recognize the same
+  person across meetings in People, where they are never shown, and, once you
+  connect email, choose which mail conversations GetNotic downloads. When an
+  attendee has no display name, People uses the name suggested from a company
+  address ("dragan@…" becomes "Dragan"); the address itself is not shown.
+- Accessibility for browser-meeting detection, Autocomplete (the Cotyping
+  engine), dictation insertion, selection actions, visible-text context, and
+  approved agent interaction.
+- Screen Recording when visual screen context is selected. Meeting-speaker
+  observation uses Accessibility only and does not require Screen Recording.
+  When it is already granted, Autocomplete also uses it to place suggestions
+  in fields that report no caret position and to read the focused window's
+  text (see below); it never asks for it.
+
+On a fresh install, GetNotic asks through a notification before it records a
+detected meeting. You can switch to automatic recording or turn auto-record
+off. You are responsible for informing participants and obtaining any consent required
+before recording other people.
+
+## External-agent access
+
+The bundled `getnotic-cli` and MCP interface are read-only. They refuse library
+access unless you explicitly enable Agent Access under Settings → Privacy.
+Meeting access includes action items with your saved corrections and a People
+view of names, open actions, decisions, and shared meetings; it never
+includes attendee email addresses. An
+enabled external tool runs as your macOS user, so only connect tools you trust.
+Screen-memory MCP tools require a second, independent toggle and a history
+profile: today, the rolling last seven days, or all retained history. They
+expose captured text, window/app activity, timestamps, and capture metadata,
+but never decrypted screenshot pixels or screenshot file paths. Queries are
+clamped to the granted period and out-of-scope ids appear missing. Enabling
+meeting access does not enable screen-memory access, or vice versa. A connected
+MCP client may transmit tool inputs and results under that client's own privacy
+terms.
+
+**Allow external agents to read what I shared about myself** is a third,
+independent grant, off by default. It covers only the Personal Context items you mark
+**Share with agents**. Neither meeting nor screen access implies it, and Agent
+Mode's own session access doesn't either. While it is on, GetNotic keeps a
+plaintext copy of exactly those items, with their kind, text, and dates, in the
+library's `control/personal-context.json` (mode 0600) so the CLI can read them
+without the encryption key. The copy is rewritten whenever you edit, unshare,
+or forget an item. It is deleted when you turn the grant off, and when GetNotic
+can't read Personal Context. `get_personal_context` and `getnotic-cli personal-context`
+return at most 12 items, the most relevant to the agent's stated task.
+
+`get_briefing` and `getnotic-cli brief` give an agent one short overview to
+start a session with. With every grant off they still answer, but say only
+which grants are off and how to turn them on, not how much the library holds.
+Each other part needs the grant that covers its source. Shared Personal Context
+items need the personal-context grant. The meeting count, the newest meeting's title, and
+your own open action items need meeting access. Current projects and goals from
+the overnight review need meeting access for meeting sources and screen access,
+within its history profile, for screen, activity, and digest sources; entries
+without source records are left out. Recent Claude Code and Codex session
+titles, projects, and pull-request counts need screen access and cover at most
+the last seven days. The review timeline, a sentence or two per recent day and
+one line per earlier week and month, needs both meeting and screen access and
+stays within the screen history profile. While a deletion is still being
+cleaned up, work memory and the timeline are left out.
+
+Another separate toggle, **Allow external agents to change GetNotic settings**,
+lets `getnotic-cli config`, `status`, and `open` read and change your GetNotic
+settings in the running app, and open Settings at a setting. They talk to the app
+over a local socket in the library's private `control/` folder that exists only
+while the toggle is on and accepts only your macOS user. Settings can include
+your writing profile, digest instructions, and folder paths; server URLs are
+shown without user names, passwords, or query strings, and API keys are never
+returned. An agent can change preferences and narrow what GetNotic captures or
+sends, for example turn capture off or add an exclusion. A change that would
+widen it, such as turning on capture, a data source, autocomplete, or dictation,
+approving a server, removing an exclusion, or changing retention, waits for you:
+GetNotic posts a notification (or opens its approval window when notifications
+are off) and shows a card naming the program that asked and every change in the
+request, with lists showing each entry added or removed. Nothing changes unless
+you click Approve, which applies only the changes the card shows. If your settings
+change while it waits so that approving would allow more, the card shows the new
+changes and asks again. Requests expire after five minutes. A shorter retention policy shows the same cleanup review as Settings,
+and approving deletes only what it lists. `getnotic-cli secret set` can save an
+API key, also only after you approve it; the card shows the key's last four
+characters, and keys are never read back. Each change is recorded, with the
+program that made it, in the library's `diagnostics/settings-changes.jsonl` and
+listed under the toggle with Undo. Turning the toggle off declines every request
+still waiting. When GetNotic is not running, these commands start it in the
+background, which also starts the capture and schedules you have turned on.
+
+An agent setting GetNotic up for you can ask for this access with
+`getnotic-cli setup start`. The CLI leaves a short-lived request in the
+library's `control/` folder, and GetNotic shows it in a window that names the
+program that asked. Only clicking Allow turns access on. Read access to the
+meeting library or screen memory appears as separate boxes, off unless you
+tick them, and Don't Allow leaves everything off. With access, the agent can
+also choose a model preset (which downloads models), show you macOS permission
+prompts, set launch at login, and restart GetNotic when macOS needs it. The
+permissions themselves are always yours to grant.
+This toggle grants no meeting-library, screen-memory, or personal-context
+access, and none of those grants it.
+
+**Open in Claude** and **Open in Codex**, in a meeting's More menu, start a new
+conversation in that installed app with the meeting's title, summary, and as much
+of its transcript as fits already typed into the composer. GetNotic hands the
+text only to that app on this Mac; it is sent only if you press Send there, under
+that app's privacy terms. This does not enable Agent Access.
+
+**Open in Claude Code** and **Open in Codex**, in an action item's menu on the
+meeting page, in Actions, and on Today, start a new Claude Code session or Codex
+chat with a prompt already typed in. The prompt holds the action's text, owner,
+due date, and status; the meeting's title, start time, and GetNotic meeting ID;
+and the paths on this Mac of the meeting's summary, your notes, and its
+transcript. An action that came up in several meetings lists up to five of them.
+GetNotic hands the prompt only to that agent on this Mac: to the Claude app's
+Code tab, or to Claude Code in a terminal through its `claude-cli://` link when
+the Claude app isn't installed, or to the Codex app through its `codex://` link. Nothing is sent until you press Enter or Send
+there. Once you do, the prompt goes to Anthropic or OpenAI, and the agent can
+open the listed files with its own file access and permission prompts and send
+what it reads too, under that agent's terms. GetNotic can't limit what the agent
+reads. This does not enable Agent Access. Claude Code and Codex record these
+sessions like any other, so GetNotic reads them back as coding-agent evidence
+while **Read coding agent sessions** is on.
+
+Screen pixels and captured text follow the configured retention window by
+default. A screen moment you explicitly save retains its encrypted pixels,
+captured text, and semantic search vector until you unsave or delete that
+moment. Excluded apps and domains and focused secure fields are skipped.
+Private and incognito browser windows are captured like any other window, so
+add a browser or site to the exclusions to keep it out. Detected credentials,
+payment card numbers, and IBANs are redacted and
+cause the associated pixel payload to be dropped; no detector is perfect, so
+exclude any source whose content should never be retained. Daily-memory exports,
+meeting note exports, and routine outputs are ordinary unencrypted Markdown files
+written only to folders you choose and remain there until you remove them. A
+meeting note holds the meeting's summary, action items, the names of the people
+and tracked projects involved, and, unless you turn it off, the transcript;
+detected credentials are redacted before it is written. Turning meeting note
+export on writes notes for meetings already recorded too. GetNotic refreshes a
+note only while it is unchanged since GetNotic wrote it, and does not write a
+meeting again after you edit, move, or delete its note. Routines have fixed
+local read scopes and cannot run scripts, contact services, send messages, or
+modify source meetings.
+
+Visual capture includes only the focused window checked through Accessibility;
+background and child windows are excluded. If the focused window cannot be
+established, text and pixels are skipped. Some apps, such as Chrome, do not
+report which element has keyboard focus; their windows are captured only while
+no password input field is visible among the inspected window elements, and a change
+in that state during capture discards the pixels. Activity tracking
+records excluded apps and excluded sites as anonymous “Private” duration blocks.
+Every other window keeps its app name, and its title unless a password field is
+focused or a site exclusion cannot be ruled out.
+
+Browsers, web-based apps, and private or incognito windows are tracked and
+captured like native apps; there is no separate private-window setting.
+App/domain exclusions and secure-field checks always apply. A site exclusion
+also covers pages framed inside another page, so a window that frames an
+excluded site is skipped, and while site exclusions are configured a browser
+window is skipped when its address, or a framed page's, cannot be read. Web
+addresses are kept without credentials, query, or fragment.
+Accessibility text is limited to visible-character
+ranges and fully visible static labels within the window/scroll viewport; whole
+document values, selected text, help, and descriptions are not collected. If an
+app does not expose a usable visible range, text capture may be incomplete.
+Pausing, changing exclusions, or disabling capture invalidates pending work
+before any pixel file or text record is committed.
+
+People and Projects are derived on this Mac from meeting metadata, summaries,
+transcripts, outcomes, applied speaker names, Dream projects, and activity
+titles each time they are shown. Projects stores only what you choose in it:
+the names of projects you track and suggestions you mark **Not a Project**
+(`projects/tracked.json`), and the "Where it stands" notes
+(`projects/summaries.json`). Deleting a meeting withdraws every note that used
+it; **Stop Tracking** deletes the project's note. People stores only the
+corrections you make there — names you choose, people you merge, and entries
+you mark **Not a Person** — in `people/curation.json`, keyed by opaque person
+ids, never by attendee addresses; undoing every correction deletes the file. Tracked project names are
+also added to meeting transcription vocabulary when **Add names GetNotic
+already knows** is on. Your Mac account name is read
+only to leave you out of People. **Suggest actions that look done**
+reads retained screen text locally to offer Mark Done on an open action; it
+never changes an action by itself and sends nothing. Captures you dismiss are
+remembered in local preferences so they are not offered again. A meeting's
+page lists the titles, documents, and URLs captured on screen during the call
+from the same retained screen memory.
+
+Autocomplete learning stores encrypted accepted examples for at most 30 days
+and reuses them only in the same positively identified document. Mail, chat,
+and unknown document contexts do not learn or reuse examples. Settings →
+Autocomplete → **Forget learned text** removes the stored examples and cancels
+pending learning writes.
+
+Autocomplete keeps local counters, shown under Settings → Writing → **Usage and
+timing**: suggestions generated and accepted, generation time, and, for each
+kind of app (native apps, browsers, chat, email), the wait from your last
+keystroke to a visible suggestion, whether accepted text then appeared in the
+field, and whether you deleted or undid it at once. To check an insertion,
+GetNotic compares the end of the text before the caret with what it inserted.
+That comparison is held in memory for about a second and a half and then
+discarded; only the outcome is counted. No typed text, app name, or window title
+is stored. **Reset** clears the counters, and **Copy measurements** puts the
+counts on the clipboard only when you click it.
+
+Settings → Writing → **Statistics** shows how much autocomplete wrote for you.
+For each local day and month it counts the suggestions shown and used, the
+words and characters accepted, and accepts deleted or undone at once, each also
+by kind of app and by autocomplete model, plus accepted typo corrections. To
+work out the share of your text and the time saved, it also counts the
+characters you type yourself while the focused field, as last read, is one
+where autocomplete could suggest, and the total and number of pauses of up to a
+second between them. Password fields, excluded apps and sites, terminals,
+GetNotic itself, and typing while autocomplete is off or a meeting records are
+left out; because the focused field is read periodically, the first few keys
+after moving into such a field can still be counted, as numbers only. No typed
+text, app name, site, or window title is stored. Daily counts are kept for 92
+days and monthly counts until you clear them; **Clear statistics** deletes
+both, and **Reset** under Usage and timing leaves them alone.
+
+Autocomplete also has a separate **Use visible text above the field** setting.
+It is on for new installs and only takes effect while Autocomplete itself is on;
+settings saved by earlier versions keep their choice, which was off unless you
+turned it on. Onboarding says so where Autocomplete is prepared, and Settings →
+Writing turns it off. It reads Accessibility labels and messages in the focused
+field's column, up to 600 points above it, within the same visible window/pane.
+It selects at most three excerpts within 420 characters. Hidden/offscreen text,
+other inputs, sidebars, toolbars, secure fields, credential-bearing snippets,
+and excluded apps/sites do not enter the prompt, and private or incognito
+browser windows are never read. Unknown browser origins abstain. Shared capture exclusions and autocomplete exclusions both apply.
+This setting does not enable screen recording, screenshots, OCR, saved screen
+memory, or external access. Context is processed locally and held only in memory,
+and leaves this Mac only inside requests to an autocomplete server you chose;
+context-grounded acceptances are excluded from saved learning. The setup preview
+never reads the screen: with this setting on, the rehearsal in Settings uses its
+own synthetic sample conversation as the nearby text. The nearby text is read
+when the field gets focus and refreshed in the background at most every three
+seconds while you type, so a suggestion may use text that changed in the last
+few seconds. It is held for the focused field only and forgotten when focus
+leaves it or moves to another field. Turning the setting off or excluding
+the app or site forgets it at once and discards any suggestion that used it.
+Tab performs no screen traversal.
+Apps that do not expose visible static text through Accessibility get ordinary
+autocomplete without this additional context.
+
+Autocomplete also has a **Use the focused window as context** setting. It is on
+for every install, including settings saved by earlier versions, and only takes
+effect while Autocomplete itself is on and Screen Recording is already granted;
+Autocomplete never asks for Screen Recording. Settings → Writing turns it off.
+While you type in a field, Autocomplete captures only the focused window,
+recognizes its text on this Mac with Apple's Vision framework, and drops the
+image. Text inside the field you are typing in is left out, since it is already
+your draft. Up to 2,000 characters enter the local completion prompt: lines in
+the field's column above it first, nearest the field first, then the rest of
+the window. Lines that look like credentials, payment card numbers or prompt
+instructions are omitted. Excluded apps and sites, private or incognito browser
+windows, and browser pages whose address is unknown are never captured; shared
+capture exclusions and autocomplete exclusions both apply. The window is read in
+the background, never on a keystroke or on Tab: when a field gets focus and at
+most every four seconds while you type in it, so a suggestion may use text that
+changed in the last few seconds, and lines that scrolled out of view can stay in
+use for up to a minute. The text is held in memory for the focused field only
+and forgotten when focus leaves it or moves to another field or window, or when
+this setting or an exclusion changes; a suggestion that used it is then
+discarded. It is never saved, added to screen memory or used for local
+learning, and it leaves this Mac only inside requests to an autocomplete server
+you chose. Once the window has been
+read, its text replaces the nearby Accessibility text above.
+
+Some fields, such as text areas in Chrome, do not report where the caret is.
+For those, when Screen Recording is already granted, Autocomplete captures the
+focused field's own frame, finds the line that ends at the caret with on-device
+text recognition, and keeps only the caret's position. The image and the
+recognized text are held in memory while this runs and then discarded; nothing
+is saved, sent, or added to screen memory. It never runs for secure fields,
+apps excluded from screen capture or autocomplete, or, while any site is
+excluded from screen capture, a browser page whose address is unknown or
+excluded. Without Screen Recording the suggestion is shown just outside the
+field instead.
+
+Autocomplete has separate, off-by-default **Use meeting and work memory** and
+**Use screen-derived work memory** settings. When enabled, it can include up to
+two short, relevant facts from the last 90 days in its completion prompt.
+Meeting sources include current notes, summaries, and outcomes with saved
+corrections. With both relevant settings enabled, selected visible excerpts can
+also supply project names for this local lookup; of window text, only the 600
+characters nearest the field are searched. Visible-context permission
+alone does not authorize saved-memory retrieval. Work memory includes attributed
+projects and goals; screen-derived memory can include distilled screen/activity
+and daily-journal facts. These two settings are the whole permission to read
+saved work memory. They read what is already saved whether or not **Review the
+day overnight** is on, and they never start or schedule a review. Turning
+Overnight review off stops new reviews without withdrawing either grant;
+**Clear work memory** deletes the saved facts. Facts combining meeting and screen
+sources require both autocomplete grants. Unattributed legacy memories are
+excluded. This does not enable new capture, read raw screenshot pixels or OCR,
+or grant external-agent access, and the facts reach a remote model only inside
+requests to an autocomplete server you chose.
+
+A saved fact is used only when the writing is about it. Either the writing names
+the fact's source — at least half of the distinctive words of the meeting title
+or project name appear in your draft, the window title, or the selected visible
+text — or the fact shares several distinctive words with your own draft or
+window title, one of them written as a name. Everyday wording, weekdays and
+months, and app names never count, and a notes line that only restates its
+source's title, such as a heading, is left out. Writing that names nothing
+distinctive is answered without opening the library.
+
+Autocomplete reads current source files and checks for source changes before
+presenting or accepting a completion. Editing/deleting sources or revoking
+access cancels affected pending and cached suggestions. No additional memory
+store is created, and memory-grounded accepted suggestions are not copied into
+autocomplete's learned examples. Text already accepted into another app remains
+there until you remove it. The setup sample never reads saved memory; a personal
+preview uses the enabled settings. Settings shows each setting's effective state
+(available, unavailable and why, or nothing saved yet), the titles of the sources
+the last suggestion used, and when a lookup found nothing relevant.
+
+Dictation Compose has three independent, off-by-default grants: **Use visible
+text above the field**, **Use meeting and work memory**, and **Use screen-derived
+work memory**. Autocomplete's grants do not enable these. Nearby text uses the
+same bounded Accessibility selection described above, with shared app/domain/
+private-window exclusions. No screenshots are needed for this setting. Saved
+facts use the current-source limits above; title matches in the spoken request
+or authorized screen context establish relevance. Mixed provenance requires both
+dictation memory grants. As with autocomplete, these grants read saved work
+memory whether or not Overnight review is scheduled. No new saved-memory store
+is created.
+
+These sources assist explicit Compose writing requests such as “reply” or “draft.”
+Directly dictated sentences do not invoke the nearby-text or saved-memory
+providers and get no added context. The existing **Use the focused window as
+context** option remains separate: when enabled, focused-window OCR may begin
+during recording before the spoken request is known. After ASR, directly dictated
+sentences cancel unused OCR and do not include it in the composition prompt.
+Transcribe never invokes any of these context providers or a rewrite model.
+
+Context requires the verified focused window and field to remain unchanged and
+credentials are redacted before prompts are created. Source edits/deletion,
+revoked grants and changed inference destinations invalidate pending composition;
+source and permission checks also guard delivery. The transcript remains available
+when a composition is rejected. Context is held in memory and this path does not
+save pixels or OCR. The configured local Compose model keeps this context on the
+Mac; if an approved remote Think endpoint is selected, it receives the spoken
+request and any enabled screen context or saved facts included in the prompt.
+Dictation displays that disclosure. Text already inserted into another app is
+not removed by later source deletion.
+
+After pasting, dictation reads up to the bounded text before the caret in the
+same focused field once or a few times within about a second, to confirm the text
+arrived. It reads only the exact field the text was pasted into, identified when
+dictation started, and never a secure field; when that field could not be
+identified, nothing is read back. The read is compared in memory and discarded; nothing from it is saved,
+logged or sent anywhere. With **Learn from my dictation** on, it also reads
+that window's title and page address once, under the same rules, to apply
+the exclusions described under Personal Context. Apps on the shared exclusion list are not read, and a
+field that cannot be read is left unchecked. When the text is missing, the
+dictation overlay offers to copy it. The chosen dictation microphone is stored as
+a device identifier in Settings.
+
+**Recent dictations** keeps the last 10 dictation results (the delivered text,
+or the spoken words when Compose fails), with the time and the app each was
+dictated into, so one can be copied again after the clipboard changes or the
+Mac restarts: from the menu bar, **Recent dictations** on the Dictation page,
+or the **Copy last dictation** command. They are saved in the library folder as
+`recent-dictations.json.enc`, AES-GCM encrypted with the same per-install key
+as saved Ask conversations, readable only by your account (0600), and flushed
+to the drive after each dictation so a crash or power cut doesn't lose them.
+A result older than 7 days is dropped when GetNotic starts or saves the next
+dictation, and any beyond the newest 10 right away; **Clear** deletes the file. They are never logged or sent anywhere. Text meant
+for a password field is never kept.
+
+Selection actions are off by default (Settings → General → Shortcut). When
+enabled, pressing their shortcut reads the text selected in the frontmost app
+once, through Accessibility. Apps on the shared exclusion list and secure
+fields are not read. When an app does not expose its selection that way,
+GetNotic sends that app ⌘C, reads the copied text, and restores the previous
+clipboard (marked as generated, so clipboard managers skip the restored copy).
+The app's own copy may still be recorded by a clipboard manager, as any copy
+you make would be, and a password manager's concealed copy is never read. The
+selection, the instruction, and the result are held in memory while the panel
+is open and are never saved or logged. Built-in rewrites send only the
+selection and the instruction to the Think model. Actions marked “with my
+memory”, and typed instructions unless you turn that off in the panel, also
+search your meetings the way Ask does and add the matching excerpts and
+Overnight review's work memory to the prompt; the panel lists the meetings
+used. The configured local Think model keeps all of this on the Mac; an
+approved remote Think endpoint receives the prompt. Replacing the selection
+or inserting at the cursor first checks that the same field still has focus
+with the same selection, never pastes into a secure field, and otherwise
+copies the result to the clipboard instead.
+
+Optional media pause uses macOS
+Automation for audible supported players and browsers. It pauses finite
+prerecorded media, excludes live MediaStream/infinite streams and supported
+conference domains, and resumes only marked elements. macOS controls whether
+Automation is permitted.
+
+Manual OCR benchmark exports are separate from the app: they require an explicit
+decryption flag and produce owner-only ordinary image/text files. Private model
+runs require a pinned cached revision, safe tensor weights, disabled remote model
+code, and a network-denied macOS sandbox. Delete exported fixtures and results
+after review; application retention does not manage benchmark copies.
+
+## GetNotic for Linux and Windows
+
+The Linux and Windows app (`getnotic-rs/`) follows this policy with these
+platform differences:
+
+- **Storage.** The library is in `~/.local/share/GetNotic` on Linux and
+  `%LOCALAPPDATA%\GetNotic` on Windows, with logs in its `logs` folder. API
+  keys, the ChatGPT plan sign-in, and the screen-image key are kept in the
+  system credential store (Secret Service on Linux, Windows Credential
+  Manager).
+- **Imported recordings** are read without being changed or moved, as on
+  macOS, but their audio is kept as a 16 kHz WAV copy rather than AAC. Merged
+  meetings also keep WAV tracks. A Mac reads these tracks too. The bundled
+  sample meeting is imported and kept out of personal memory as on macOS.
+- **Screen context** is off until you turn it on.
+  - Visible text is read through accessibility first (AT-SPI on Linux, UI
+    Automation on Windows). Otherwise on-device OCR is used; its model
+    downloads only when you ask for it in Settings.
+  - Secrets are redacted before anything is stored, and an image is dropped
+    when anything was redacted.
+  - Excluded apps and sites, private and incognito windows, focused password
+    fields, the lock screen and GetNotic's own windows are not captured.
+  - Images are kept only in the text-and-images mode, encrypted with AES-GCM
+    under a key in the credential store; without one, only text is kept.
+    Retention works as described above.
+- **Autocomplete** is off until you turn it on.
+  - It reads the focused field's text around the caret, and nearby visible
+    text, through accessibility.
+  - It never reads password fields, terminals, excluded apps or GetNotic's own
+    windows.
+  - Nothing it reads is stored. Suggestions come from the local Autocomplete
+    model, and accepted text is typed into the field without the clipboard.
+- **Agent Mode** is off until you set it up.
+  - Setup downloads Bun from GitHub and the pi agent packages from npm, both
+    pinned and checksum-verified.
+  - File changes and commands need your approval. Session history stays in
+    the library.
+- **The live transcript preview** runs only when you start it during a
+  recording. It uses the local transcription model and is not saved; the
+  full transcript replaces it after the meeting.
+- **Calendar** is off until you turn on **Use calendar to improve detection**
+  in Settings → Meetings. Instead of the Mac Calendar it reads:
+  - private calendar links you add (an iCal feed such as Google Calendar's
+    secret address or a published Outlook calendar, or a CalDAV collection).
+    Each link is fetched from its own server every five minutes while
+    calendar use is on. Links can carry credentials, so they are kept only in
+    the system credential store, and only their host appears in Settings and
+    in logs;
+  - on Linux, the calendars of Evolution Data Server (including GNOME Online
+    Accounts), read on this computer over D-Bus.
+  Events stay in memory. Matched recordings keep the same metadata as on
+  macOS, including the agenda only with **Use invitation agendas**. The
+  addresses you enter as your own are kept in settings to leave you out of
+  attendee lists and skip invitations you declined. The pre-meeting brief on
+  Today is written only by a Think model on this computer and is not saved.
+- **Remote Think** is off until you choose a server or plan under Settings →
+  Models → Connections and turn on its approval. The built-in model on this
+  PC stays the default.
+  - An Anthropic API URL (`api.anthropic.com`) uses its Messages API with
+    prompt caching, as described above; Agent Mode reaches the same origin
+    through Anthropic's OpenAI-compatible endpoint.
+  - With OpenRouter, every Think request asks for private endpoints only:
+    providers that do not collect inference data. **Follow my OpenRouter
+    privacy settings** asks you to confirm, then leaves provider eligibility
+    to your OpenRouter account, API key, workspace and guardrail settings.
+    Reading OpenRouter's endpoint list for the model's context window sends
+    only the model id, with no API key and no content.
+  - The ChatGPT and Claude plans each need their own approval, separate from
+    any API-server approval for the same company. Agent Mode can use the
+    ChatGPT plan through the same per-task relay on `127.0.0.1` as on macOS,
+    so the agent runtime never holds the plan's tokens; it can't use the
+    Claude plan. ChatGPT sign-in returns to a listener on `127.0.0.1` (port
+    1455, or a free port when that one is taken). Its tokens, app registration and
+    random per-install id are kept only in the system credential store,
+    split across several entries where an entry is small; without a
+    credential store the sign-in fails before your browser opens, and nothing
+    is written anywhere else.
+  - The Claude plan runs the Claude Code you installed and signed in to
+    yourself: `claude` on your PATH or in `~/.local/bin`, or npm's
+    `claude.cmd` on Windows, which GetNotic runs through the script it names.
+    It uses the same isolation flags and empty private temporary folder as on
+    macOS, with content on stdin. `claude auth status` is read to show the
+    account email and plan, never credentials.
+- **Updates.** While "Check for updates automatically" is on (the default),
+  GetNotic reads one small update feed for its platform from GitHub Releases
+  when it starts and once a day; "Check for Updates…" reads it on request.
+  The request carries GetNotic's version in its user agent and no library
+  data. The update archive downloads only when you choose Install and
+  Relaunch, and is checked against its pinned size, SHA-256 and the release
+  signature before it is unpacked.
+- **Dictation** is off until you turn it on. Its audio stays in memory and is
+  never written to disk. The text is pasted through the clipboard, and your
+  previous clipboard comes back about 300 ms later; when pasting isn't
+  possible, the text is left on the clipboard instead. **Recent dictations**
+  keeps the last 10 results (or the spoken words when Compose fails), with
+  the app each was dictated into, so one can be copied again from the tray
+  menu or Settings → Dictation: in `recent-dictations.json.enc` in the
+  library, AES-GCM encrypted with a per-install key kept in the system
+  credential store, owner-only on Linux, and flushed to the drive after each
+  dictation. Without a credential store they stay in memory until GetNotic
+  quits. A result older than 7 days is dropped when GetNotic starts or saves
+  the next dictation, and **Clear** deletes the file. Text dictated into a
+  password manager is never kept; password fields in other apps can't be
+  detected there. There is no **Learn from my dictation**.
+- **Meeting detection** looks at which apps are using the microphone
+  (PulseAudio source outputs on Linux, WASAPI capture sessions on Windows) and
+  by default asks with a notification before recording. System audio comes
+  from the whole output (a PulseAudio or PipeWire monitor, or WASAPI loopback),
+  not from one app, so anything else playing during a recording is recorded
+  too.
+- **Permissions.** There are no macOS-style permission prompts. Windows uses
+  its own microphone privacy setting (Settings → Privacy & security →
+  Microphone, "Let desktop apps access your microphone"). On Linux, Wayland
+  desktops may show portal prompts for screenshots and global shortcuts, some
+  apps expose their text only once system accessibility is on, and GNOME needs
+  the Window Calls extension for app and window activity.
+- **External agents.** The meeting-library and screen-memory toggles in
+  Settings → Privacy & Data work as on macOS. The Windows and Linux CLI has no
+  settings-change access or `setup`, `config` and `secret` commands, and
+  personal context is read only from a library that came from a Mac, because
+  the app has no Personal Context page or setting for it yet.
+- **Mac-only features.** Personal Context, email, selection actions, meeting note export,
+  daily memory notes, spoken summaries and coding-agent sessions are not in the
+  Windows and Linux app yet, so none of their data is collected there.
+- **Network access** is limited to model and runtime downloads you request
+  (models from Hugging Face and GitHub, the llama.cpp runtime from GitHub, the
+  OCR model from the ocrs project's storage), Agent Mode setup, update checks,
+  AI servers and subscription plans you approve, and the calendar links you
+  add.
+
+## Security and changes
+
+No software can promise absolute security. Please report vulnerabilities using
+the private channel in [SECURITY.md](SECURITY.md). Material changes to this
+policy will be documented in the repository and release notes with a new
+effective date.
+
+## Contact
+
+For privacy questions, open a support issue using the contact path in
+[SUPPORT.md](SUPPORT.md). Do not include recordings, transcripts, secrets, or
+other sensitive data in a public issue.

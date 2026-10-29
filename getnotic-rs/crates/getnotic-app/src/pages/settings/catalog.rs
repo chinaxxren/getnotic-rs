@@ -119,6 +119,27 @@ pub const ENTRIES: &[Entry] = &[
         value: |_| env!("CARGO_PKG_VERSION").into(),
     },
     Entry {
+        id: "settings.screenContextCaptureMode",
+        title: "Screen context capture",
+        category: Privacy,
+        aliases: "ocr screen context activity capture privacy",
+        value: details,
+    },
+    Entry {
+        id: "settings.screenTextRecognition",
+        title: "Screen text recognition",
+        category: Privacy,
+        aliases: "ocr text recognition screen privacy",
+        value: details,
+    },
+    Entry {
+        id: "settings.keepOCRTextForever",
+        title: "Keep screen text forever",
+        category: Privacy,
+        aliases: "ocr text retention screen privacy",
+        value: |s| on_off(s.keep_ocr_text_forever),
+    },
+    Entry {
         id: "settings.autoRecordMode",
         title: "When a meeting is detected",
         category: Meetings,

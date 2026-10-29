@@ -183,6 +183,17 @@ impl SettingsPage {
                     self.is_focused("settings.microphoneDevice"),
                     cx,
                 ),
+            )
+            .row(
+                "settings.keepRecordedAudio",
+                self.toggle(
+                    "settings.keepRecordedAudio",
+                    getnotic_i18n::tr("Keep recorded audio"),
+                    Some(getnotic_i18n::tr("When off, temporary recording files are removed after transcription.")),
+                    settings.keep_recorded_audio,
+                    |s, v| s.keep_recorded_audio = v,
+                    cx,
+                ),
             );
 
         let models_data = data_entity.clone();

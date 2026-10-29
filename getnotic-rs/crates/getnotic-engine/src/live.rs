@@ -302,10 +302,21 @@ impl Inner {
         }
         let language =
             Some(settings.transcription_language.clone()).filter(|l| l != "auto" && !l.is_empty());
+        let model = match settings.transcription_config.resolve(&settings.transcription_language) {
+            getnotic_core::settings::TranscriptionProviderConfig::Local { model, .. } => model.clone(),
+            getnotic_core::settings::TranscriptionProviderConfig::Remote { .. } => {
+                self.update(session, |state| {
+                    state.preview.working = false;
+                    state.preview.status = Some("Remote transcription is unavailable for local preview.".into());
+                    self.publish(state);
+                });
+                return false;
+            }
+        };
         let result =
             self.shared
                 .speech
-                .with(&self.shared, &settings.transcription_model, |transcriber| {
+                .with(&self.shared, &model, |transcriber| {
                     transcriber.transcribe_samples(samples, language.as_deref())
                 });
         match result {

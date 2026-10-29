@@ -7,6 +7,7 @@
 //! audio is "Them" (`them…`), each optionally split into voices.
 
 mod asr;
+pub mod adapter;
 mod attribution;
 mod bleed;
 mod bleed_gate;
@@ -29,3 +30,5 @@ pub use transcriber::{
     MIN_AUDIO_SECONDS, MIN_SPEECH_SECONDS, RawSegment, SpeechError, TranscribeOptions,
     TranscribeProgress, Transcriber,
 };
+pub use adapter::{LocalTranscriptionAdapter, MeetingTranscriptionAdapter, TranscriptTrail, TranscriptionAdapter, TranscriptionRequest, TranscriptionResult, TranscriptionSegment, TranscriptionWord};
+pub use getnotic_core::settings::{TranscriptionConfig, TranscriptionProviderConfig};

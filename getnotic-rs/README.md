@@ -25,7 +25,7 @@ existing indexing and summary stages. Without a configured remote URL/token,
 the on-device speech model remains the fallback.
 
 <p>
-  <img src="docs/screenshots/linux-desktop-meetings.png" width="49%" alt="GetNotic on Linux">
+  <img src="docs/screenshots/linux-desktop-meetings.png" width="49%" alt="GetNotic Meetings on Linux">
   <img src="docs/screenshots/windows-desktop-today.png" width="49%" alt="GetNotic on Windows">
 </p>
 
@@ -117,7 +117,7 @@ the L4 (Windows); generation speed was within 9%. On GPUs without prebuilt CUDA
 kernels (Maxwell to Turing, A100, H100), the first CUDA reply after setup took
 1–3 minutes in testing while the driver compiled them; later starts reuse its
 cache. See the
-[hardware validation report](docs/cuda-validation.md).
+Hardware validation details are maintained with the release notes.
 
 ### Other Think providers
 
@@ -132,17 +132,13 @@ supported GPU, local models are slow, so Settings → Models → Connections als
 - **Ollama**, on this PC or another one.
 - **ChatGPT plan**: **Continue with ChatGPT** signs in through your browser (OpenAI's Sign in with
   ChatGPT) and returns to GetNotic on `127.0.0.1`. Requests go to OpenAI's Responses API and count
-  toward your plan, including Agent Mode tasks. The sign-in is kept only in the system credential
+  toward your plan. The sign-in is kept only in the system credential
   store; on a Linux desktop without a Secret Service (GNOME Keyring, KWallet) it cannot be used.
 - **Claude plan**: runs the Claude Code you installed and signed in to yourself (`claude` on PATH,
   in `~/.local/bin`, or npm's `claude.cmd` on Windows), with its tools, MCP servers, settings and
   session history turned off. GetNotic never sees your Claude credentials.
 
 Every remote server and each plan needs its own approval before any context leaves your computer.
-Agent Mode runs on the built-in model, Ollama, an OpenAI-compatible server or the ChatGPT plan, not
-on the Claude plan. On the ChatGPT plan each task starts a relay on `127.0.0.1` with its own random
-key: the agent sends its requests there, and GetNotic adds the plan's token, so the agent and the
-commands it runs never hold your ChatGPT sign-in.
 
 ## Install
 
@@ -171,7 +167,7 @@ release has none yet, use a CI run's artifacts (`getnotic-linux-x86_64`, `getnot
 ### Omarchy and other Hyprland desktops
 
 [Omarchy](https://omarchy.org) already has everything GetNotic uses on Wayland: `grim` for screen context,
-`wtype` and `wl-clipboard` for dictation, PipeWire for meeting audio and the Hyprland desktop portal.
+PipeWire for meeting audio and the Hyprland desktop portal.
 
 On Omarchy and other Arch-based systems, install the release's Arch package. pacman manages it and installs
 its dependencies:
@@ -245,32 +241,7 @@ default transcription, Think and search models.
 
 Your library lives in `~/.local/share/GetNotic` on Linux and `%LOCALAPPDATA%\GetNotic` on Windows.
 Set `GETNOTIC_STORAGE_ROOT` or pass `--getnotic-storage-root <dir>` to use another folder. Logs are in
-the library's `logs` folder (Settings → Advanced → Logs).
-
-### Coding agents
-
-To let Claude Code, Codex and other coding agents read your library, turn on "Allow external agents to read
-your meeting library" in Settings → Privacy & Data, then click **Install for your coding agent…** in
-Settings → Advanced → Agent CLI. It installs the GetNotic skill into `~/.agents/skills` and `~/.claude/skills`
-(under your user folder on Windows) and puts `getnotic-cli` here:
-
-- **Linux**: `~/.local/bin/getnotic-cli`. If you used `install.sh`, the CLI is already there and is left as
-  it is. If `~/.local/bin` isn't on your PATH, add it to `~/.bashrc` (or `~/.zshrc`):
-
-  ```bash
-  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
-  ```
-
-- **Windows**: `%LOCALAPPDATA%\Programs\GetNotic\bin\getnotic-cli.exe`. Add that folder to your PATH from
-  PowerShell, then open a new terminal:
-
-  ```powershell
-  [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ";$env:LOCALAPPDATA\Programs\GetNotic\bin", 'User')
-  ```
-
-The same section has Copy buttons for the MCP setup commands (Claude Code, Codex and other MCP clients), which
-use the full path above. Try it in a terminal with `getnotic-cli brief`. Without the app,
-`getnotic-cli install-skill` does the same, and `getnotic-cli install-skill --uninstall` removes what it installed.
+the library's `logs` folder.
 
 ## Build from source
 
@@ -343,15 +314,13 @@ continue to use the framework's native renderer.
 ```text
 crates/
 ├── getnotic-i18n      Embedded shared interface catalogs, language matching and formatting
-├── getnotic-core      Library format (macOS-compatible), SQLite search, actions, timeline, settings, screen moments
+├── getnotic-core      Meeting library format, SQLite search, settings and transcript storage
 ├── getnotic-audio     Microphone + system audio capture, playback, waveforms
 ├── getnotic-speech    sherpa-onnx transcription, voice activity detection, speaker separation
-├── getnotic-engine    Background work: recording, live transcript, processing queue, Ask, digests, day memory,
-├── getnotic-agent     Agent Mode: the pinned Bun + pi runtime, sessions, approvals
+├── getnotic-engine    Background work: recording, real-time transcript, processing queue and Ask,
 ├── getnotic-cli       Read-only CLI and stdio MCP server
 └── getnotic-app       The GPUI app
 ```
 
-See [docs/dependency-provenance.md](docs/dependency-provenance.md) for how the GPUI crates were checked
-against Zed's source, and [../PRIVACY.md](../PRIVACY.md) for the data and network contract, which this
-port follows.
+The application keeps meeting audio and transcripts local by default. Remote inference requires an explicit
+provider configuration and user approval.

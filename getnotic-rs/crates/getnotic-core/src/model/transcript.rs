@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase")]
 pub struct Transcript {
     pub segments: Vec<Segment>,
+    /// Durable per-audio-chunk processing metadata. Kept separate from
+    /// display segments so retries do not rewrite user-visible text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chunks: Vec<ChunkMetadata>,
     #[serde(default)]
     pub engine: String,
     /// Canonical speaker key (trimmed, lowercase) to the name the user gave it.
@@ -22,6 +26,64 @@ pub struct Transcript {
     pub speaker_calendar_identity_ids: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub echo_report: Option<EchoReport>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChunkMetadata {
+    pub id: String,
+    pub source: AttributionSource,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_language: Option<String>,
+    #[serde(default)]
+    pub attempts: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+impl ChunkMetadata {
+    pub fn succeeded(&mut self, provider: &str, model: &str, language: Option<String>) {
+        self.provider = provider.to_string();
+        self.model = model.to_string();
+        self.detected_language = language;
+        self.last_error = None;
+    }
+
+    pub fn failed(&mut self, error: impl Into<String>) {
+        self.attempts = self.attempts.saturating_add(1);
+        self.last_error = Some(error.into());
+    }
+
+    pub fn retryable(&self, max_attempts: u32) -> bool {
+        self.last_error.is_some() && self.attempts < max_attempts
+    }
+}
+
+#[cfg(test)]
+mod chunk_tests {
+    use super::*;
+
+    #[test]
+    fn failed_chunks_are_retryable_until_the_limit() {
+        let mut chunk = ChunkMetadata {
+            id: "c1".into(),
+            ..Default::default()
+        };
+        chunk.failed("timeout");
+        assert!(chunk.retryable(3));
+        chunk.failed("timeout");
+        chunk.failed("timeout");
+        assert!(!chunk.retryable(3));
+        chunk.succeeded("local", "model", Some("en".into()));
+        assert_eq!(chunk.attempts, 3);
+        assert!(chunk.last_error.is_none());
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -56,11 +118,12 @@ pub struct SpeakerAttribution {
     pub method: AttributionMethod,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AttributionSource {
     Microphone,
     System,
+    #[default]
     Unknown,
 }
 

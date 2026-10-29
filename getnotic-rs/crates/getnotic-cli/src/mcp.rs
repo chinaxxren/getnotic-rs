@@ -1004,3 +1004,19 @@ fn answer(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn advertised_tools_never_expose_audio_or_mutation() {
+        let names: Vec<String> = tools()
+            .iter()
+            .filter_map(|tool| tool.get("name").and_then(Value::as_str))
+            .map(str::to_string)
+            .collect();
+        assert!(names.iter().all(|name| !name.contains("audio")));
+        assert!(names.iter().all(|name| !matches!(name.as_str(), "delete_note" | "update_note" | "write_note")));
+    }
+}

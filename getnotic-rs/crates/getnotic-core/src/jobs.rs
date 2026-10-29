@@ -11,6 +11,10 @@ use crate::library::Library;
 /// Launch auto-resume gives up after this many starts.
 pub const MAX_AUTO_RESUME_ATTEMPTS: u32 = 3;
 
+pub fn retry_delay(attempts: u32) -> std::time::Duration {
+    std::time::Duration::from_secs(2u64.saturating_pow(attempts.min(5)))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PipelineJob {
     pub meeting_id: Uuid,
@@ -185,6 +189,13 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_delay_is_bounded() {
+        assert_eq!(retry_delay(0).as_secs(), 1);
+        assert_eq!(retry_delay(3).as_secs(), 8);
+        assert_eq!(retry_delay(99).as_secs(), 32);
+    }
 
     #[test]
     fn job_lifecycle_and_parking() {

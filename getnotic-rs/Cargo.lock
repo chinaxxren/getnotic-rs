@@ -2699,6 +2699,7 @@ dependencies = [
  "chrono",
  "crossbeam-channel",
  "env_logger",
+ "futures-executor",
  "getnotic-ai",
  "getnotic-audio",
  "getnotic-core",

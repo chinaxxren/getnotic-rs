@@ -9,6 +9,51 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::model::activity::ScreenContextMode;
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "provider", rename_all = "lowercase")]
+pub enum TranscriptionProviderConfig {
+    Local { model: String, #[serde(default = "default_true")] use_gpu: bool },
+    Remote { model: String, base_url: String },
+}
+
+fn default_true() -> bool { true }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranscriptionConfig {
+    pub default: TranscriptionProviderConfig,
+    #[serde(default)]
+    pub per_language: BTreeMap<String, TranscriptionProviderConfig>,
+}
+
+impl TranscriptionConfig {
+    pub fn resolve(&self, language: &str) -> &TranscriptionProviderConfig {
+        if language.eq_ignore_ascii_case("auto") {
+            &self.default
+        } else {
+            self.per_language.get(language).unwrap_or(&self.default)
+        }
+    }
+}
+
+#[cfg(test)]
+mod transcription_config_tests {
+    use super::*;
+
+    #[test]
+    fn auto_and_unknown_languages_use_default() {
+        let config = TranscriptionConfig {
+            default: TranscriptionProviderConfig::Local { model: "local-model".into(), use_gpu: true },
+            per_language: [("en".into(), TranscriptionProviderConfig::Remote {
+                model: "remote-model".into(), base_url: "https://stt.example".into(),
+            })].into_iter().collect(),
+        };
+        assert!(matches!(config.resolve("auto"), TranscriptionProviderConfig::Local { .. }));
+        assert!(matches!(config.resolve("fr"), TranscriptionProviderConfig::Local { .. }));
+        assert!(matches!(config.resolve("en"), TranscriptionProviderConfig::Remote { .. }));
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -35,6 +80,7 @@ pub struct Settings {
     /// Empty means the system default input.
     pub microphone_device: String,
     pub auto_transcribe: bool,
+    pub keep_recorded_audio: bool,
     pub auto_summarize: bool,
     pub note_template: NoteTemplate,
     /// `match`, a language code, or `custom:<name>`.
@@ -71,6 +117,7 @@ pub struct Settings {
     // Models
     pub transcription_model: String,
     pub transcription_language: String,
+    pub transcription_config: TranscriptionConfig,
     pub transcription_prompt: String,
     pub auto_transcription_vocabulary: bool,
     pub summarizer_backend: SummarizerBackend,
@@ -150,6 +197,7 @@ impl Default for Settings {
             record_system_audio: true,
             microphone_device: String::new(),
             auto_transcribe: true,
+            keep_recorded_audio: false,
             auto_summarize: true,
             note_template: NoteTemplate::Meeting,
             summary_language: "match".into(),
@@ -181,6 +229,13 @@ impl Default for Settings {
 
             transcription_model: "qwen3-asr-0.6b".into(),
             transcription_language: "auto".into(),
+            transcription_config: TranscriptionConfig {
+                default: TranscriptionProviderConfig::Local {
+                    model: "qwen3-asr-0.6b".into(),
+                    use_gpu: true,
+                },
+                per_language: BTreeMap::new(),
+            },
             transcription_prompt: String::new(),
             auto_transcription_vocabulary: true,
             summarizer_backend: SummarizerBackend::BuiltIn,

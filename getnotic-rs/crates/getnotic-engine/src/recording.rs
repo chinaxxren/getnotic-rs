@@ -12,7 +12,7 @@ use chrono::{DateTime, Utc};
 use getnotic_audio::{Recorder, RecorderOptions};
 use getnotic_core::calendar::{self as calendar_policy, CalendarEvent};
 use getnotic_core::{Library, Meeting, Settings};
-use getnotic_core::model::{Segment, Transcript};
+use getnotic_core::model::{AttributionSource, ChunkMetadata, Segment, Transcript};
 use uuid::Uuid;
 
 use crate::pipeline::Pipeline;
@@ -349,8 +349,20 @@ impl Recording {
             }));
         self.shared.emit(EngineEvent::LibraryChanged);
         if !realtime_segments.is_empty() {
+            let chunks = realtime_segments.iter().enumerate().map(|(index, segment)| ChunkMetadata {
+                id: format!("realtime-{index}"),
+                source: AttributionSource::Unknown,
+                start_ms: (segment.start_time.max(0.0) * 1000.0) as u64,
+                end_ms: (segment.end_time.max(segment.start_time).max(0.0) * 1000.0) as u64,
+                provider: segment.provider.clone(),
+                model: segment.model.clone(),
+                detected_language: segment.detected_language.clone(),
+                attempts: 1,
+                last_error: None,
+            }).collect();
             let transcript = Transcript {
                 engine: "getnotic-realtime".into(),
+                chunks,
                 segments: realtime_segments.into_iter().map(|segment| Segment {
                     start: segment.start_time,
                     end: segment.end_time.max(segment.start_time),

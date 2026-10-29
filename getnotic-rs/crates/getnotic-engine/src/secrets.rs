@@ -7,7 +7,41 @@ use anyhow::{Context as _, Result};
 
 const SERVICE: &str = "com.getnotic.GetNotic";
 const OPENAI_COMPATIBLE: &str = "openai-compatible-api-key";
-const GONOTIC_TRANSCRIPTION: &str = "getnotic-transcription-token";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProviderSecret {
+    OpenAi,
+    Deepgram,
+    Groq,
+    GetNotic,
+}
+
+impl ProviderSecret {
+    fn account(self) -> &'static str {
+        match self {
+            Self::OpenAi => OPENAI_COMPATIBLE,
+            Self::Deepgram => "deepgram-api-key",
+            Self::Groq => "groq-api-key",
+            Self::GetNotic => "getnotic-transcription-token",
+        }
+    }
+}
+
+pub fn read_provider_secret(provider: ProviderSecret) -> Option<String> {
+    entry(provider.account()).ok()?.get_password().ok().filter(|value| !value.trim().is_empty())
+}
+
+pub fn save_provider_secret(provider: ProviderSecret, value: &str) -> Result<()> {
+    let credential = entry(provider.account())?;
+    if value.trim().is_empty() {
+        match credential.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(error).context("removing provider secret"),
+        }
+    } else {
+        credential.set_password(value.trim()).context("saving provider secret")
+    }
+}
 
 fn getnotic_token_file() -> std::path::PathBuf {
     getnotic_core::LibraryPaths::resolve(None)
@@ -21,23 +55,11 @@ fn entry(account: &str) -> Result<keyring::Entry> {
 
 /// Saves (or, when blank, removes) the key for the OpenAI-compatible server.
 pub fn save_openai_api_key(key: &str) -> Result<()> {
-    let entry = entry(OPENAI_COMPATIBLE)?;
-    if key.trim().is_empty() {
-        match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(err) => Err(err).context("removing the API key"),
-        }
-    } else {
-        entry.set_password(key.trim()).context("saving the API key")
-    }
+    save_provider_secret(ProviderSecret::OpenAi, key)
 }
 
 pub fn openai_api_key() -> Option<String> {
-    entry(OPENAI_COMPATIBLE)
-        .ok()?
-        .get_password()
-        .ok()
-        .filter(|k| !k.trim().is_empty())
+    read_provider_secret(ProviderSecret::OpenAi)
 }
 
 pub fn save_getnotic_token(token: &str) -> Result<()> {
@@ -71,16 +93,7 @@ pub fn getnotic_token() -> Option<String> {
             return Some(token);
         }
     }
-    // Migrate an existing installation once; future launches never query the keychain.
-    let legacy = entry(GONOTIC_TRANSCRIPTION).ok()?.get_password().ok()?;
-    if legacy.trim().is_empty() {
-        return None;
-    }
-    let _ = save_getnotic_token(&legacy);
-    if let Ok(old) = entry(GONOTIC_TRANSCRIPTION) {
-        let _ = old.delete_credential();
-    }
-    Some(legacy)
+    None
 }
 
 /// The ChatGPT plan's session, registration and per-install id, under the

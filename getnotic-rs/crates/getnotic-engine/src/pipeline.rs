@@ -11,7 +11,8 @@ use parking_lot::{Condvar, Mutex};
 use uuid::Uuid;
 
 use getnotic_core::Meeting;
-use getnotic_core::model::{Segment, Transcript};
+use getnotic_core::model::{AttributionSource, ChunkMetadata, Segment, Transcript};
+use getnotic_speech::MeetingTranscriptionAdapter;
 
 use crate::models::Models;
 use crate::{BackgroundItem, BackgroundKind, EngineEvent, Shared, Stage};
@@ -38,6 +39,7 @@ struct Job {
     transcribe: bool,
     summarize: bool,
     user_initiated: bool,
+    attempts: u32,
 }
 
 enum Outcome {
@@ -77,6 +79,7 @@ impl Pipeline {
                         transcribe: job.transcribe && !job.transcription_completed,
                         summarize: job.summarize,
                         user_initiated: false,
+                        attempts: job.attempts,
                     });
                 }
             }
@@ -122,6 +125,7 @@ impl Pipeline {
                     transcribe,
                     summarize,
                     user_initiated,
+                    attempts: 0,
                 });
             }
         }
@@ -173,6 +177,20 @@ impl Inner {
                     let message = format!("{err:#}");
                     log::error!("processing {meeting_id} failed: {message}");
                     let _ = self.shared.library.mark_job_failed(meeting_id, &message);
+                    let next_attempt = job.attempts.saturating_add(1);
+                    if next_attempt < MAX_AUTO_ATTEMPTS {
+                        let delay = getnotic_core::jobs::retry_delay(next_attempt);
+                        log::warn!("retrying {meeting_id} in {:?}", delay);
+                        std::thread::sleep(delay);
+                        self.queue.lock().push_back(Job {
+                            meeting_id,
+                            transcribe: job.transcribe,
+                            summarize: job.summarize,
+                            user_initiated: false,
+                            attempts: next_attempt,
+                        });
+                        self.signal.notify_one();
+                    }
                     self.shared.emit(EngineEvent::Processing {
                         meeting_id,
                         stage: Some(Stage::Failed(message)),
@@ -251,24 +269,52 @@ impl Inner {
                 self.stage(&meeting, Stage::Transcribing, "Transcribing with GetNotic", None);
                 let audio = library.audio(&meeting);
                 let path = audio.mic.as_ref().or(audio.system.as_ref()).context("No recording audio track available")?;
-                let samples = getnotic_audio::read_mono_16k(path).context("reading audio for GetNotic")?;
-                let mut session = getnotic_ai::getnotic_realtime::GetNoticSession::connect_with_retry(&config, 3)
-                    .context("connecting to GetNotic transcription service")?;
-                let segments = session.transcribe_pcm(&config, &samples)?;
+                let adapter = crate::transcription_adapter::RemoteTranscriptionAdapter::new(
+                    config,
+                    meeting.id.as_u128() as u64,
+                );
+                let result = crate::transcription_adapter::transcribe_blocking(
+                    &adapter,
+                    getnotic_speech::TranscriptionRequest {
+                        model: "realtime",
+                        language: Some(settings.transcription_language.as_str()).filter(|l| *l != "auto"),
+                        vocabulary: None,
+                        prior_context: None,
+                    },
+                    path,
+                )?;
+                let chunks = result.segments.iter().enumerate().map(|(index, segment)| ChunkMetadata {
+                    id: format!("remote-{index}"),
+                    source: AttributionSource::Unknown,
+                    start_ms: segment.start_ms,
+                    end_ms: segment.end_ms,
+                    provider: "getnotic".into(),
+                    model: "realtime".into(),
+                    detected_language: result.detected_language.clone(),
+                    attempts: 1,
+                    last_error: None,
+                }).collect();
                 let transcript = Transcript {
                     engine: "getnotic".into(),
-                    segments: segments.into_iter().map(|s| Segment {
-                        start: s.start_time,
-                        end: s.end_time.max(s.start_time),
-                        speaker: if s.speaker.trim().is_empty() { "unknown".into() } else { s.speaker },
-                        text: s.text,
-                        confidence: (s.confidence > 0.0).then_some(s.confidence),
+                    chunks,
+                    segments: result.segments.iter().map(|s| Segment {
+                        start: s.start_ms as f64 / 1000.0,
+                        end: s.end_ms as f64 / 1000.0,
+                        speaker: "unknown".into(),
+                        text: s.text.clone(),
+                        confidence: s.confidence_millis.map(|v| v as f64 / 1000.0),
                         timing_precision: None,
                         attribution: None,
                     }).collect(),
                     ..Default::default()
                 };
                 library.save_transcript(&meeting, &transcript)?;
+                if !settings.keep_recorded_audio {
+                    let audio = library.audio(&meeting);
+                    for path in [audio.mic, audio.system].into_iter().flatten() {
+                        let _ = std::fs::remove_file(path);
+                    }
+                }
                 library.mark_transcription_completed(meeting.id)?;
                 library.reindex_meeting(&meeting)?;
                 self.shared.emit(EngineEvent::LibraryChanged);
@@ -299,11 +345,18 @@ impl Inner {
                 content_range: meeting.valid_content_range().map(|r| (r.start, r.end)),
             };
             self.stage(&meeting, Stage::Transcribing, "Transcribing", None);
-            let transcript = self
+            let model = match settings.transcription_config.resolve(&settings.transcription_language) {
+                getnotic_core::settings::TranscriptionProviderConfig::Local { model, .. } => model.clone(),
+                getnotic_core::settings::TranscriptionProviderConfig::Remote { .. } => {
+                    anyhow::bail!("Remote transcription is only available through the realtime engine.");
+                }
+            };
+            let transcribe_result = self
                 .shared
                 .speech
-                .with(&self.shared, &settings.transcription_model, |transcriber| {
-                    transcriber.transcribe_meeting(
+                .with(&self.shared, &model, |transcriber| {
+                    MeetingTranscriptionAdapter::transcribe_meeting(
+                        transcriber,
                         audio.mic.as_deref(),
                         audio.system.as_deref(),
                         &options,
@@ -325,8 +378,24 @@ impl Inner {
                         },
                     )
                 })
-                .context("transcription")?;
-            let mut transcript = transcript;
+                .context("transcription");
+            let mut transcript = match transcribe_result {
+                Ok(value) => value,
+                Err(error) => {
+                    let mut failed = library.transcript(&meeting)?.unwrap_or_default();
+                    let mut chunk = ChunkMetadata {
+                        id: format!("local-{}", failed.chunks.len()),
+                        source: AttributionSource::Unknown,
+                        provider: "local".into(),
+                        model: model.clone(),
+                        ..Default::default()
+                    };
+                    chunk.failed(error.to_string());
+                    failed.chunks.push(chunk);
+                    library.save_transcript(&meeting, &failed)?;
+                    return Err(error);
+                }
+            };
             if let Some(range) = meeting.valid_content_range() {
                 range.apply(&mut transcript);
             }
@@ -338,6 +407,14 @@ impl Inner {
                 )?;
             }
             library.save_transcript(&meeting, &transcript)?;
+            if !settings.keep_recorded_audio {
+                let audio = library.audio(&meeting);
+                for path in [audio.mic, audio.system].into_iter().flatten() {
+                    if let Err(error) = std::fs::remove_file(&path) {
+                        log::debug!("could not remove temporary recording {}: {error}", path.display());
+                    }
+                }
+            }
             library.mark_transcription_completed(meeting.id)?;
             library.reindex_meeting(&meeting)?;
             self.shared.emit(EngineEvent::LibraryChanged);

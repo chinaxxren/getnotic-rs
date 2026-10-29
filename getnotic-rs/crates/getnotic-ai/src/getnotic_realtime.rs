@@ -98,6 +98,15 @@ pub struct Transcription {
     pub end_time: f64,
     #[serde(default)]
     pub speaker: String,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default, alias = "detectedLanguage")]
+    pub detected_language: Option<String>,
+    /// Origin stream for timeline merging; older server events omit it.
+    #[serde(default)]
+    pub source: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -246,9 +255,10 @@ impl GetNoticSession {
     pub fn transcribe_pcm(
         &mut self,
         config: &GetNoticConfig,
+        meeting_id: u64,
         samples: &[f32],
     ) -> Result<Vec<Transcription>> {
-        self.start(config, 0)?;
+        self.start(config, meeting_id)?;
         const CHUNK_BYTES: usize = 32 * 1024;
         let mut bytes = Vec::with_capacity(samples.len() * 2);
         for sample in samples {
@@ -304,7 +314,11 @@ mod tests {
                     confidence: 0.0,
                     start_time: 0.0,
                     end_time: 0.0,
-                    speaker: String::new()
+                    speaker: String::new(),
+                    provider: String::new(),
+                    model: String::new(),
+                    detected_language: None,
+                    source: String::new(),
                 }
             }
         );

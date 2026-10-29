@@ -11,11 +11,18 @@ use serde::{Deserialize, Serialize};
 use crate::model::activity::ScreenContextMode;
 use std::collections::BTreeMap;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RemoteTranscriptionProvider {
+    Deepgram,
+    Groq,
+    Generic,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "provider", rename_all = "lowercase")]
 pub enum TranscriptionProviderConfig {
     Local { model: String, #[serde(default = "default_true")] use_gpu: bool },
-    Remote { model: String, base_url: String },
+    Remote { #[serde(rename = "service")] provider: RemoteTranscriptionProvider, model: String, base_url: String },
 }
 
 fn default_true() -> bool { true }
@@ -46,6 +53,7 @@ mod transcription_config_tests {
         let config = TranscriptionConfig {
             default: TranscriptionProviderConfig::Local { model: "local-model".into(), use_gpu: true },
             per_language: [("en".into(), TranscriptionProviderConfig::Remote {
+                provider: RemoteTranscriptionProvider::Generic,
                 model: "remote-model".into(), base_url: "https://stt.example".into(),
             })].into_iter().collect(),
         };

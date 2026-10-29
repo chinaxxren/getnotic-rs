@@ -720,6 +720,7 @@ pub enum AppEvent {
     /// Store the API key for the OpenAI-compatible server in the system
     /// credential store (never in settings.json).
     SaveApiKey(String),
+    SaveProviderApiKey(getnotic_engine::secrets::ProviderSecret, String),
     /// "Capture Screen Now" (tray and Timeline).
     /// Replace the private calendar links kept in the credential store.
     SetCalendarLinks(Vec<String>),

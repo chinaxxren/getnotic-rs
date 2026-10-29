@@ -252,7 +252,65 @@ impl Inner {
 
         let has_transcript = library.transcript(&meeting)?.is_some();
         if job.transcribe || !has_transcript {
-            let remote_config = crate::secrets::getnotic_token().map(|bearer_token| {
+            let remote_selected = matches!(
+                settings.transcription_config.resolve(&settings.transcription_language),
+                getnotic_core::settings::TranscriptionProviderConfig::Remote { .. }
+            );
+            let cloud_configured = crate::cloud_transcription::from_config(
+                &settings.transcription_config,
+                &settings.transcription_language,
+            ).is_some();
+            if remote_selected && !cloud_configured {
+                anyhow::bail!("Remote transcription provider is configured but its API key or provider is unavailable.");
+            }
+            if let Some(adapter) = crate::cloud_transcription::from_config(
+                &settings.transcription_config,
+                &settings.transcription_language,
+            ) {
+                let audio = library.audio(&meeting);
+                let path = audio.mic.as_ref().or(audio.system.as_ref()).context("No recording audio track available")?;
+                self.stage(&meeting, Stage::Transcribing, "Transcribing with cloud provider", None);
+                let result = adapter.transcribe(
+                    path,
+                    Some(settings.transcription_language.as_str()).filter(|language| *language != "auto"),
+                )?;
+                let transcript = Transcript {
+                    engine: "cloud".into(),
+                    segments: result.segments.iter().map(|segment| Segment {
+                        start: segment.start_ms as f64 / 1000.0,
+                        end: segment.end_ms as f64 / 1000.0,
+                        speaker: "unknown".into(),
+                        text: segment.text.clone(),
+                        confidence: segment.confidence_millis.map(|value| value as f64 / 1000.0),
+                        timing_precision: None,
+                        attribution: None,
+                    }).collect(),
+                    chunks: result.segments.iter().enumerate().map(|(index, segment)| ChunkMetadata {
+                        id: format!("cloud-{index}"),
+                        source: AttributionSource::Unknown,
+                        start_ms: segment.start_ms,
+                        end_ms: segment.end_ms,
+                        provider: "cloud".into(),
+                        model: match settings.transcription_config.resolve(&settings.transcription_language) {
+                            getnotic_core::settings::TranscriptionProviderConfig::Local { model, .. }
+                            | getnotic_core::settings::TranscriptionProviderConfig::Remote { model, .. } => model.clone(),
+                        },
+                        detected_language: result.detected_language.clone(),
+                        attempts: 1,
+                        last_error: None,
+                    }).collect(),
+                    ..Default::default()
+                };
+                library.save_transcript(&meeting, &transcript)?;
+                if !settings.keep_recorded_audio {
+                    for path in [audio.mic, audio.system].into_iter().flatten() { let _ = std::fs::remove_file(path); }
+                }
+                library.mark_transcription_completed(meeting.id)?;
+                library.reindex_meeting(&meeting)?;
+                self.shared.emit(EngineEvent::LibraryChanged);
+                if transcript.segments.is_empty() { return Ok(Outcome::Done); }
+            }
+            let remote_config = if cloud_configured { None } else { crate::secrets::getnotic_token().map(|bearer_token| {
                     let websocket_url = std::env::var("GETNOTIC_TRANSCRIPTION_WS_URL")
                         .unwrap_or_else(|_| getnotic_ai::getnotic_realtime::DEFAULT_WEBSOCKET_URL.into());
                     getnotic_ai::getnotic_realtime::GetNoticConfig {
@@ -264,7 +322,7 @@ impl Inner {
                         format: "pcm_s16le".into(),
                         session_uuid: None,
                     }
-                });
+                }) };
             if let Some(config) = remote_config {
                 self.stage(&meeting, Stage::Transcribing, "Transcribing with GetNotic", None);
                 let audio = library.audio(&meeting);
@@ -319,7 +377,7 @@ impl Inner {
                 library.reindex_meeting(&meeting)?;
                 self.shared.emit(EngineEvent::LibraryChanged);
                 if transcript.segments.is_empty() { return Ok(Outcome::Done); }
-            } else {
+            } else if !remote_selected {
             let requirements = self.models.meeting_requirements(false);
             if !self.models.ensure(&requirements, job.user_initiated)? {
                 return Ok(Outcome::WaitingForModels);

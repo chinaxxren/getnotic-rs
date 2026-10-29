@@ -421,6 +421,20 @@ fn handle_event(data: &Entity<AppData>, event: &AppEvent, window: &mut Window, c
             })
             .detach();
         }
+        AppEvent::SaveProviderApiKey(provider, key) => {
+            let provider = *provider;
+            let key = key.clone();
+            let data = data.clone();
+            cx.spawn(async move |cx| {
+                let result = cx.background_spawn(async move {
+                    getnotic_engine::secrets::save_provider_secret(provider, &key)
+                }).await;
+                data.update(cx, |data, cx| match result {
+                    Ok(()) => data.show_message(getnotic_i18n::tr("API 密钥已保存到系统钥匙串。"), cx),
+                    Err(err) => data.show_error(getnotic_i18n::format("API 密钥保存失败：{0}", &[("0", err.to_string())]), cx),
+                });
+            }).detach();
+        }
         other => {
             if !bridge::handle_request(other, cx) {
                 log::debug!("unhandled request: {other:?}");

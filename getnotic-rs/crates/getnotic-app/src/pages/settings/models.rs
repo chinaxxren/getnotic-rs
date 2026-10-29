@@ -1,6 +1,6 @@
 //! Models (`ModelsView.swift`, `ModelStackOverviewView.swift`,
 //! `ModelConnectionsView.swift`): the Transcribe and Think models
-//! roles, presets, remote servers, storage, the processing budget and server
+//! roles, remote servers, storage, the processing budget and server
 //! connections.
 //!
 //! Names and sizes come from the catalogs: `getnotic_ai::catalog` for text
@@ -20,7 +20,8 @@ use gpui_kit::{
 };
 use getnotic_core::Settings;
 use getnotic_core::settings::{
-    GenerationBudget, ReasoningLevel, SubscriptionPlan, SummarizerBackend,
+    GenerationBudget, SubscriptionPlan, SummarizerBackend,
+    RemoteTranscriptionProvider, TranscriptionProviderConfig,
 };
 
 use super::{Section, SettingsPage};
@@ -31,11 +32,42 @@ use crate::ui::{self, Ico, settings_row};
 /// A picker entry: label, whether it is current, and how to select it.
 type ModelChoice = (SharedString, bool, Box<dyn Fn(&mut Settings)>);
 
-/// The default transcription model on Linux and Windows.
-const DEFAULT_SPEECH_MODEL: &str = getnotic_speech::models::DEFAULT_TRANSCRIPTION_MODEL;
-
 /// The engine's id for the llama.cpp binaries (`getnotic_engine` `RUNTIME_ID`).
 pub const RUNTIME_ID: &str = "llama-runtime";
+
+fn configured_speech_model(settings: &Settings) -> Option<String> {
+    match settings
+        .transcription_config
+        .resolve(&settings.transcription_language)
+    {
+        TranscriptionProviderConfig::Local { model, .. } => Some(model.clone()),
+        TranscriptionProviderConfig::Remote { .. } => None,
+    }
+}
+
+fn configured_speech_label(settings: &Settings) -> String {
+    match settings
+        .transcription_config
+        .resolve(&settings.transcription_language)
+    {
+        TranscriptionProviderConfig::Local { model, .. } => model_name(model),
+        TranscriptionProviderConfig::Remote { model, base_url, .. } => {
+            if model.is_empty() {
+                base_url.clone()
+            } else {
+                format!("{} · {}", model, base_url)
+            }
+        }
+    }
+}
+
+fn set_local_speech_model(settings: &mut Settings, model: &str) {
+    settings.transcription_config.default = TranscriptionProviderConfig::Local {
+        model: model.to_string(),
+        use_gpu: true,
+    };
+    settings.transcription_model = model.to_string();
+}
 
 /// Display name of a speech or text model id.
 pub fn model_name(id: &str) -> String {
@@ -72,7 +104,7 @@ pub fn model_bytes(id: &str, settings: &Settings) -> u64 {
 
 /// Model ids the current settings use on this PC.
 pub fn models_in_use(settings: &Settings) -> Vec<String> {
-    let mut ids = vec![settings.transcription_model.clone()];
+    let mut ids = configured_speech_model(settings).into_iter().collect::<Vec<_>>();
     ids.extend(getnotic_speech::models::supporting_ids(
         settings.multi_speaker_diarization,
     ));
@@ -145,69 +177,6 @@ pub fn size_label(bytes: u64) -> String {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Preset {
-    Balanced,
-    Lightweight,
-}
-
-impl Preset {
-    pub const ALL: [Preset; 2] = [Preset::Balanced, Preset::Lightweight];
-
-    pub fn title(self) -> &'static str {
-        match self {
-            Preset::Balanced => getnotic_ai::catalog::PRESETS[0].name,
-            Preset::Lightweight => getnotic_ai::catalog::PRESETS[1].name,
-        }
-    }
-
-    fn subtitle(self) -> &'static str {
-        match self {
-            Preset::Balanced => getnotic_ai::catalog::PRESETS[0].description,
-            Preset::Lightweight => getnotic_ai::catalog::PRESETS[1].description,
-        }
-    }
-
-    /// Transcribe and Think model ids (`getnotic_ai::catalog::PRESETS`).
-    /// Think keeps its own model here: its default suits
-    /// suggestions on a CPU, and a preset should not swap it unasked.
-    fn models(self) -> (&'static str, &'static str) {
-        let index = match self {
-            Preset::Balanced => 0,
-            Preset::Lightweight => 1,
-        };
-        (
-            DEFAULT_SPEECH_MODEL,
-            getnotic_ai::catalog::PRESETS[index].think,
-        )
-    }
-
-    fn summary(self) -> String {
-        let (speech, think) = self.models();
-        getnotic_i18n::format(
-            "Transcribe: {0}, Think: {1}",
-            &[
-                ("0", model_name(speech).to_string()),
-                ("1", model_name(think).to_string()),
-            ],
-        )
-    }
-
-    pub fn matches(self, settings: &Settings) -> bool {
-        let (speech, think) = self.models();
-        settings.summarizer_backend == SummarizerBackend::BuiltIn
-            && settings.transcription_model == speech
-            && settings.built_in_model_id == think
-    }
-
-    fn apply(self, settings: &mut Settings) {
-        let (speech, think) = self.models();
-        settings.summarizer_backend = SummarizerBackend::BuiltIn;
-        settings.transcription_model = speech.into();
-        settings.built_in_model_id = think.into();
-    }
-}
-
 fn budget_label(budget: GenerationBudget) -> &'static str {
     match budget {
         GenerationBudget::Conservative => getnotic_i18n::tr("Conservative"),
@@ -241,15 +210,6 @@ const BUDGETS: [GenerationBudget; 4] = [
     GenerationBudget::Unlimited,
 ];
 
-const REASONING: [(ReasoningLevel, &str); 6] = [
-    (ReasoningLevel::Automatic, "Automatic"),
-    (ReasoningLevel::Off, "Off"),
-    (ReasoningLevel::Low, "Low"),
-    (ReasoningLevel::Medium, "Medium"),
-    (ReasoningLevel::High, "High"),
-    (ReasoningLevel::Max, "Max"),
-];
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ModelsPage {
     Local,
@@ -279,6 +239,8 @@ pub struct ModelsState {
     api_key: Entity<InputState>,
     ollama_url: Entity<InputState>,
     ollama_model: Entity<InputState>,
+    transcription_url: Entity<InputState>,
+    transcription_model: Entity<InputState>,
     saved: Option<SharedString>,
 }
 
@@ -326,6 +288,8 @@ impl ModelsState {
                 cx,
             ),
             ollama_model: field("Ollama model name", &settings.ollama_model, window, cx),
+            transcription_url: field("实时转录服务器地址", "https://api.deepgram.com", window, cx),
+            transcription_model: field("实时转录模型标识", "nova-3", window, cx),
             saved: None,
         }
     }
@@ -499,51 +463,6 @@ impl SettingsPage {
             )
         };
         let lb = cx.lb().clone();
-        let local = settings.think_is_local();
-        let setup = Preset::ALL
-            .iter()
-            .find(|p| p.matches(&settings))
-            .map(|p| p.title())
-            .unwrap_or(getnotic_i18n::tr("Custom"));
-        let location = if local {
-            getnotic_i18n::tr("On this PC")
-        } else {
-            getnotic_i18n::tr("Local + remote")
-        };
-
-        let summary = Section::new(None).row(
-            "settings.models",
-            settings_row::content_row(
-                "settings.models",
-                h_flex()
-                    .gap(px(18.))
-                    .items_center()
-                    .child(
-                        div()
-                            .text_size(ty::BODY)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(lb.text)
-                            .child(crate::ui::text::paragraph(getnotic_i18n::tr(
-                                "Current setup",
-                            ))),
-                    )
-                    .child(
-                        div()
-                            .text_size(ty::BODY)
-                            .text_color(lb.text_secondary)
-                            .child(crate::ui::text::paragraph(getnotic_i18n::format(
-                                "{setup} · {location}",
-                                &[
-                                    ("setup", setup.to_string()),
-                                    ("location", location.to_string()),
-                                ],
-                            ))),
-                    ),
-                self.is_focused("settings.models"),
-                cx,
-            ),
-        );
-
         // Core roles.
         let think_name = match settings.summarizer_backend {
             SummarizerBackend::BuiltIn => model_name(&settings.built_in_model_id),
@@ -575,7 +494,7 @@ impl SettingsPage {
         };
         // What each role downloads: Transcribe with voice detection (and speaker
         // separation when on); built-in Think with the llama.cpp runtime.
-        let mut speech_needs = vec![settings.transcription_model.clone()];
+        let mut speech_needs = configured_speech_model(&settings).into_iter().collect::<Vec<_>>();
         speech_needs.extend(getnotic_speech::models::supporting_ids(
             settings.multi_speaker_diarization,
         ));
@@ -590,17 +509,18 @@ impl SettingsPage {
                 .find_map(|id| downloads.get(id))
                 .map(|d| d.fraction())
         };
-        let mut roles = Section::new(getnotic_i18n::tr("Core Roles"));
+        let mut roles = Section::new("实时转录模型");
+        let mut text_role = Section::new("文本模型");
         roles = roles.row(
             "settings.transcriptionModel",
             self.role_row(
                 RoleRow {
                     id: "settings.transcriptionModel",
-                    icon: Ico::AudioLines,
-                    title: getnotic_i18n::tr("Transcribe"),
-                    detail: getnotic_i18n::tr("Meeting audio to text"),
-                    model: model_name(&settings.transcription_model),
-                    remote: None,
+                    model: configured_speech_label(&settings),
+                    remote: match settings.transcription_config.resolve(&settings.transcription_language) {
+                        TranscriptionProviderConfig::Remote { base_url, .. } => Some(base_url.clone()),
+                        TranscriptionProviderConfig::Local { .. } => None,
+                    },
                     ready: status.transcription_ready,
                     downloading: progress(&speech_needs),
                     needs: speech_needs.clone(),
@@ -610,14 +530,11 @@ impl SettingsPage {
                 cx,
             ),
         );
-        roles = roles.row(
+        text_role = text_role.row(
             "settings.builtInModelID",
             self.role_row(
                 RoleRow {
                     id: "settings.builtInModelID",
-                    icon: Ico::Brain,
-                    title: getnotic_i18n::tr("Think"),
-                    detail: getnotic_i18n::tr("Summaries, Ask, and Compose"),
                     model: think_name,
                     remote: think_location
                         .filter(|url| !getnotic_core::access::is_loopback_url(url)),
@@ -631,127 +548,6 @@ impl SettingsPage {
                 cx,
             ),
         );
-        let prepare_data = self.data.clone();
-        let any_missing = !(status.transcription_ready && status.think_ready);
-        roles = roles.row(
-            "settings.prepareModels",
-            settings_row::content_row(
-                "settings.prepareModels",
-                h_flex()
-                    .gap(px(10.))
-                    .items_center()
-                    .child(settings_row::help(
-                        if downloads.is_empty() {
-                            getnotic_i18n::tr("Downloads come from the model provider and never include your meeting content.")
-                        } else {
-                            getnotic_i18n::tr("Downloading models. You can keep using GetNotic meanwhile.")
-                        },
-                        cx,
-                    ).flex_1().min_w_0())
-                    .child(
-                        Button::new("settings-prepare-models")
-                            .outline()
-                            .small()
-                            .icon(Icon::new(Ico::CircleArrowDown))
-                            .label(getnotic_i18n::tr("Prepare Selected Models"))
-                            .disabled(!any_missing || !downloads.is_empty())
-                            .on_click(move |_, _, cx| prepare_data.update(cx, |data, cx| data.request(AppEvent::PrepareModels, cx))),
-                    ),
-                false,
-                cx,
-            ),
-        );
-
-        // Presets.
-        let mut presets = Section::new(getnotic_i18n::tr("Presets"));
-        for preset in Preset::ALL {
-            let current = preset.matches(&settings);
-            let (speech, think) = preset.models();
-            let download: u64 = [speech, think]
-                .iter()
-                .filter(|id| !status.installed.iter().any(|installed| installed == *id))
-                .map(|id| model_bytes(id, &settings))
-                .sum();
-            let data = self.data.clone();
-            presets = presets.row(
-                if preset == Preset::Balanced {
-                    "settings.presetBalanced"
-                } else {
-                    "settings.presetLightweight"
-                },
-                settings_row::content_row(
-                    if preset == Preset::Balanced {
-                        "settings.presetBalanced"
-                    } else {
-                        "settings.presetLightweight"
-                    },
-                    h_flex()
-                        .gap(px(12.))
-                        .items_center()
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(3.))
-                                .child(
-                                    div()
-                                        .text_size(ty::BODY)
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(lb.text)
-                                        .child(preset.title()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(ty::SECONDARY)
-                                        .text_color(lb.text_secondary)
-                                        .child(preset.subtitle()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(ty::CAPTION)
-                                        .text_color(lb.text_secondary)
-                                        .child(preset.summary()),
-                                ),
-                        )
-                        .when(current, |this| {
-                            this.child(
-                                div()
-                                    .text_size(ty::SECONDARY)
-                                    .text_color(lb.accent_text)
-                                    .child(crate::ui::text::paragraph(getnotic_i18n::tr(
-                                        "Current",
-                                    ))),
-                            )
-                        })
-                        .child(
-                            Button::new(if preset == Preset::Balanced {
-                                "preset-balanced"
-                            } else {
-                                "preset-lightweight"
-                            })
-                            .outline()
-                            .small()
-                            .label(getnotic_i18n::tr("Apply…"))
-                            .disabled(current)
-                            .on_click(move |_, window, cx| {
-                                confirm_preset(data.clone(), preset, download, window, cx)
-                            }),
-                        ),
-                    false,
-                    cx,
-                ),
-            );
-        }
-        presets = presets.row(
-            "settings.presetsHelp",
-            settings_row::content_row(
-                "settings.presetsHelp",
-                settings_row::help(getnotic_i18n::tr("Review model changes and download sizes before applying. Existing models are kept."), cx),
-                false,
-                cx,
-            ),
-        );
-
         // Remote servers.
         let page = cx.entity();
         let mut remote = Section::new(getnotic_i18n::tr("Remote Server")).row(
@@ -1052,34 +848,6 @@ impl SettingsPage {
             ),
         );
 
-        let semantic_data = self.data.clone();
-        let also = Section::new(getnotic_i18n::tr("Also used by GetNotic")).row(
-            "settings.semanticSearchEnabled",
-            settings_row::row(
-                "settings.semanticSearchEnabled",
-                getnotic_i18n::tr("Search by meaning"),
-                Some(
-                    if settings.semantic_search_enabled {
-                        getnotic_i18n::tr("Managed automatically · On this PC")
-                    } else {
-                        getnotic_i18n::tr("Off · On this PC")
-                    }
-                    .into(),
-                ),
-                settings_row::switch(
-                    "settings.semanticSearchEnabled",
-                    settings.semantic_search_enabled,
-                    move |on, _, cx| {
-                        semantic_data.update(cx, |data, cx| {
-                            data.update_settings(|s| s.semantic_search_enabled = on, cx)
-                        })
-                    },
-                ),
-                self.is_focused("settings.semanticSearchEnabled"),
-                cx,
-            ),
-        );
-
         let backend_data = self.data.clone();
         let backends = ["auto", "vulkan", "cuda", "cpu"];
         let selected_backend = backends
@@ -1189,20 +957,13 @@ impl SettingsPage {
             ),
         );
 
-        vec![
-            summary, roles, runtime, presets, storage, budget, also,
-        ]
+        vec![roles, text_role, runtime, storage, budget]
     }
 
     fn role_row(&self, row: RoleRow, choices: RoleChoices, cx: &mut Context<Self>) -> AnyElement {
         let lb = cx.lb().clone();
         let settings = self.data.read(cx).settings.clone();
         let remote = row.remote.clone();
-        let tint = if remote.is_some() {
-            lb.attention_text
-        } else {
-            lb.accent_text
-        };
         let location: SharedString = match (&remote, row.ready) {
             (Some(url), _) => {
                 let host = getnotic_core::access::origin_of(url).unwrap_or_else(|| url.clone());
@@ -1245,7 +1006,8 @@ impl SettingsPage {
             };
         let data = self.data.clone();
         let options: Vec<ModelChoice> = match choices {
-            RoleChoices::Speech => getnotic_speech::models::transcription_models()
+            RoleChoices::Speech => {
+                let items: Vec<ModelChoice> = getnotic_speech::models::transcription_models()
                 .iter()
                 .map(|m| {
                     let id = m.id;
@@ -1255,12 +1017,14 @@ impl SettingsPage {
                             m.display_name,
                             size_label(m.archive.size)
                         )),
-                        settings.transcription_model == id,
-                        Box::new(move |s: &mut Settings| s.transcription_model = id.into())
+                        configured_speech_model(&settings).as_deref() == Some(id),
+                        Box::new(move |s: &mut Settings| set_local_speech_model(s, id))
                             as Box<dyn Fn(&mut Settings)>,
                     )
                 })
-                .collect(),
+                .collect();
+                items
+            },
             RoleChoices::Think => {
                 let mut items: Vec<ModelChoice> = getnotic_ai::catalog::think_entries()
                     .map(|m| {
@@ -1308,8 +1072,9 @@ impl SettingsPage {
         let change = Button::new(SharedString::from(format!("{}-change", row.id)))
             .outline()
             .small()
-            .label(getnotic_i18n::tr("Change…"))
+            .label(row.model.clone())
             .dropdown_menu(move |mut menu, _, _| {
+                menu = menu.item(PopupMenuItem::new("选择下载模型").checked(false));
                 for (index, (label, checked, _)) in options.iter().enumerate() {
                     let data = data.clone();
                     let options = options.clone();
@@ -1318,9 +1083,7 @@ impl SettingsPage {
                             .checked(*checked)
                             .on_click(move |_, _, cx| {
                                 if let Some((_, _, apply)) = options.get(index) {
-                                    data.update(cx, |data, cx| {
-                                        data.update_settings(|s| apply(s), cx)
-                                    });
+                                    data.update(cx, |data, cx| data.update_settings(|s| apply(s), cx));
                                 }
                             }),
                     );
@@ -1328,89 +1091,19 @@ impl SettingsPage {
                 menu
             });
 
-        let reasoning = matches!(choices, RoleChoices::Think).then(|| {
-            let data = self.data.clone();
-            let current = REASONING
-                .iter()
-                .find(|(level, _)| *level == settings.think_reasoning_level)
-                .map(|(_, l)| *l)
-                .unwrap_or(getnotic_i18n::tr("Automatic"));
-            h_flex()
-                .gap(px(6.))
-                .items_center()
-                .child(
-                    div()
-                        .text_size(ty::SECONDARY)
-                        .text_color(lb.text_secondary)
-                        .child(crate::ui::text::paragraph(getnotic_i18n::tr("Reasoning"))),
-                )
-                .child(settings_row::picker(
-                    "settings-reasoning",
-                    current,
-                    REASONING
-                        .iter()
-                        .map(|(level, label)| {
-                            (
-                                SharedString::from(*label),
-                                *level == settings.think_reasoning_level,
-                            )
-                        })
-                        .collect(),
-                    move |index, _, cx| {
-                        let level = REASONING[index].0;
-                        data.update(cx, |data, cx| {
-                            data.update_settings(|s| s.think_reasoning_level = level, cx)
-                        });
-                    },
-                ))
-        });
-
         settings_row::content_row(
             row.id,
             h_flex()
                 .w_full()
-                .gap(px(20.))
-                .items_start()
-                .py(px(4.))
+                .gap(px(12.))
+                .items_center()
+                .py(px(2.))
                 .child(
                     h_flex()
-                        .w(px(210.))
-                        .flex_none()
-                        .gap(px(10.))
-                        .items_center()
-                        .child(
-                            div()
-                                .w(px(30.))
-                                .flex_none()
-                                .flex()
-                                .justify_center()
-                                .child(ui::icon(row.icon, px(20.), tint)),
-                        )
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(3.))
-                                .child(
-                                    div()
-                                        .text_size(ty::BODY)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(lb.text)
-                                        .child(row.title),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(ty::SECONDARY)
-                                        .text_color(lb.text_secondary)
-                                        .child(row.detail),
-                                ),
-                        ),
-                )
-                .child(
-                    v_flex()
                         .flex_1()
                         .min_w_0()
-                        .gap(px(4.))
+                        .gap(px(10.))
+                        .items_center()
                         .child(
                             div()
                                 .text_size(ty::BODY)
@@ -1441,30 +1134,25 @@ impl SettingsPage {
                                         })
                                     })
                             });
-                            // Download only what this role is missing.
                             let download =
                                 (row.downloading.is_none() && !missing.is_empty()).then(|| {
                                     let data = self.data.clone();
-                                    div()
-                                        .id(SharedString::from(format!("{}-download", row.id)))
-                                        .ml(px(4.))
-                                        .cursor_pointer()
+                                    let ids = missing.clone();
+                                    Button::new(SharedString::from(format!("{}-download", row.id)))
+                                        .ghost()
+                                        .xsmall()
                                         .text_color(lb.accent_text)
-                                        .hover(|s| s.underline())
-                                        .child(crate::ui::text::paragraph(getnotic_i18n::tr(
-                                            "Download",
-                                        )))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .label("下载")
                                         .on_click(move |_, _, cx| {
                                             data.update(cx, |data, cx| {
-                                                for id in &missing {
-                                                    data.request(
-                                                        AppEvent::DownloadModel(id.clone()),
-                                                        cx,
-                                                    );
+                                                for id in &ids {
+                                                    data.request(AppEvent::DownloadModel(id.clone()), cx);
                                                 }
-                                            })
+                                            });
                                         })
                                 });
+                            // Download only what this role is missing.
                             this.child(
                                 h_flex()
                                     .gap(px(5.))
@@ -1477,7 +1165,6 @@ impl SettingsPage {
                                     .children(download),
                             )
                         })
-                        .children(reasoning),
                 )
                 .child(change),
             self.is_focused(row.id),
@@ -1499,7 +1186,7 @@ impl SettingsPage {
         let has_changes = self.models.has_changes(&settings, cx);
 
         let back_page = page.clone();
-        let header = v_flex()
+        let _header = v_flex()
             .gap(px(10.))
             .child(
                 h_flex().child(
@@ -1516,8 +1203,8 @@ impl SettingsPage {
                         }),
                 ),
             )
-            .child(div().text_size(ty::SECTION).font_weight(FontWeight::BOLD).text_color(lb.text).child(crate::ui::text::paragraph(getnotic_i18n::tr("Model connections"))))
-            .child(settings_row::help(getnotic_i18n::tr("Manage servers and credentials. Choose which provider Think uses under Core Roles."), cx));
+            .child(div().text_size(ty::SECTION).font_weight(FontWeight::BOLD).text_color(lb.text).child(crate::ui::text::paragraph("模型设置")))
+            .child(settings_row::help("先配置实时转录，再配置文本处理模型和其他连接。", cx));
 
         let tab_page = page.clone();
         const TABS: [SummarizerBackend; 4] = [
@@ -1529,10 +1216,10 @@ impl SettingsPage {
         let tabs = settings_row::segmented(
             "settings-connection",
             &[
-                getnotic_i18n::tr("OpenAI-compatible"),
-                getnotic_i18n::tr("Ollama"),
-                getnotic_i18n::tr("ChatGPT plan"),
-                getnotic_i18n::tr("Claude plan"),
+                "兼容 OpenAI",
+                "Ollama",
+                "ChatGPT 订阅",
+                "Claude 订阅",
             ],
             TABS.iter().position(|tab| *tab == connection).unwrap_or(0),
             move |index, _, cx| {
@@ -1592,14 +1279,71 @@ impl SettingsPage {
                 .child(Input::new(input))
         };
         let mut form = v_flex().w_full().gap(px(14.)).child(tabs).child(used_row);
+        let transcription_data = self.data.clone();
+        let transcription_provider = match settings.transcription_config.resolve(&settings.transcription_language) {
+            TranscriptionProviderConfig::Remote { provider, .. } => *provider,
+            _ => RemoteTranscriptionProvider::Generic,
+        };
+        let transcription = Section::new("实时转录模型").row(
+            "settings.remoteTranscription",
+            settings_row::content_row(
+                "settings.remoteTranscription",
+                v_flex()
+                    .gap(px(8.))
+                    .child(settings_row::segmented(
+                        "settings-remote-transcription-provider",
+                        &["Deepgram", "Groq"],
+                        match transcription_provider {
+                            RemoteTranscriptionProvider::Deepgram => 0,
+                            RemoteTranscriptionProvider::Groq => 1,
+                            RemoteTranscriptionProvider::Generic => 0,
+                        },
+                        move |index, _, cx| {
+                            let provider = if index == 0 { RemoteTranscriptionProvider::Deepgram } else { RemoteTranscriptionProvider::Groq };
+                            transcription_data.update(cx, |data, cx| {
+                                data.update_settings(|s| {
+                                    let (base_url, model) = match provider {
+                                        RemoteTranscriptionProvider::Deepgram => ("https://api.deepgram.com", "nova-3"),
+                                        RemoteTranscriptionProvider::Groq => ("https://api.groq.com/openai/v1", "whisper-large-v3"),
+                                        RemoteTranscriptionProvider::Generic => ("", ""),
+                                    };
+                                    s.transcription_config.default = TranscriptionProviderConfig::Remote { provider, model: model.into(), base_url: base_url.into() };
+                                }, cx)
+                            });
+                        },
+                        cx,
+                    ))
+                    .child(div().text_size(ty::BODY).text_color(lb.text).child("服务器地址"))
+                    .child(Input::new(&self.models.transcription_url))
+                    .child(div().text_size(ty::BODY).text_color(lb.text).child("模型标识"))
+                    .child(Input::new(&self.models.transcription_model))
+                    .child(h_flex().gap(px(8.)).child(div().flex_1().child(Input::new(&self.models.api_key).mask_toggle())).child({
+                        let key_data = self.data.clone();
+                        let key_input = self.models.api_key.clone();
+                        let transcription_url = self.models.transcription_url.clone();
+                        let transcription_model = self.models.transcription_model.clone();
+                        Button::new("settings-save-transcription").outline().small().label("保存转录配置").on_click(move |_, window, cx| {
+                            let key = key_input.read(cx).value().trim().to_string();
+                            if key.is_empty() { return; }
+                            let provider = match transcription_provider { RemoteTranscriptionProvider::Deepgram => getnotic_engine::secrets::ProviderSecret::Deepgram, RemoteTranscriptionProvider::Groq => getnotic_engine::secrets::ProviderSecret::Groq, RemoteTranscriptionProvider::Generic => return };
+                            let base_url = transcription_url.read(cx).value().trim().to_string();
+                            let model = transcription_model.read(cx).value().trim().to_string();
+                            key_data.update(cx, |data, cx| {
+                                data.update_settings(|s| s.transcription_config.default = TranscriptionProviderConfig::Remote { provider: transcription_provider, model, base_url }, cx);
+                                data.request(AppEvent::SaveProviderApiKey(provider, key), cx);
+                            });
+                            key_input.update(cx, |input, cx| input.set_value("", window, cx));
+                        })
+                    })),
+                self.is_focused("settings.remoteTranscription"),
+                cx,
+            ),
+        );
         if let Some(plan) = plan {
             let form = form.child(self.plan_form(plan, cx));
             return vec![
-                Section::new(None).row(
-                    "settings.connectionsHeader",
-                    settings_row::content_row("settings.connectionsHeader", header, false, cx),
-                ),
-                Section::new(None).row(
+                transcription,
+                Section::new("文本模型").row(
                     "settings.summarizerBackend",
                     settings_row::content_row(
                         "settings.summarizerBackend",
@@ -1686,11 +1430,8 @@ impl SettingsPage {
         );
 
         vec![
-            Section::new(None).row(
-                "settings.connectionsHeader",
-                settings_row::content_row("settings.connectionsHeader", header, false, cx),
-            ),
-            Section::new(None).row(
+            transcription,
+            Section::new("文本模型").row(
                 "settings.summarizerBackend",
                 settings_row::content_row(
                     "settings.summarizerBackend",
@@ -1819,9 +1560,6 @@ fn plan_model_name(settings: &Settings) -> String {
 
 struct RoleRow {
     id: &'static str,
-    icon: Ico,
-    title: &'static str,
-    detail: &'static str,
     model: String,
     remote: Option<String>,
     ready: bool,
@@ -1864,54 +1602,6 @@ fn location_label(text: SharedString, remote: bool, cx: &App) -> Div {
             .child(ui::icon(Ico::Monitor, px(12.), lb.text_secondary))
             .child(text)
     }
-}
-
-fn confirm_preset(
-    data: Entity<AppData>,
-    preset: Preset,
-    download: u64,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let detail = if download > 0 {
-        getnotic_i18n::format(
-            "{0} Estimated new download: {1}. Existing models are kept.",
-            &[
-                ("0", preset.summary().to_string()),
-                ("1", size_label(download).to_string()),
-            ],
-        )
-    } else {
-        getnotic_i18n::format(
-            "{0} Every model is already on this PC.",
-            &[("0", preset.summary().to_string())],
-        )
-    };
-    window.open_alert_dialog(cx, move |alert, _, _| {
-        let data = data.clone();
-        alert
-            .title(getnotic_i18n::format(
-                "Use {0}?",
-                &[("0", preset.title().to_string())],
-            ))
-            .description(detail.clone())
-            .confirm()
-            .ok_text(if download > 0 {
-                getnotic_i18n::tr("Download and apply")
-            } else {
-                getnotic_i18n::tr("Apply preset")
-            })
-            .cancel_text(getnotic_i18n::tr("Cancel"))
-            .on_ok(move |_, _, cx| {
-                data.update(cx, |data, cx| {
-                    data.update_settings(|s| preset.apply(s), cx);
-                    if download > 0 {
-                        data.request(AppEvent::PrepareModels, cx);
-                    }
-                });
-                true
-            })
-    });
 }
 
 /// Asks before deleting a downloaded model the settings don't use.
@@ -1967,11 +1657,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn presets_round_trip() {
-        let mut settings = Settings::default();
-        Preset::Balanced.apply(&mut settings);
-        assert!(Preset::Balanced.matches(&settings));
-        assert!(!Preset::Lightweight.matches(&settings));
+    fn model_labels_are_stable() {
         assert_eq!(size_label(2_740_937_888), "2.7 GB");
         assert_eq!(size_label(730_895_584), "731 MB");
         assert_eq!(model_name("qwen3.5-4b"), "Qwen3.5 4B");

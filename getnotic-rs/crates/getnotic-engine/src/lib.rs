@@ -18,6 +18,7 @@ mod getnotic_realtime;
 pub mod sample;
 pub mod secrets;
 mod speech;
+pub mod cloud_transcription;
 pub mod transcription_adapter;
 mod upcoming;
 

@@ -444,7 +444,11 @@ impl Onboarding {
         } else {
             getnotic_i18n::tr("Your model server").into()
         };
-        let speech = model_status(&settings.transcription_model, status.transcription_ready);
+        let speech_id = match settings.transcription_config.resolve(&settings.transcription_language) {
+            getnotic_core::settings::TranscriptionProviderConfig::Local { model, .. } => model.clone(),
+            getnotic_core::settings::TranscriptionProviderConfig::Remote { model, .. } => model.clone(),
+        };
+        let speech = model_status(&speech_id, status.transcription_ready);
         let think = model_status(&settings.built_in_model_id, status.think_ready || !built_in);
         let embedding_id = getnotic_ai::catalog::EMBEDDING_MODEL_ID;
         let search = settings
@@ -473,7 +477,7 @@ impl Onboarding {
                 getnotic_i18n::tr("Meeting processing needs a Transcribe model and a Think model, and search by meaning adds a small embedding model. Downloads can be deferred; captured meetings wait for their selected models."),
                 lb.text_secondary,
             ))
-            .child(model_row(getnotic_i18n::tr("Speech recognition"), with_size(&settings.transcription_model), speech, downloads.get(&settings.transcription_model).map(|d| d.fraction()), cx))
+            .child(model_row(getnotic_i18n::tr("Speech recognition"), with_size(&speech_id), speech, downloads.get(&speech_id).map(|d| d.fraction()), cx))
             .child(model_row(getnotic_i18n::tr("Summaries and Ask"), think_name, think, downloads.get(&settings.built_in_model_id).map(|d| d.fraction()), cx))
             .when_some(search, |this, search| {
                 this.child(model_row(getnotic_i18n::tr("Search by meaning"), with_size(embedding_id), search, downloads.get(embedding_id).map(|d| d.fraction()), cx))

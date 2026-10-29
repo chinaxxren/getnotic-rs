@@ -119,32 +119,38 @@ pub const ENTRIES: &[Entry] = &[
         value: |_| env!("CARGO_PKG_VERSION").into(),
     },
     Entry {
-        id: "settings.screenContextCaptureMode",
-        title: "Screen context capture",
-        category: Privacy,
-        aliases: "ocr screen context activity capture privacy",
-        value: details,
-    },
-    Entry {
-        id: "settings.screenTextRecognition",
-        title: "Screen text recognition",
-        category: Privacy,
-        aliases: "ocr text recognition screen privacy",
-        value: details,
-    },
-    Entry {
-        id: "settings.keepOCRTextForever",
-        title: "Keep screen text forever",
-        category: Privacy,
-        aliases: "ocr text retention screen privacy",
-        value: |s| on_off(s.keep_ocr_text_forever),
-    },
-    Entry {
         id: "settings.autoRecordMode",
         title: "When a meeting is detected",
         category: Meetings,
         aliases: "auto record detect notification consent",
         value: |s| getnotic_i18n::tr(s.auto_record_mode.label()).into(),
+    },
+    Entry {
+        id: "settings.transcriptionProvider",
+        title: "Transcription provider",
+        category: Meetings,
+        aliases: "transcribe transcription local remote Deepgram Groq provider speech",
+        value: |s| match s.transcription_config.resolve(&s.transcription_language) {
+            getnotic_core::settings::TranscriptionProviderConfig::Local { .. } => "Local".into(),
+            getnotic_core::settings::TranscriptionProviderConfig::Remote { base_url, .. } => base_url.clone(),
+        },
+    },
+    Entry {
+        id: "settings.transcriptionModel",
+        title: "Transcription model",
+        category: Meetings,
+        aliases: "transcribe transcription model whisper Deepgram Groq speech",
+        value: |s| match s.transcription_config.resolve(&s.transcription_language) {
+            getnotic_core::settings::TranscriptionProviderConfig::Local { model, .. }
+            | getnotic_core::settings::TranscriptionProviderConfig::Remote { model, .. } => model.clone(),
+        },
+    },
+    Entry {
+        id: "settings.transcriptionLanguageOverrides",
+        title: "Per-language transcription providers",
+        category: Meetings,
+        aliases: "transcribe transcription language override provider multilingual",
+        value: |s| format!("{} configured", s.transcription_config.per_language.len()),
     },
     Entry {
         id: "settings.stopDebounceSeconds",
@@ -291,13 +297,6 @@ pub const ENTRIES: &[Entry] = &[
         value: |s| getnotic_i18n::tr(s.summarizer_backend.label()).into(),
     },
     Entry {
-        id: "settings.semanticSearchEnabled",
-        title: "Search by meaning",
-        category: Models,
-        aliases: "semantic embeddings",
-        value: |s| on_off(s.semantic_search_enabled),
-    },
-    Entry {
         id: "settings.modelStorage",
         title: "Model Storage",
         category: Models,
@@ -312,42 +311,11 @@ pub const ENTRIES: &[Entry] = &[
         value: details,
     },
     Entry {
-        id: "settings.retentionDays",
-        title: "Keep screen context",
-        category: Privacy,
-        aliases: "retention delete days cleanup window titles history activity screenshots",
-        value: |s| getnotic_i18n::format("{0} days", &[("0", format!("{}", s.retention_days))]),
-    },
-    Entry {
         id: "settings.agentAccess",
         title: "Allow external agents to read your meeting library",
         category: Privacy,
         aliases: "mcp claude cursor cli agents",
         value: details,
-    },
-    Entry {
-        id: "settings.excludedApps",
-        title: "Never capture these apps",
-        category: Privacy,
-        aliases: "exclusions private password activity",
-        value: |s| {
-            getnotic_i18n::format(
-                "{0} selected",
-                &[("0", format!("{}", s.excluded_app_list().len()))],
-            )
-        },
-    },
-    Entry {
-        id: "settings.excludedScreenDomains",
-        title: "Never capture these sites",
-        category: Privacy,
-        aliases: "exclusions domains websites private",
-        value: |s| {
-            getnotic_i18n::format(
-                "{0} selected",
-                &[("0", format!("{}", s.excluded_domain_list().len()))],
-            )
-        },
     },
 ];
 

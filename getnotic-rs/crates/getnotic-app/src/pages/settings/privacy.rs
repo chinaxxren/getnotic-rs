@@ -165,7 +165,7 @@ impl SettingsPage {
             );
 
         let days = settings.retention_days.clamp(1, 90);
-        let retention = Section::new(getnotic_i18n::tr("Meeting data retention"))
+        let _retention = Section::new(getnotic_i18n::tr("Meeting data retention"))
             .row(
                 "settings.retentionDays",
                 settings_row::stacked_row(
@@ -262,7 +262,7 @@ impl SettingsPage {
             );
         }
 
-        let exclusions = Section::new(getnotic_i18n::tr("Capture exclusions"))
+        let _exclusions = Section::new(getnotic_i18n::tr("Capture exclusions"))
             .row(
                 "settings.excludedApps",
                 settings_row::content_row("settings.excludedApps", self.excluded_apps.clone(), self.is_focused("settings.excludedApps"), cx),
@@ -309,6 +309,6 @@ impl SettingsPage {
             ),
         );
 
-        vec![data_section, retention, agents, exclusions, links]
+        vec![data_section, agents, links]
     }
 }

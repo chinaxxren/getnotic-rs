@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 use getnotic_core::Meeting;
 use getnotic_core::settings::{Settings, SummarizerBackend};
+use getnotic_core::settings::TranscriptionProviderConfig;
 
 use crate::pages::settings::models::{RUNTIME_ID, model_bytes, model_name, size_label};
 use crate::state::{AppData, AppEvent, AskRequest, MeetingTab, ProcessingStage};
@@ -38,7 +39,10 @@ pub struct SampleSetup {
 /// separation, and the built-in Think model with its runtime (nothing for
 /// Think on a model server).
 pub fn needs(settings: &Settings) -> Vec<String> {
-    let mut ids = vec![settings.transcription_model.clone()];
+    let mut ids = match settings.transcription_config.resolve(&settings.transcription_language) {
+        TranscriptionProviderConfig::Local { model, .. } => vec![model.clone()],
+        TranscriptionProviderConfig::Remote { .. } => Vec::new(),
+    };
     ids.extend(getnotic_speech::models::supporting_ids(
         settings.multi_speaker_diarization,
     ));

@@ -3,10 +3,9 @@
 //! conversation, with the composer docked at the bottom.
 
 mod composer;
-mod history;
+pub(crate) mod history;
 
 pub use composer::inference as composer_inference;
-pub(crate) use history::row_timestamp;
 mod results;
 pub mod scope;
 pub mod search;
@@ -17,6 +16,14 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use crate::i18n::h_flex;
+
+/// Screen-memory results are retained for old library compatibility but have no UI destination.
+pub fn open_screen_moment(
+    _data: &Entity<AppData>,
+    _moment: &getnotic_core::ScreenMoment,
+    _cx: &mut App,
+) {
+}
 use gpui_kit::component::calendar::{CalendarEvent, CalendarState, Date};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::v_flex;
@@ -68,17 +75,6 @@ impl Results {
     fn count(&self) -> usize {
         self.meetings.len() + self.screens.len()
     }
-}
-
-/// Opens a screen moment from Ask or Quick Recall in Timeline
-/// (`ScreenMomentDetailView`).
-pub fn open_screen_moment(
-    data: &Entity<AppData>,
-    moment: &getnotic_core::ScreenMoment,
-    cx: &mut App,
-) {
-    let (id, ts) = (moment.id, moment.ts);
-    data.update(cx, |data, cx| data.open_screen_moment(id, ts, cx));
 }
 
 /// Per-message disclosure and feedback state in the conversation.

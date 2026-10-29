@@ -1,4 +1,4 @@
-//! One loaded transcription model, shared by meeting processing and dictation,
+//! One loaded transcription model, shared by meeting processing,
 //! released after two idle minutes like the macOS speech engines.
 
 use std::sync::Arc;

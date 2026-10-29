@@ -298,43 +298,6 @@ pub fn stepper(
         )
 }
 
-/// A collapsed "How this works" disclosure (`SettingsDetails`).
-pub fn details(
-    id: impl Into<ElementId>,
-    title: impl Into<SharedString>,
-    text: impl Into<SharedString>,
-    expanded: bool,
-    on_toggle: impl Fn(&mut Window, &mut App) + 'static,
-    cx: &App,
-) -> Div {
-    let lb = cx.lb();
-    v_flex()
-        .gap(px(6.))
-        .child(
-            h_flex()
-                .id(id)
-                .gap(px(6.))
-                .items_center()
-                .cursor_pointer()
-                .text_size(ty::SECONDARY)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(lb.text_secondary)
-                .hover(|s| s.text_color(lb.text))
-                .child(icon(
-                    if expanded {
-                        Ico::ChevronDown
-                    } else {
-                        Ico::ChevronRight
-                    },
-                    px(12.),
-                    lb.text_secondary,
-                ))
-                .child(title.into())
-                .on_click(move |_, window, cx| on_toggle(window, cx)),
-        )
-        .when(expanded, |this| this.child(help(text, cx).pl(px(18.))))
-}
-
 /// A teal text button ("Choose…", "Manage in Models…" as a link).
 pub fn link_button(
     id: impl Into<ElementId>,

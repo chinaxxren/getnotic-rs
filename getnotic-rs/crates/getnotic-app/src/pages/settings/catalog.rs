@@ -249,205 +249,10 @@ pub const ENTRIES: &[Entry] = &[
         value: |s| on_off(s.microphone_is_user),
     },
     Entry {
-        id: "settings.trackingEnabled",
-        title: "Track app & window activity",
-        category: DayMemory,
-        aliases: "activity timeline tracking",
-        value: |s| on_off(s.tracking_enabled),
-    },
-    Entry {
-        id: "settings.screenContextCaptureMode",
-        title: "Screen context",
-        category: DayMemory,
-        aliases: "screenshots ocr text capture visual images",
-        value: |s| getnotic_i18n::tr(s.screen_context_capture_mode.label()).into(),
-    },
-    Entry {
-        id: "settings.screenTextRecognition",
-        title: "Screen text recognition",
-        category: DayMemory,
-        aliases: "ocr model download screenshots text",
-        value: details,
-    },
-    Entry {
-        id: "settings.screenshotIntervalMinutes",
-        title: "Idle fallback",
-        category: DayMemory,
-        aliases: "screen capture interval minutes screenshots",
-        value: |s| {
-            getnotic_i18n::format(
-                "at least every {0} min",
-                &[("0", format!("{}", s.screenshot_interval_minutes.round()))],
-            )
-        },
-    },
-    Entry {
-        id: "settings.dayDigestAutoEnabled",
-        title: "Generate the day digest automatically",
-        category: DayMemory,
-        aliases: "digest journal schedule",
-        value: |s| on_off(s.day_digest_auto_enabled),
-    },
-    Entry {
-        id: "settings.dayDigestCustomPrompt",
-        title: "Digest instructions (optional)",
-        category: DayMemory,
-        aliases: "digest prompt instructions",
-        value: |s| text(&s.day_digest_custom_prompt),
-    },
-    Entry {
-        id: "settings.cotypingEnabled",
-        title: "Enable autocomplete",
-        category: Writing,
-        aliases: "cotyping suggestions autocomplete typing ghost inline completion",
-        value: |s| on_off(s.cotyping_enabled),
-    },
-    Entry {
-        id: "settings.autocompletePreview",
-        title: "Try the real autocomplete",
-        category: Writing,
-        aliases: "autocomplete practice preview rehearsal try test",
-        value: details,
-    },
-    Entry {
-        id: "settings.cotypingMaxWords",
-        title: "Suggestion length",
-        category: Writing,
-        aliases: "autocomplete words length max words",
-        value: |s| {
-            getnotic_i18n::format(
-                "up to {0} words",
-                &[("0", format!("{}", s.cotyping_max_words))],
-            )
-        },
-    },
-    Entry {
-        id: "settings.cotypingMultiLine",
-        title: "Allow multi-line suggestions",
-        category: Writing,
-        aliases: "autocomplete lines",
-        value: |s| on_off(s.cotyping_multi_line),
-    },
-    Entry {
-        id: "settings.cotypingDebounceMs",
-        title: "Pause before suggesting",
-        category: Writing,
-        aliases: "autocomplete delay latency milliseconds debounce",
-        value: |s| getnotic_i18n::format("{0} ms", &[("0", format!("{}", s.cotyping_debounce_ms))]),
-    },
-    Entry {
-        id: "settings.cotypingAcceptGranularity",
-        title: "Each accept takes",
-        category: Writing,
-        aliases: "autocomplete accept tab word phrase",
-        value: |s| super::writing::granularity_label(s.cotyping_accept_granularity).into(),
-    },
-    Entry {
-        id: "settings.cotypingUseVisibleContext",
-        title: "Use visible text above the field",
-        category: Writing,
-        aliases: "autocomplete screen context reply message email conversation",
-        value: |s| on_off(s.cotyping_use_visible_context),
-    },
-    Entry {
-        id: "settings.cotypingUseMeetingMemory",
-        title: "Use meeting and work memory",
-        category: Writing,
-        aliases: "autocomplete context notes decisions projects people",
-        value: |s| on_off(s.cotyping_use_meeting_memory),
-    },
-    Entry {
-        id: "settings.cotypingExcludedApps",
-        title: "Never suggest in these apps",
-        category: Writing,
-        aliases: "exclude autocomplete applications exclusions",
-        value: |s| {
-            getnotic_i18n::format(
-                "{0} selected",
-                &[("0", format!("{}", s.cotyping_excluded_app_list().len()))],
-            )
-        },
-    },
-    Entry {
-        id: "settings.cotypingExcludedDomains",
-        title: "Never suggest on these sites",
-        category: Writing,
-        aliases: "exclude autocomplete websites domains exclusions",
-        value: |s| {
-            getnotic_i18n::format(
-                "{0} selected",
-                &[("0", format!("{}", s.cotyping_excluded_domain_list().len()))],
-            )
-        },
-    },
-    Entry {
-        id: "settings.cotypingUserName",
-        title: "Your name",
-        category: Writing,
-        aliases: "writing profile name compose",
-        value: |s| text(&s.cotyping_user_name),
-    },
-    Entry {
-        id: "settings.cotypingStyleNote",
-        title: "Writing style",
-        category: Writing,
-        aliases: "writing profile tone compose",
-        value: |s| text(&s.cotyping_style_note),
-    },
-    Entry {
-        id: "settings.dictationEnabled",
-        title: "Enable dictation shortcut",
-        category: Dictation,
-        aliases: "dictation voice typing speech",
-        value: |s| on_off(s.dictation_enabled),
-    },
-    Entry {
-        id: "settings.dictationShortcut",
-        title: "Shortcut",
-        category: Dictation,
-        aliases: "dictation hotkey keyboard",
-        value: |s| s.dictation_shortcut.clone(),
-    },
-    Entry {
-        id: "settings.dictationTriggerMode",
-        title: "Trigger",
-        category: Dictation,
-        aliases: "push to talk toggle hold",
-        value: |s| getnotic_i18n::tr(s.dictation_trigger_mode.label()).into(),
-    },
-    Entry {
-        id: "settings.dictationIntent",
-        title: "Intent",
-        category: Dictation,
-        aliases: "dictation transcribe compose rewrite draft reply",
-        value: |s| match s.dictation_intent {
-            getnotic_core::settings::DictationIntent::Transcribe => {
-                getnotic_i18n::tr("Transcribe").into()
-            }
-            getnotic_core::settings::DictationIntent::Compose => {
-                getnotic_i18n::tr("Compose").into()
-            }
-        },
-    },
-    Entry {
-        id: "settings.dictationOutputMode",
-        title: "After a shortcut recording",
-        category: Dictation,
-        aliases: "paste clipboard output",
-        value: |s| getnotic_i18n::tr(s.dictation_output_mode.label()).into(),
-    },
-    Entry {
-        id: "settings.dictationShowOverlay",
-        title: "Show floating dictation status",
-        category: Dictation,
-        aliases: "overlay hud",
-        value: |s| on_off(s.dictation_show_overlay),
-    },
-    Entry {
         id: "settings.models",
         title: "Models",
         category: Models,
-        aliases: "transcribe think autocomplete model llm whisper qwen download",
+        aliases: "transcribe think model llm whisper qwen download",
         value: details,
     },
     Entry {
@@ -456,13 +261,6 @@ pub const ENTRIES: &[Entry] = &[
         category: Models,
         aliases: "nvidia gpu acceleration vulkan cpu llama runtime",
         value: |s| s.llama_backend.clone(),
-    },
-    Entry {
-        id: "settings.cotypingBuiltInModelID",
-        title: "Autocomplete model",
-        category: Models,
-        aliases: "autocomplete writing suggestions weights lfm",
-        value: |s| super::models::model_name(&s.cotyping_built_in_model_id),
     },
     Entry {
         id: "settings.summarizerBackend",
@@ -500,24 +298,10 @@ pub const ENTRIES: &[Entry] = &[
         value: |s| getnotic_i18n::format("{0} days", &[("0", format!("{}", s.retention_days))]),
     },
     Entry {
-        id: "settings.keepOCRTextForever",
-        title: "Keep screen text forever",
-        category: Privacy,
-        aliases: "retention ocr text",
-        value: |s| on_off(s.keep_ocr_text_forever),
-    },
-    Entry {
         id: "settings.agentAccess",
         title: "Allow external agents to read your meeting library",
         category: Privacy,
         aliases: "mcp claude cursor cli agents",
-        value: details,
-    },
-    Entry {
-        id: "settings.screenMemoryAccess",
-        title: "Allow external agents to read screen memory",
-        category: Privacy,
-        aliases: "mcp agents screen activity timeline",
         value: details,
     },
     Entry {
@@ -543,34 +327,6 @@ pub const ENTRIES: &[Entry] = &[
                 &[("0", format!("{}", s.excluded_domain_list().len()))],
             )
         },
-    },
-    Entry {
-        id: "settings.setupAgain",
-        title: "Set Up GetNotic Again",
-        category: Advanced,
-        aliases: "setup onboarding welcome assistant wizard first run",
-        value: details,
-    },
-    Entry {
-        id: "settings.agentCLI",
-        title: "Agent CLI",
-        category: Advanced,
-        aliases: "cli terminal claude codex install path mcp",
-        value: details,
-    },
-    Entry {
-        id: "settings.logs",
-        title: "Logs",
-        category: Advanced,
-        aliases: "diagnostics logs folder support",
-        value: details,
-    },
-    Entry {
-        id: "settings.version",
-        title: "Version",
-        category: Advanced,
-        aliases: "build about version",
-        value: |_| env!("CARGO_PKG_VERSION").into(),
     },
 ];
 
@@ -617,12 +373,8 @@ fn category_key(category: SettingsCategory) -> &'static str {
     match category {
         General => "General",
         Meetings => "Meetings",
-        DayMemory => "Day Memory",
-        Writing => "Writing",
-        Dictation => "Dictation",
         Models => "Models",
         Privacy => "Privacy & Data",
-        Advanced => "Advanced",
     }
 }
 
@@ -669,10 +421,6 @@ mod tests {
         for word in ["obsidian", "chime", "sessions"] {
             assert!(search(word).is_empty(), "{word}");
         }
-        let autocomplete: Vec<&str> = search("autocomplete").iter().map(|e| e.id).collect();
-        assert!(autocomplete.contains(&"settings.cotypingEnabled"));
-        assert!(autocomplete.contains(&"settings.cotypingBuiltInModelID"));
-        assert!(!autocomplete.contains(&"settings.autocompleteAvailability"));
         // Updates check, download and install here too.
         let updates: Vec<&str> = search("updates").iter().map(|e| e.id).collect();
         assert_eq!(

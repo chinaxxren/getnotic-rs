@@ -123,7 +123,7 @@ impl ActivitySource for WindowsSource {
 }
 
 /// `(friendly name, lowercase executable)` of a process, by day memory's
-/// rules, for autocomplete's exclusions.
+/// rules, for exclusion rules.
 pub(crate) fn app_for_pid(pid: u32) -> Option<(String, String)> {
     let image = process_image(pid)?;
     Some((friendly_name(&image), file_name(&image).to_lowercase()))

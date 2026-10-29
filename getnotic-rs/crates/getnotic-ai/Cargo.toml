@@ -1,6 +1,6 @@
 [package]
 name = "getnotic-ai"
-description = "Think, Autocomplete and embeddings: model catalog, downloads, llama.cpp runtime, prompts."
+description = "Think and embeddings: model catalog, downloads, llama.cpp runtime, prompts."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -25,9 +25,10 @@ libloading = "0.8.9"
 unicode-normalization.workspace = true
 # Look-around in the spoken-undertaking patterns (`SpokenUndertaking.swift`).
 fancy-regex = "0.19"
+tungstenite = { version = "0.24", features = ["native-tls"] }
+url = "2.5"
 # "Match transcript" summary language detection.
 whatlang = "0.18"
-# Autocomplete: word bounds for scripts without spaces, grapheme counts.
 unicode-segmentation = "1"
 # Runtime and model archives: llama.cpp ships .zip (Windows) and .tar.gz
 # (Linux); sherpa-onnx models are .tar.bz2. All decoders are pure Rust.

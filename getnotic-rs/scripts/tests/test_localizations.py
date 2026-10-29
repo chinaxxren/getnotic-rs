@@ -193,8 +193,6 @@ class LocalizationTests(unittest.TestCase):
                 self.assertNotIn('getnotic_i18n::', first_argument(source, call.end()), str(path))
 
     def test_prompt_and_storage_grammars_remain_literal(self):
-        autocomplete = (APP / 'autocomplete/mod.rs').read_text()
-        self.assertIn('format!("{sender}: {text}")', autocomplete)
         source = (CRATES / 'getnotic-core/src/time.rs').read_text()
         self.assertIn('to_rfc3339_opts(SecondsFormat::Secs, true)', source)
         self.assertNotIn('getnotic_i18n::', source.split('pub fn clock_time')[0])

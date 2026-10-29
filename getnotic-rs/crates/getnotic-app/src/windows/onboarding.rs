@@ -2,8 +2,7 @@
 //! draft until "Apply Choices and Start"; model downloads happen only when
 //! asked for. macOS permission panes have no equivalent here, so step two
 //! checks the microphone, system audio and activity tracking instead.
-//! Step three can also prepare autocomplete's model, which stays off until
-//! it is turned on in Settings → Writing.
+//! Step three prepares the models needed for meeting capture and search.
 
 use std::time::Duration;
 
@@ -24,7 +23,7 @@ use getnotic_core::settings::{AutoRecordMode, SummarizerBackend};
 
 use crate::pages::ask::composer_inference;
 use crate::pages::settings::models::{
-    autocomplete_needs, model_bytes, model_name, models_in_use, size_label,
+    model_bytes, model_name, models_in_use, size_label,
 };
 use crate::state::{AppData, AppEvent};
 use crate::theme::{FONT_FAMILY, LbThemeExt as _, metric, ty};
@@ -137,8 +136,6 @@ pub struct Onboarding {
     step: Step,
     forward: bool,
     draft: Draft,
-    /// "Also prepare Autocomplete (optional)".
-    include_autocomplete: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -156,7 +153,6 @@ impl Onboarding {
                 day_memory: settings.tracking_enabled,
                 context_mode: settings.screen_context_capture_mode,
             },
-            include_autocomplete: false,
             _subscriptions: subscriptions,
         }
     }
@@ -185,7 +181,6 @@ impl Onboarding {
     }
 
     fn prepare_models(&mut self, cx: &mut Context<Self>) {
-        let include_autocomplete = self.include_autocomplete;
         // The draft is not applied yet, so its screen text model is asked for here.
         let screen_text = self.draft.screen_context() != ScreenContextMode::ActivityOnly;
         self.data.update(cx, |data, cx| {
@@ -195,15 +190,6 @@ impl Onboarding {
                     AppEvent::DownloadModel(getnotic_ai::ocr::OCR_MODEL_ID.to_string()),
                     cx,
                 );
-            }
-            if include_autocomplete {
-                let missing: Vec<String> = autocomplete_needs(&data.settings)
-                    .into_iter()
-                    .filter(|id| !data.models.installed.contains(id))
-                    .collect();
-                for id in missing {
-                    data.request(AppEvent::DownloadModel(id), cx);
-                }
             }
         });
     }
@@ -323,7 +309,7 @@ impl Onboarding {
                                             .child(detail_picker),
                                     )
                                     .child(text(
-                                        crate::pages::settings::day_memory_mode_detail(draft.context_mode),
+                                        getnotic_i18n::tr("Screen context is not used by the transcription workflow."),
                                         lb.text_secondary,
                                     )),
                             ),
@@ -395,7 +381,7 @@ impl Onboarding {
             .child(access_row(
                 Ico::Mic,
                 getnotic_i18n::tr("Microphone"),
-                getnotic_i18n::tr("Records your side of meetings and dictation."),
+                getnotic_i18n::tr("Records your side of meetings for live transcription."),
                 microphone_status.0,
                 microphone_status.1,
                 cx,
@@ -415,10 +401,6 @@ impl Onboarding {
                 if self.draft.day_memory { getnotic_i18n::tr("Used by Day Memory").into() } else { getnotic_i18n::tr("Off").into() },
                 self.draft.day_memory,
                 cx,
-            ))
-            .child(text(
-                getnotic_i18n::tr("Autocomplete and the dictation shortcut can be turned on later in Settings → Writing and Dictation."),
-                lb.text_secondary,
             ))
     }
 
@@ -470,7 +452,7 @@ impl Onboarding {
             .then(|| model_status(embedding_id, status.embeddings_ready));
         // Everything "Prepare" downloads: Transcribe with voice detection and
         // speaker separation, Think, search by meaning, the llama.cpp runtime,
-        // screen text when chosen, and Autocomplete's model when asked for.
+        // screen text when chosen.
         let ocr_id = getnotic_ai::ocr::OCR_MODEL_ID;
         let screen_text = (self.draft.screen_context() != ScreenContextMode::ActivityOnly)
             .then(|| model_status(ocr_id, status.screen_text_ready));
@@ -478,24 +460,12 @@ impl Onboarding {
         if screen_text.is_some() && !needed.iter().any(|id| id == ocr_id) {
             needed.push(ocr_id.to_string());
         }
-        if self.include_autocomplete {
-            for id in autocomplete_needs(&settings) {
-                if !needed.contains(&id) {
-                    needed.push(id);
-                }
-            }
-        }
         let download: u64 = needed
             .iter()
             .filter(|id| !status.installed.contains(id))
             .map(|id| model_bytes(id, &settings))
             .sum();
-        let autocomplete = model_status(
-            &settings.cotyping_built_in_model_id,
-            status.autocomplete_ready,
-        );
         let page = cx.entity();
-        let toggle_page = page.clone();
         let preparing = !downloads.is_empty();
         v_flex()
             .gap(px(14.))
@@ -529,28 +499,7 @@ impl Onboarding {
                 h_flex()
                     .gap(px(12.))
                     .items_center()
-                    .child(div().flex_1().min_w_0().text_size(ty::BODY).text_color(lb.text).child(crate::ui::text::paragraph(getnotic_i18n::tr("Also prepare Autocomplete (optional)"))))
-                    .child(Switch::new("onboarding-autocomplete").checked(self.include_autocomplete).on_click(move |on, _, cx| {
-                        let on = *on;
-                        toggle_page.update(cx, |this, cx| {
-                            this.include_autocomplete = on;
-                            cx.notify();
-                        })
-                    })),
             )
-            .when(self.include_autocomplete, |this| {
-                this.child(model_row(
-                    getnotic_i18n::tr("Autocomplete"),
-                    with_size(&settings.cotyping_built_in_model_id),
-                    autocomplete,
-                    downloads.get(&settings.cotyping_built_in_model_id).map(|d| d.fraction()),
-                    cx,
-                ))
-                .child(text(
-                    getnotic_i18n::tr("Autocomplete also reads the text just above the field you are typing in, such as the conversation you are answering, to fit its suggestions. It stays on this PC and is never saved; turn it off in Settings → Writing."),
-                    lb.text_secondary,
-                ))
-            })
             .child(
                 h_flex()
                     .gap(px(12.))

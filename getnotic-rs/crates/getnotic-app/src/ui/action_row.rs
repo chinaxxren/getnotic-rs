@@ -107,38 +107,6 @@ pub fn evidence_pill(
         .on_click(move |_, window, cx| on_click(window, cx))
 }
 
-/// Plain metadata text in the row's second line.
-pub fn meta_text(text: impl Into<SharedString>, color: gpui_kit::Hsla) -> Div {
-    div()
-        .flex_none()
-        .text_size(ty::SECONDARY)
-        .text_color(color)
-        .child(text.into())
-}
-
-/// A teal metadata link (meeting title, "Mentioned in 3 meetings").
-pub fn meta_link(
-    id: impl Into<ElementId>,
-    text: impl Into<SharedString>,
-    leading: Option<Ico>,
-    on_click: impl Fn(&mut Window, &mut App) + 'static,
-    cx: &App,
-) -> Stateful<Div> {
-    let color = cx.lb().accent_text;
-    h_flex()
-        .id(id)
-        .min_w_0()
-        .gap(px(4.))
-        .items_center()
-        .text_size(ty::SECONDARY)
-        .text_color(color)
-        .cursor_pointer()
-        .hover(|style| style.underline())
-        .when_some(leading, |this, name| this.child(icon(name, px(13.), color)))
-        .child(div().min_w_0().truncate().child(text.into()))
-        .on_click(move |_, window, cx| on_click(window, cx))
-}
-
 /// Compact due chip with a calendar symbol ("by Thursday").
 pub fn due_chip(text: impl Into<SharedString>, overdue: bool, cx: &App) -> Div {
     let lb = cx.lb();

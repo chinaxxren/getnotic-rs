@@ -1,5 +1,5 @@
 //! Models (`ModelsView.swift`, `ModelStackOverviewView.swift`,
-//! `ModelConnectionsView.swift`): the Transcribe, Think and Autocomplete
+//! `ModelConnectionsView.swift`): the Transcribe and Think models
 //! roles, presets, remote servers, storage, the processing budget and server
 //! connections.
 //!
@@ -70,9 +70,7 @@ pub fn model_bytes(id: &str, settings: &Settings) -> u64 {
         .unwrap_or(0)
 }
 
-/// Model ids the current settings use on this PC: the engine's meeting,
-/// dictation, search and screen text requirements, and Autocomplete's model
-/// while autocomplete is on.
+/// Model ids the current settings use on this PC.
 pub fn models_in_use(settings: &Settings) -> Vec<String> {
     let mut ids = vec![settings.transcription_model.clone()];
     ids.extend(getnotic_speech::models::supporting_ids(
@@ -85,24 +83,13 @@ pub fn models_in_use(settings: &Settings) -> Vec<String> {
     if settings.semantic_search_enabled {
         ids.push(getnotic_ai::catalog::EMBEDDING_MODEL_ID.to_string());
     }
-    if settings.cotyping_enabled {
-        ids.push(settings.cotyping_built_in_model_id.clone());
-    }
-    if built_in || settings.semantic_search_enabled || settings.cotyping_enabled {
+    if built_in || settings.semantic_search_enabled {
         ids.push(RUNTIME_ID.to_string());
     }
     if settings.screen_context_capture_mode != getnotic_core::ScreenContextMode::ActivityOnly {
         ids.push(getnotic_ai::ocr::OCR_MODEL_ID.to_string());
     }
     ids
-}
-
-/// What Autocomplete downloads: its model and the llama.cpp runtime.
-pub fn autocomplete_needs(settings: &Settings) -> Vec<String> {
-    vec![
-        settings.cotyping_built_in_model_id.clone(),
-        RUNTIME_ID.to_string(),
-    ]
 }
 
 /// Downloaded models the current settings don't use, in catalog order.
@@ -118,7 +105,7 @@ pub fn unused_models(settings: &Settings, installed: &[String]) -> Vec<String> {
 /// What a downloaded model is for, for the storage list.
 fn model_purpose(id: &str) -> &'static str {
     if id == RUNTIME_ID {
-        return getnotic_i18n::tr("Runs Think, Autocomplete and search models");
+        return getnotic_i18n::tr("Runs Think and search models");
     }
     if id == getnotic_ai::catalog::EMBEDDING_MODEL_ID {
         return getnotic_i18n::tr("Search by meaning");
@@ -130,7 +117,7 @@ fn model_purpose(id: &str) -> &'static str {
         return if entry.think {
             getnotic_i18n::tr("Think model")
         } else {
-            getnotic_i18n::tr("Autocomplete model")
+            getnotic_i18n::tr("Think model")
         };
     }
     match getnotic_speech::models::find(id).map(|m| m.kind) {
@@ -182,7 +169,7 @@ impl Preset {
     }
 
     /// Transcribe and Think model ids (`getnotic_ai::catalog::PRESETS`).
-    /// Autocomplete keeps its own model here: its lighter default suits
+    /// Think keeps its own model here: its default suits
     /// suggestions on a CPU, and a preset should not swap it unasked.
     fn models(self) -> (&'static str, &'static str) {
         let index = match self {
@@ -265,16 +252,17 @@ const REASONING: [(ReasoningLevel, &str); 6] = [
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ModelsPage {
-    Active,
-    Connections,
+    Local,
+    Remote,
+    Official,
 }
 
 impl ModelsPage {
     pub fn for_setting(id: &str) -> Self {
         if id == "settings.summarizerBackend" {
-            ModelsPage::Connections
+            ModelsPage::Remote
         } else {
-            ModelsPage::Active
+            ModelsPage::Local
         }
     }
 }
@@ -308,7 +296,7 @@ impl ModelsState {
             })
         };
         Self {
-            page: ModelsPage::Active,
+            page: ModelsPage::Official,
             connection: match settings.summarizer_backend {
                 SummarizerBackend::BuiltIn => SummarizerBackend::OpenAICompatible,
                 other => other,
@@ -419,9 +407,85 @@ impl SettingsPage {
         cx: &mut Context<Self>,
     ) -> Vec<Section> {
         match self.models.page {
-            ModelsPage::Active => self.active_models(cx),
-            ModelsPage::Connections => self.connections(window, cx),
+            ModelsPage::Local => self.active_models(cx),
+            ModelsPage::Remote => self.connections(window, cx),
+            ModelsPage::Official => self.getnotic(cx),
         }
+    }
+
+    pub(super) fn model_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let page = cx.entity();
+        let selected = match self.models.page {
+            ModelsPage::Local => 1,
+            ModelsPage::Remote => 2,
+            ModelsPage::Official => 0,
+        };
+        let target = page.clone();
+        let labels = ["官方", "本地", "远程"];
+        let current = labels[selected];
+        let tabs = Button::new("settings-model-entry")
+            .outline()
+            .small()
+            .w(px(70.))
+            .label(current)
+            .icon(Icon::new(Ico::ChevronDown))
+            .dropdown_menu(move |mut menu, _, _| {
+                for (index, label) in labels.iter().enumerate() {
+                    let target = target.clone();
+                    menu = menu.item(PopupMenuItem::new(*label).checked(index == selected).on_click(move |_, _, cx| {
+                        target.update(cx, |page, cx| {
+                            page.models.page = match index {
+                                1 => ModelsPage::Local,
+                                2 => ModelsPage::Remote,
+                                _ => ModelsPage::Official,
+                            };
+                            cx.notify();
+                        });
+                    }));
+                }
+                menu
+            });
+        h_flex()
+            .items_center()
+            .gap(px(10.))
+            .child(div().text_size(ty::BODY).font_weight(FontWeight::MEDIUM).text_color(cx.lb().text).child("选择模型"))
+            .child(tabs)
+            .into_any_element()
+    }
+
+    fn getnotic(&self, cx: &mut Context<Self>) -> Vec<Section> {
+        let lb = cx.lb().clone();
+        let logged_in = crate::bridge::getnotic_logged_in();
+        let status = if logged_in {
+            getnotic_i18n::tr("Connected. Meeting audio is streamed as 120 ms PCM chunks when recording.")
+        } else {
+            getnotic_i18n::tr("Sign in with the GetNotic QR code before using real-time transcription.")
+        };
+        let section = Section::new(getnotic_i18n::tr("GetNotic real-time transcription")).row(
+            "settings.getnotic-status",
+            settings_row::content_row(
+                "settings.getnotic-status",
+                h_flex()
+                    .gap(px(10.))
+                    .items_center()
+                    .child(ui::icon(
+                        if logged_in { Ico::CircleCheck } else { Ico::ShieldCheck },
+                        px(18.),
+                        if logged_in { lb.success_text } else { lb.text_secondary },
+                    ))
+                    .child(
+                        v_flex()
+                            .gap(px(3.))
+                            .child(div().text_size(ty::BODY).text_color(lb.text).child(
+                                if logged_in { getnotic_i18n::tr("GetNotic account connected") } else { getnotic_i18n::tr("GetNotic account not connected") },
+                            ))
+                            .child(div().text_size(ty::SECONDARY).text_color(lb.text_secondary).child(status)),
+                    ),
+                false,
+                cx,
+            ),
+        );
+        vec![section]
     }
 
     fn active_models(&mut self, cx: &mut Context<Self>) -> Vec<Section> {
@@ -564,26 +628,6 @@ impl SettingsPage {
                     installed: status.installed.clone(),
                 },
                 RoleChoices::Think,
-                cx,
-            ),
-        );
-        let autocomplete_needs = autocomplete_needs(&settings);
-        roles = roles.row(
-            "settings.cotypingBuiltInModelID",
-            self.role_row(
-                RoleRow {
-                    id: "settings.cotypingBuiltInModelID",
-                    icon: Ico::TextCursorInput,
-                    title: getnotic_i18n::tr("Autocomplete"),
-                    detail: getnotic_i18n::tr("Suggestions as you type"),
-                    model: model_name(&settings.cotyping_built_in_model_id),
-                    remote: None,
-                    ready: status.autocomplete_ready,
-                    downloading: progress(&autocomplete_needs),
-                    needs: autocomplete_needs.clone(),
-                    installed: status.installed.clone(),
-                },
-                RoleChoices::Autocomplete,
                 cx,
             ),
         );
@@ -741,7 +785,7 @@ impl SettingsPage {
                         getnotic_i18n::tr("Manage Connections…"),
                         move |_, cx| {
                             page.update(cx, |page, cx| {
-                                page.models.page = ModelsPage::Connections;
+                                page.models.page = ModelsPage::Remote;
                                 cx.notify();
                             })
                         },
@@ -1146,7 +1190,7 @@ impl SettingsPage {
         );
 
         vec![
-            summary, roles, runtime, presets, remote, storage, budget, also,
+            summary, roles, runtime, presets, storage, budget, also,
         ]
     }
 
@@ -1236,44 +1280,29 @@ impl SettingsPage {
                         )
                     })
                     .collect();
-                items.push((
-                    getnotic_i18n::tr("Ollama server").into(),
-                    settings.summarizer_backend == SummarizerBackend::Ollama,
-                    Box::new(|s: &mut Settings| s.summarizer_backend = SummarizerBackend::Ollama),
-                ));
-                items.push((
-                    getnotic_i18n::tr("OpenAI-compatible server").into(),
-                    settings.summarizer_backend == SummarizerBackend::OpenAICompatible,
-                    Box::new(|s: &mut Settings| {
-                        s.summarizer_backend = SummarizerBackend::OpenAICompatible
-                    }),
-                ));
-                for plan in SubscriptionPlan::ALL {
+                if self.models.page != ModelsPage::Local {
                     items.push((
-                        getnotic_i18n::tr(plan.title()).into(),
-                        settings.summarizer_backend == plan.backend(),
-                        Box::new(move |s: &mut Settings| s.summarizer_backend = plan.backend()),
+                        getnotic_i18n::tr("Ollama server").into(),
+                        settings.summarizer_backend == SummarizerBackend::Ollama,
+                        Box::new(|s: &mut Settings| s.summarizer_backend = SummarizerBackend::Ollama),
                     ));
+                    items.push((
+                        getnotic_i18n::tr("OpenAI-compatible server").into(),
+                        settings.summarizer_backend == SummarizerBackend::OpenAICompatible,
+                        Box::new(|s: &mut Settings| {
+                            s.summarizer_backend = SummarizerBackend::OpenAICompatible
+                        }),
+                    ));
+                    for plan in SubscriptionPlan::ALL {
+                        items.push((
+                            getnotic_i18n::tr(plan.title()).into(),
+                            settings.summarizer_backend == plan.backend(),
+                            Box::new(move |s: &mut Settings| s.summarizer_backend = plan.backend()),
+                        ));
+                    }
                 }
                 items
             }
-            RoleChoices::Autocomplete => getnotic_ai::catalog::autocomplete_entries(Some(
-                &settings.cotyping_built_in_model_id,
-            ))
-            .map(|m| {
-                let id = m.id;
-                (
-                    SharedString::from(format!(
-                        "{} · {}",
-                        m.display_name,
-                        size_label(m.size_bytes)
-                    )),
-                    settings.cotyping_built_in_model_id == id,
-                    Box::new(move |s: &mut Settings| s.cotyping_built_in_model_id = id.into())
-                        as Box<dyn Fn(&mut Settings)>,
-                )
-            })
-            .collect(),
         };
         let options = std::rc::Rc::new(options);
         let change = Button::new(SharedString::from(format!("{}-change", row.id)))
@@ -1481,7 +1510,7 @@ impl SettingsPage {
                         .label(getnotic_i18n::tr("Models"))
                         .on_click(move |_, _, cx| {
                             back_page.update(cx, |page, cx| {
-                                page.models.page = ModelsPage::Active;
+                                page.models.page = ModelsPage::Local;
                                 cx.notify();
                             })
                         }),
@@ -1807,7 +1836,6 @@ struct RoleRow {
 enum RoleChoices {
     Speech,
     Think,
-    Autocomplete,
 }
 
 /// "On this PC · Downloaded", or a remote origin in an amber capsule.

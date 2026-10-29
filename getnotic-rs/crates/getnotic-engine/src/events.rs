@@ -35,8 +35,6 @@ pub enum Command {
     /// sent or saved; the draft comes back for review.
     WriteFollowUp(Uuid),
     UpdateSettings(Box<Settings>),
-    Dictation(DictationCommand),
-    Autocomplete(AutocompleteCommand),
     LivePreview(LivePreviewCommand),
     /// "Capture Screen Now": capture the window in front, or the next one
     /// to come to the front within a few seconds when GetNotic itself is.
@@ -72,19 +70,6 @@ pub enum Command {
     },
     Shutdown,
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DictationCommand {
-    Start,
-    Stop,
-    Toggle,
-    Cancel,
-    /// Puts a recent dictation, the newest by default, on the clipboard.
-    CopyRecent(Option<Uuid>),
-    /// Forgets the recent dictations and deletes their file.
-    ClearRecent,
-}
-
 /// Sources and date range for a question in Ask.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AskScope {
@@ -127,11 +112,7 @@ pub enum EngineEvent {
         app_name: String,
         title: String,
     },
-    Dictation(DictationUpdate),
-    /// The recent dictations, newest first, after each change.
-    RecentDictations(Vec<getnotic_core::dictation_history::Entry>),
     FollowUp(FollowUpUpdate),
-    Autocomplete(AutocompleteUpdate),
     /// The whole live transcript preview, sent on every change.
     LivePreview(LivePreview),
     Screen(ScreenStatus),
@@ -212,47 +193,6 @@ pub struct ScreenStatus {
     pub last_error: Option<String>,
     /// "Capture Screen Now" is waiting for another window to come to the front.
     pub waiting_for_window: bool,
-}
-
-/// The text field the user is typing in, as the desktop integration reads
-/// it (`CotypingSurfaceContext`). Sent on edits and caret moves while
-/// autocomplete is on; never for secure fields or excluded apps.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct FieldContext {
-    /// Changes when focus moves to another field; updates for an old id are stale.
-    pub field_id: u64,
-    pub app_name: String,
-    /// Executable or desktop id: "firefox", "code.exe".
-    pub app_id: String,
-    pub window_title: String,
-    /// Text before the caret (bounded by the reader).
-    pub before: String,
-    /// Text after the caret in the same paragraph.
-    pub after: String,
-    /// Text visible above the field, such as the conversation being answered.
-    pub visible_text: Option<String>,
-    /// The page address when the app is a browser and it could be read.
-    pub url: Option<String>,
-    /// Inputs where Enter sends (search boxes, chat inputs).
-    pub single_line: bool,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum AutocompleteCommand {
-    /// The field changed: typing, a caret move, or new focus.
-    Context(FieldContext),
-    /// The user accepted `text`, the start of the shown suggestion.
-    Accepted { field_id: u64, text: String },
-    /// Escape, focus loss or a secure field: drop any suggestion.
-    Dismiss,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum AutocompleteUpdate {
-    /// Ghost text to show after the caret of `field_id`.
-    Suggestion { field_id: u64, text: String },
-    /// Hide any ghost text.
-    Clear,
 }
 
 /// Progress of one follow-up written with Think (`FollowUpDraftSheet`).
@@ -340,7 +280,6 @@ pub struct ModelStatus {
     pub installed: Vec<String>,
     pub transcription_ready: bool,
     pub think_ready: bool,
-    pub autocomplete_ready: bool,
     pub embeddings_ready: bool,
     /// The screen text recognition (OCR) models are downloaded.
     pub screen_text_ready: bool,
@@ -365,26 +304,4 @@ pub struct BackgroundItem {
     pub title: String,
     pub detail: String,
     pub progress: Option<f32>,
-}
-
-#[derive(Clone, Debug)]
-pub enum DictationUpdate {
-    Starting,
-    Listening {
-        level: f32,
-        elapsed_seconds: f64,
-        preview: String,
-    },
-    Transcribing,
-    Composing,
-    /// `inserted` is false when the text went to the clipboard instead.
-    Finished {
-        text: String,
-        inserted: bool,
-        notice: Option<String>,
-    },
-    Failed {
-        message: String,
-    },
-    Cancelled,
 }

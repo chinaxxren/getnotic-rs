@@ -67,7 +67,6 @@ pub struct Settings {
     pub keep_ocr_text_forever: bool,
     pub approved_remote_inference_origins: Vec<String>,
     pub approved_remote_transcription_origins: Vec<String>,
-    pub approved_remote_autocomplete_origins: Vec<String>,
 
     // Models
     pub transcription_model: String,
@@ -84,7 +83,7 @@ pub struct Settings {
     pub openai_base_url: String,
     #[serde(rename = "openAIModel")]
     pub openai_model: String,
-    /// OpenRouter's per-request provider policy for Think and Autocomplete.
+    /// OpenRouter's per-request provider policy for Think.
     /// Private routing stays the default; following the account's policy is
     /// an explicit opt-in (`openRouterDataPolicy`).
     pub open_router_data_policy: OpenRouterDataPolicy,
@@ -107,38 +106,6 @@ pub struct Settings {
     /// CUDA is opt-in while native NVIDIA validation is pending.
     pub llama_backend: String,
 
-    // Dictation
-    pub dictation_enabled: bool,
-    pub dictation_intent: DictationIntent,
-    pub dictation_trigger_mode: DictationTriggerMode,
-    pub dictation_shortcut: String,
-    pub dictation_output_mode: DictationOutputMode,
-    pub dictation_show_overlay: bool,
-    pub dictation_plays_start_sound: bool,
-    #[serde(rename = "dictationMicrophoneID")]
-    pub dictation_microphone_id: String,
-    pub dictation_retain_audio: bool,
-
-    // Writing (autocomplete)
-    pub cotyping_enabled: bool,
-    pub cotyping_user_name: String,
-    pub cotyping_style_note: String,
-    pub cotyping_max_words: u32,
-    pub cotyping_debounce_ms: u32,
-    pub cotyping_multi_line: bool,
-    pub cotyping_accept_granularity: AcceptGranularity,
-    #[serde(rename = "cotypingBuiltInModelID")]
-    pub cotyping_built_in_model_id: String,
-    pub cotyping_excluded_apps: String,
-    /// Sites where autocomplete never runs: a host (subdomains included) or a
-    /// full URL, comma-separated (`cotypingExcludedDomains`).
-    pub cotyping_excluded_domains: String,
-    /// Use the text shown just above the field, such as the conversation
-    /// being answered (`cotypingUseVisibleContext`, on as on macOS).
-    pub cotyping_use_visible_context: bool,
-    /// Let suggestions use relevant facts from saved meetings. A grant of
-    /// its own, off by default, as on macOS.
-    pub cotyping_use_meeting_memory: bool,
 
     // Calendar (macOS `AppSettings` keys). Feed links are secrets and live in
     // the system credential store, never here.
@@ -211,7 +178,6 @@ impl Default for Settings {
             keep_ocr_text_forever: false,
             approved_remote_inference_origins: Vec::new(),
             approved_remote_transcription_origins: Vec::new(),
-            approved_remote_autocomplete_origins: Vec::new(),
 
             transcription_model: "qwen3-asr-0.6b".into(),
             transcription_language: "auto".into(),
@@ -232,28 +198,6 @@ impl Default for Settings {
             semantic_search_enabled: true,
             llama_backend: "auto".into(),
 
-            dictation_enabled: false,
-            dictation_intent: DictationIntent::Transcribe,
-            dictation_trigger_mode: DictationTriggerMode::PushToTalk,
-            dictation_shortcut: "Alt+Space".into(),
-            dictation_output_mode: DictationOutputMode::Paste,
-            dictation_show_overlay: true,
-            dictation_plays_start_sound: true,
-            dictation_microphone_id: String::new(),
-            dictation_retain_audio: false,
-
-            cotyping_enabled: false,
-            cotyping_user_name: String::new(),
-            cotyping_style_note: String::new(),
-            cotyping_max_words: 4,
-            cotyping_debounce_ms: 160,
-            cotyping_multi_line: false,
-            cotyping_accept_granularity: AcceptGranularity::Word,
-            cotyping_built_in_model_id: "lfm2.5-1.2b-instruct".into(),
-            cotyping_excluded_apps: "1Password, Bitwarden, KeePassXC, KeePass".into(),
-            cotyping_excluded_domains: String::new(),
-            cotyping_use_visible_context: true,
-            cotyping_use_meeting_memory: false,
 
             calendar_detection_enabled: false,
             use_calendar_titles: true,
@@ -342,13 +286,6 @@ impl Settings {
         split_list(&self.excluded_screen_domains)
     }
 
-    pub fn cotyping_excluded_app_list(&self) -> Vec<String> {
-        split_list(&self.cotyping_excluded_apps)
-    }
-
-    pub fn cotyping_excluded_domain_list(&self) -> Vec<String> {
-        split_list(&self.cotyping_excluded_domains)
-    }
 }
 
 pub fn split_list(raw: &str) -> Vec<String> {
@@ -684,66 +621,6 @@ impl ReasoningLevel {
             Self::Max => Some(24_576),
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DictationIntent {
-    #[default]
-    Transcribe,
-    Compose,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DictationTriggerMode {
-    #[default]
-    #[serde(rename = "Push to talk")]
-    PushToTalk,
-    Toggle,
-    #[serde(rename = "Tap or hold")]
-    TapOrHold,
-}
-
-impl DictationTriggerMode {
-    pub const ALL: [DictationTriggerMode; 3] = [Self::PushToTalk, Self::Toggle, Self::TapOrHold];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::PushToTalk => "Push to talk",
-            Self::Toggle => "Toggle",
-            Self::TapOrHold => "Tap or hold",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DictationOutputMode {
-    #[default]
-    #[serde(rename = "Paste into focused app")]
-    Paste,
-    #[serde(rename = "Copy to clipboard")]
-    Clipboard,
-    #[serde(rename = "Show in GetNotic")]
-    ShowInApp,
-}
-
-impl DictationOutputMode {
-    pub const ALL: [DictationOutputMode; 3] = [Self::Paste, Self::Clipboard, Self::ShowInApp];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Paste => "Paste into focused app",
-            Self::Clipboard => "Copy to clipboard",
-            Self::ShowInApp => "Show in GetNotic",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AcceptGranularity {
-    #[default]
-    Word,
-    Phrase,
 }
 
 #[cfg(test)]

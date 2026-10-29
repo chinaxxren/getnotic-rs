@@ -170,7 +170,7 @@ impl WindowLister {
 }
 
 /// App names and ids for other features, by day memory's rules, so
-/// autocomplete's exclusions match the names Privacy shows.
+/// exclusion rules match the names Privacy shows.
 pub(crate) struct AppResolver {
     names: AppNames,
 }

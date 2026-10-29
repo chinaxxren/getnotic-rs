@@ -157,11 +157,16 @@ impl TrackState {
 pub(crate) struct ChunkSink {
     tx: Sender<TrackMessage>,
     state: Arc<TrackState>,
+    realtime_tx: Option<Sender<(Vec<f32>, u32)>>,
 }
 
 impl ChunkSink {
     pub fn new(tx: Sender<TrackMessage>, state: Arc<TrackState>) -> Self {
-        Self { tx, state }
+        Self { tx, state, realtime_tx: None }
+    }
+
+    fn with_realtime(tx: Sender<TrackMessage>, state: Arc<TrackState>, realtime_tx: Sender<(Vec<f32>, u32)>) -> Self {
+        Self { tx, state, realtime_tx: Some(realtime_tx) }
     }
 
     pub fn state(&self) -> &Arc<TrackState> {
@@ -179,6 +184,9 @@ impl ChunkSink {
     pub fn push_captured(&self, samples: Vec<f32>, rate: u32, latency: Option<Duration>) {
         if samples.is_empty() || rate == 0 {
             return;
+        }
+        if let Some(tx) = &self.realtime_tx {
+            let _ = tx.try_send((samples.clone(), rate));
         }
         let now = Instant::now();
         let length = Duration::from_secs_f64(samples.len() as f64 / rate as f64);
@@ -339,6 +347,10 @@ impl TrackWriter {
 
     pub fn sink(&self) -> ChunkSink {
         ChunkSink::new(self.tx.clone(), Arc::clone(&self.state))
+    }
+
+    pub fn realtime_sink(&self, tx: Sender<(Vec<f32>, u32)>) -> ChunkSink {
+        ChunkSink::with_realtime(self.tx.clone(), Arc::clone(&self.state), tx)
     }
 
     /// Pads to `end`, closes the file and returns its length in frames.

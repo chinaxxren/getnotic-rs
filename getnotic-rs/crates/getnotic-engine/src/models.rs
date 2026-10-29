@@ -104,7 +104,7 @@ impl Models {
         }
     }
 
-    pub fn dictation_requirements(&self) -> Vec<String> {
+    pub fn transcription_requirements(&self) -> Vec<String> {
         let settings = self.shared.settings();
         let mut ids = vec![settings.transcription_model.clone()];
         ids.extend(getnotic_speech::models::supporting_ids(false));
@@ -119,7 +119,6 @@ impl Models {
     }
 
     pub fn publish_status(&self) {
-        let settings = self.shared.settings();
         let mut installed: Vec<String> = getnotic_ai::catalog::catalog()
             .iter()
             .filter(|entry| getnotic_ai::catalog::is_downloaded(self.shared.library.paths(), entry))
@@ -145,12 +144,8 @@ impl Models {
         }
         let ready = |ids: Vec<String>| ids.iter().all(|id| installed.contains(id));
         let status = ModelStatus {
-            transcription_ready: ready(self.dictation_requirements()),
+            transcription_ready: ready(self.transcription_requirements()),
             think_ready: ready(self.think_requirements()),
-            autocomplete_ready: ready(vec![
-                settings.cotyping_built_in_model_id.clone(),
-                RUNTIME_ID.to_string(),
-            ]),
             embeddings_ready: ready(self.embedding_requirements()),
             screen_text_ready,
             runtime_backend,

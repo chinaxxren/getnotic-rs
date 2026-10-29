@@ -1,6 +1,6 @@
 //! Operating-system integration for GetNotic on Linux and Windows: activity
 //! sampling, privacy rules, single instance and IPC, global shortcuts, text
-//! insertion, autocomplete's field reading and key handling, the tray,
+//! insertion, the tray,
 //! notifications, launch at login, meeting detection, calendars, screen
 //! context capture and opening files.
 //!
@@ -9,7 +9,6 @@
 //! window-information extension).
 
 pub mod activity;
-pub mod autocomplete;
 pub mod autostart;
 pub mod calendar;
 pub mod insert;

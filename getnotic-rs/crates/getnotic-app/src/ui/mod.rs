@@ -21,13 +21,12 @@ pub mod shortcut_field;
 pub mod text;
 pub mod waveform;
 
-use crate::i18n::h_flex;
 pub use gpui_kit::assets::IconName as Ico;
 use gpui_kit::component::{Icon, v_flex};
 use gpui_kit::{
     App, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px, relative,
+    Styled as _, Window, div, px,
 };
 
 use crate::theme::{LbThemeExt as _, metric, ty};
@@ -77,32 +76,6 @@ pub fn section_title(title: impl Into<SharedString>, cx: &App) -> Div {
         .font_weight(FontWeight::BOLD)
         .text_color(cx.lb().text)
         .child(title.into())
-}
-
-/// `StatTile`: icon + bold value + label, in a chip ("3h 50m tracked").
-pub fn stat_chip(
-    icon_name: Ico,
-    value: impl Into<SharedString>,
-    label: impl Into<SharedString>,
-    cx: &App,
-) -> Div {
-    let lb = cx.lb();
-    h_flex()
-        .gap_1p5()
-        .items_center()
-        .px(px(10.))
-        .py(px(5.))
-        .rounded_full()
-        .bg(lb.chip_fill)
-        .text_size(ty::SECONDARY)
-        .child(icon(icon_name, px(13.), lb.text_secondary))
-        .child(
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(lb.text)
-                .child(value.into()),
-        )
-        .child(div().text_color(lb.text_secondary).child(label.into()))
 }
 
 /// A filled circle, 8px by default.
@@ -157,31 +130,6 @@ pub fn empty_state(
 /// Hairline separator.
 pub fn divider(cx: &App) -> Div {
     div().h(px(1.)).w_full().bg(cx.lb().separator)
-}
-
-/// `ProportionBar`: a 10px capsule split by share (at least 1px per segment).
-pub fn proportion_bar(segments: &[(Hsla, f32)], cx: &App) -> Div {
-    let total: f32 = segments.iter().map(|(_, share)| share.max(0.0)).sum();
-    let track = cx.lb().chip_fill;
-    h_flex()
-        .w_full()
-        .h(px(10.))
-        .rounded_full()
-        .overflow_hidden()
-        .bg(track)
-        .children(
-            segments
-                .iter()
-                .filter(|(_, share)| *share > 0.0)
-                .map(|(color, share)| {
-                    let fraction = if total > 0.0 { share / total } else { 0.0 };
-                    div()
-                        .h_full()
-                        .min_w(px(1.))
-                        .w(relative(fraction))
-                        .bg(*color)
-                }),
-        )
 }
 
 /// A clickable text link in the accent color.

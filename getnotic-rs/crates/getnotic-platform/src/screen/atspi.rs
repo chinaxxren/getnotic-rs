@@ -210,7 +210,7 @@ fn clips_children(role: u32) -> bool {
         )
 }
 
-/// `CotypingSecureFieldDetector.isSecure`: a password field, or an element
+/// `secure-field detector.isSecure`: a password field, or an element
 /// whose name or description names a secret. Labels such as "Password" match
 /// too, which keeps their text out; only text entries make the window count
 /// as showing a secure field.

@@ -2,18 +2,26 @@
 //! commands, and engine updates land in `AppData`.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gpui_kit::{App, Context, Entity, Global, SharedString};
 use getnotic_engine::{
-    AskUpdate, BackgroundKind as EngineBackgroundKind, Command, DictationCommand, DictationUpdate,
+    AskUpdate, BackgroundKind as EngineBackgroundKind, Command,
     Engine, EngineEvent, FollowUpUpdate, RecordingUpdate, Stage,
 };
 
 use crate::state::{
-    AppData, AppEvent, AskStream, BackgroundItem, BackgroundKind, DictationHud, DownloadProgress,
+    AppData, AppEvent, AskStream, BackgroundItem, BackgroundKind, DownloadProgress,
     FollowUpWriting, ModelStatus, ProcessingStage, RecordingState,
 };
+
+pub fn getnotic_logged_in() -> bool {
+    getnotic_engine::secrets::getnotic_token().is_some_and(|token| !token.trim().is_empty())
+}
+
+pub fn complete_getnotic_login(token: &str) -> anyhow::Result<()> {
+    getnotic_engine::secrets::save_getnotic_token(token)
+}
 
 pub struct EngineHandle(pub Arc<Engine>);
 
@@ -27,6 +35,10 @@ pub fn send(command: Command, cx: &App) {
 
 /// Starts the engine and forwards its events into `data` on the UI thread.
 pub fn start(data: &Entity<AppData>, cx: &mut App) -> anyhow::Result<()> {
+    if cx.try_global::<EngineHandle>().is_some() {
+        return Ok(());
+    }
+    anyhow::ensure!(getnotic_logged_in(), "QR login required before starting GetNotic");
     let (library, settings) = {
         let data = data.read(cx);
         (data.library.clone(), data.settings.clone())
@@ -41,7 +53,6 @@ pub fn start(data: &Entity<AppData>, cx: &mut App) -> anyhow::Result<()> {
         while let Ok(event) = receiver.recv().await {
             cx.update(|cx| {
                 data.update(cx, |data, cx| apply(data, event, cx));
-                crate::hud::sync(cx);
             });
         }
     })
@@ -67,7 +78,6 @@ pub fn handle_request(event: &AppEvent, cx: &mut App) -> bool {
             transcribe: *transcribe,
             summarize: *summarize,
         },
-        AppEvent::RegenerateDigest(day) => Command::RegenerateDigest(*day),
         AppEvent::AskQuestion {
             conversation_id,
             question,
@@ -89,20 +99,11 @@ pub fn handle_request(event: &AppEvent, cx: &mut App) -> bool {
         AppEvent::CancelDownload(id) => Command::CancelDownload(id.clone()),
         AppEvent::DeleteModel(id) => Command::DeleteModel(id.clone()),
         AppEvent::PrepareModels => Command::PrepareModels,
-        AppEvent::SetDayMemoryPaused(paused) => Command::SetDayMemoryPaused(*paused),
         AppEvent::WriteProjectNote(id) => Command::WriteProjectNote(id.clone()),
         AppEvent::WriteFollowUp(meeting_id) => Command::WriteFollowUp(*meeting_id),
         AppEvent::LivePreview(command) => Command::LivePreview(*command),
-        AppEvent::ToggleDictation => Command::Dictation(DictationCommand::Toggle),
-        AppEvent::CancelDictation => Command::Dictation(DictationCommand::Cancel),
-        AppEvent::CaptureScreenNow => Command::CaptureScreenNow,
-        AppEvent::RecordCalendarEvent(event) => Command::RecordCalendarEvent(event.clone()),
         AppEvent::SetCalendarLinks(links) => Command::SetCalendarLinks(links.clone()),
         AppEvent::RefreshCalendar => Command::RefreshCalendar,
-        AppEvent::PrepareMeeting { event, generate } => Command::PrepareMeeting {
-            event: event.clone(),
-            generate: *generate,
-        },
         AppEvent::SettingsChanged => {
             let settings = AppData::global(cx).read(cx).settings.clone();
             Command::UpdateSettings(Box::new(settings))
@@ -253,7 +254,6 @@ fn apply(data: &mut AppData, event: EngineEvent, cx: &mut Context<AppData>) {
                 installed: status.installed,
                 transcription_ready: status.transcription_ready,
                 think_ready: status.think_ready,
-                autocomplete_ready: status.autocomplete_ready,
                 embeddings_ready: status.embeddings_ready,
                 screen_text_ready: status.screen_text_ready,
                 runtime_backend: status.runtime_backend.map(SharedString::from),
@@ -299,11 +299,9 @@ fn apply(data: &mut AppData, event: EngineEvent, cx: &mut Context<AppData>) {
         EngineEvent::MeetingDetected { app_name, title } => {
             cx.emit(AppEvent::MeetingDetected { app_name, title });
         }
-        EngineEvent::Autocomplete(update) => crate::autocomplete::engine_update(update, cx),
         EngineEvent::LivePreview(preview) => data.live_preview = preview,
         EngineEvent::Screen(status) => data.screen = status,
         EngineEvent::Calendar(snapshot) => data.calendar = snapshot,
-        EngineEvent::RecentDictations(entries) => data.recent_dictations = entries,
         EngineEvent::MeetingPreparation(preparation) => {
             data.meeting_preparation = Some(preparation)
         }
@@ -329,42 +327,11 @@ fn apply(data: &mut AppData, event: EngineEvent, cx: &mut Context<AppData>) {
                 } => (meeting_id, FollowUpWriting::Failed(message.into())),
             });
         }
-        EngineEvent::Dictation(update) => {
-            data.dictation = match update {
-                DictationUpdate::Starting => DictationHud::Starting,
-                DictationUpdate::Listening {
-                    level,
-                    elapsed_seconds,
-                    ..
-                } => DictationHud::Listening {
-                    level,
-                    elapsed: elapsed_seconds,
-                },
-                DictationUpdate::Transcribing => DictationHud::Transcribing,
-                DictationUpdate::Composing => DictationHud::Composing,
-                DictationUpdate::Finished { text, notice, .. } => {
-                    data.last_dictation = Some(text.into());
-                    schedule_hud_dismiss(
-                        cx,
-                        Duration::from_millis(if notice.is_some() { 2600 } else { 0 }),
-                    );
-                    match notice {
-                        Some(notice) => DictationHud::Notice(notice.into()),
-                        None => DictationHud::Idle,
-                    }
-                }
-                DictationUpdate::Failed { message } => {
-                    schedule_hud_dismiss(cx, Duration::from_secs(4));
-                    DictationHud::Failed(message.into())
-                }
-                DictationUpdate::Cancelled => DictationHud::Idle,
-            };
-        }
     }
     cx.notify();
 }
 
-fn schedule_hud_dismiss(cx: &mut Context<AppData>, after: Duration) {
+/*fn schedule_hud_dismiss(cx: &mut Context<AppData>, after: Duration) {
     cx.spawn(async move |this, cx| {
         smol::Timer::after(after).await;
         let _ = this.update(cx, |data, cx| {
@@ -379,7 +346,7 @@ fn schedule_hud_dismiss(cx: &mut Context<AppData>, after: Duration) {
         cx.update(crate::hud::sync);
     })
     .detach();
-}
+}*/
 
 fn convert_stage(stage: Stage) -> ProcessingStage {
     match stage {

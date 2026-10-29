@@ -32,13 +32,14 @@ const SYSTEM_STALL_MS: u64 = 5_000;
 const CONTROL_TICK: Duration = Duration::from_millis(250);
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct RecorderOptions {
     /// Stored microphone id (see [`crate::AudioDevice::id`]) or name; `None` or
     /// empty records from the system default input.
     pub mic_device: Option<String>,
     /// Record what the computer plays (`settings.recordSystemAudio`).
     pub capture_system: bool,
+    pub realtime_tx: Option<Sender<(Vec<f32>, u32)>>,
 }
 
 /// Current loudness, 0–1, for the 20-segment meters.
@@ -164,7 +165,10 @@ impl Recorder {
         let warnings = Arc::new(Mutex::new(Vec::new()));
         let (control_tx, control_rx) = crossbeam_channel::unbounded();
         let (report_tx, report_rx) = crossbeam_channel::bounded(1);
-        let mic_sink = mic.sink();
+        let mic_sink = match &options.realtime_tx {
+            Some(tx) => mic.realtime_sink(tx.clone()),
+            None => mic.sink(),
+        };
         let system_sink = system.as_ref().map(TrackWriter::sink);
         let thread_warnings = Arc::clone(&warnings);
         let mic_device = options.mic_device.clone();

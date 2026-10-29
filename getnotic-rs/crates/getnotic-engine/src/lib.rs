@@ -4,12 +4,8 @@
 //! reports back through [`EngineEvent`]s. Nothing here touches the UI.
 
 mod ask;
-mod autocomplete;
 mod calendar;
-mod daymemory;
 mod detector;
-mod dictation;
-mod digest;
 pub mod events;
 mod indexing;
 pub mod library_ops;
@@ -18,8 +14,8 @@ mod models;
 mod pipeline;
 mod recording;
 mod retention;
+mod getnotic_realtime;
 pub mod sample;
-mod screen;
 pub mod secrets;
 mod speech;
 mod upcoming;
@@ -36,7 +32,6 @@ use chrono::Utc;
 use getnotic_core::{Library, Settings};
 use recording::{RecordingStart, StartSource};
 
-pub use autocomplete::saved_facts as autocomplete_saved_facts;
 pub use calendar::{CalendarSnapshot, CalendarStatus};
 pub use events::*;
 pub use recording::recover_unfinished_recordings;
@@ -46,12 +41,10 @@ pub(crate) struct Shared {
     pub library: Library,
     settings: RwLock<Settings>,
     emit: Box<dyn Fn(EngineEvent) + Send + Sync>,
-    /// True while a meeting or dictation is capturing audio; heavy work waits.
+    /// True while a meeting is capturing audio; heavy work waits.
     pub capture_active: AtomicBool,
     /// True while a meeting is being recorded.
     pub recording_active: AtomicBool,
-    /// An autocomplete suggestion is on screen.
-    pub autocomplete_visible: AtomicBool,
     pub speech: Arc<speech::SpeechCache>,
     pub runtime: getnotic_ai::runtime::RuntimeManager,
     background: Mutex<Vec<BackgroundItem>>,
@@ -141,13 +134,12 @@ impl Engine {
     ) -> Result<Engine> {
         let runtime = getnotic_ai::runtime::RuntimeManager::new(library.paths().clone(), &settings);
         secrets::install_plan_store();
-        let shared = Arc::new(Shared {
+    let shared = Arc::new(Shared {
             library,
             settings: RwLock::new(settings),
             emit: Box::new(on_event),
             capture_active: AtomicBool::new(false),
             recording_active: AtomicBool::new(false),
-            autocomplete_visible: AtomicBool::new(false),
             speech: Arc::new(speech::SpeechCache::default()),
             runtime,
             background: Mutex::new(Vec::new()),
@@ -213,21 +205,11 @@ fn dispatch(shared: Arc<Shared>, commands: Sender<Command>, receiver: Receiver<C
     let pipeline = pipeline::Pipeline::start(shared.clone(), models.clone());
     let recording = recording::Recording::new(shared.clone(), pipeline.clone());
     let ask = ask::AskWorker::new(shared.clone(), models.clone());
-    let digest = digest::DigestScheduler::start(shared.clone(), models.clone());
     let meeting_detector = Arc::new(Mutex::new(getnotic_platform::MeetingDetector::new()));
-    let screen = screen::ScreenContext::new(shared.clone());
-    let day_memory = daymemory::DayMemory::start(
-        shared.clone(),
-        meeting_detector.clone(),
-        screen.boundary_hook(),
-    );
-    screen.start(day_memory.paused_flag());
     let calendar = calendar::start(shared.clone());
     let preparation = upcoming::Preparation::start(shared.clone(), models.clone());
     let detector = detector::Detector::start(shared.clone(), commands.clone(), meeting_detector);
-    let dictation = dictation::Dictation::new(shared.clone(), models.clone());
     let live = live::LiveTranscriber::new(shared.clone(), models.clone());
-    let mut autocomplete = autocomplete::Autocomplete::start(shared.clone(), models.clone());
     models.publish_status();
     indexing::start(shared.clone(), models.clone());
     retention::start(shared.clone());
@@ -317,7 +299,8 @@ fn dispatch(shared: Arc<Shared>, commands: Sender<Command>, receiver: Receiver<C
                 transcribe,
                 summarize,
             } => pipeline.enqueue(meeting_id, transcribe, summarize, true),
-            Command::RegenerateDigest(day) => digest.regenerate(day),
+            // Legacy work-memory command retained for protocol compatibility.
+            Command::RegenerateDigest(_) => shared.message("Daily digest is disabled."),
             Command::Ask {
                 conversation_id,
                 question,
@@ -328,7 +311,7 @@ fn dispatch(shared: Arc<Shared>, commands: Sender<Command>, receiver: Receiver<C
             Command::CancelDownload(id) => models.cancel(&id),
             Command::DeleteModel(id) => models.delete(&id),
             Command::PrepareModels => models.prepare_for_settings(),
-            Command::SetDayMemoryPaused(paused) => day_memory.set_paused(paused),
+            Command::SetDayMemoryPaused(_) => shared.message("Day memory is disabled."),
             Command::WriteProjectNote(project_id) => ask.write_project_note(project_id),
             Command::WriteFollowUp(meeting_id) => ask.write_follow_up(meeting_id),
             Command::UpdateSettings(settings) => {
@@ -346,28 +329,21 @@ fn dispatch(shared: Arc<Shared>, commands: Sender<Command>, receiver: Receiver<C
                     shared.calendar.refresh();
                 }
                 models.publish_status();
-                autocomplete.settings_changed();
             }
-            Command::Dictation(command) => dictation.handle(command),
-            Command::Autocomplete(command) => autocomplete.handle(command),
             Command::LivePreview(command) => match command {
                 LivePreviewCommand::Start { from_beginning } => live.start(from_beginning),
                 LivePreviewCommand::Pause => live.pause(),
             },
-            Command::CaptureScreenNow => screen.capture_now(),
+            Command::CaptureScreenNow => shared.message("Screen capture is disabled."),
             Command::Shutdown => break,
         }
     }
 
     shared.shutting_down.store(true, Ordering::Relaxed);
     live.stop();
-    autocomplete.stop();
     recording.stop_for_shutdown();
     detector.stop();
     calendar.stop();
-    day_memory.stop();
-    screen.stop();
-    digest.stop();
     pipeline.stop();
     shared.runtime.shutdown();
 }

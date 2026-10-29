@@ -54,7 +54,6 @@ package() {
       "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/com.getnotic.GetNotic.png"
   done
   # GPL-3.0 for GetNotic. THIRD_PARTY_NOTICES.md names every other license
-  # (AGPL-3.0 for the Autocomplete code ported from Cotabby, the Rust crates'
   # licenses) by its path under LICENSES/, so keep that layout.
   install -Dm644 LICENSE THIRD_PARTY_NOTICES.md -t "$pkgdir/usr/share/licenses/$pkgname/"
   install -Dm644 LICENSES/* -t "$pkgdir/usr/share/licenses/$pkgname/LICENSES/"

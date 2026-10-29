@@ -14,26 +14,27 @@ use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Section {
-    Today,
     Meetings,
-    Timeline,
     People,
     Projects,
     Ask,
-    Agent,
     Settings,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuthState {
+    /// No GetNotic credential is present; the UI must show QR login.
+    LoggedOut,
+    LoggedIn,
 }
 
 impl Section {
     pub fn title(self) -> &'static str {
         match self {
-            Section::Today => getnotic_i18n::tr("Today"),
             Section::Meetings => getnotic_i18n::tr("Meetings"),
-            Section::Timeline => getnotic_i18n::tr("Timeline"),
             Section::People => getnotic_i18n::tr("People"),
             Section::Projects => getnotic_i18n::tr("Projects"),
             Section::Ask => getnotic_i18n::tr("Ask"),
-            Section::Agent => getnotic_i18n::tr("Agent"),
             Section::Settings => getnotic_i18n::tr("Settings"),
         }
     }
@@ -55,12 +56,8 @@ pub enum SettingsCategory {
     #[default]
     General,
     Meetings,
-    DayMemory,
-    Writing,
-    Dictation,
     Models,
     Privacy,
-    Advanced,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -136,17 +133,6 @@ pub struct AskRequest {
     pub submit: bool,
 }
 
-/// A request to show a day on Timeline, optionally with a work session or
-/// a screen moment open.
-#[derive(Clone, Debug, PartialEq)]
-pub struct TimelineFocus {
-    pub day: chrono::NaiveDate,
-    /// `WorkSession::id`.
-    pub session_id: Option<String>,
-    /// `ScreenMoment::id`.
-    pub moment_id: Option<i64>,
-}
-
 /// A request to show a meeting, optionally at a moment of its transcript.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeetingFocus {
@@ -156,6 +142,7 @@ pub struct MeetingFocus {
 }
 
 pub struct AppData {
+    pub auth_state: AuthState,
     pub library: Library,
     pub settings: Settings,
     /// Visible meetings, newest first.
@@ -167,9 +154,6 @@ pub struct AppData {
     pub settings_category: SettingsCategory,
     pub meeting_focus: Option<MeetingFocus>,
     pub ask_request: Option<AskRequest>,
-    pub timeline_focus: Option<TimelineFocus>,
-    /// Today should open its Actions workspace ("Review Actions…").
-    pub actions_requested: bool,
     /// A person (`PersonProfile::id`) for People to select.
     pub person_focus: Option<String>,
     /// A project (`ProjectProfile::id`) for Projects to select.
@@ -194,17 +178,11 @@ pub struct AppData {
     pub digest_running: Option<chrono::NaiveDate>,
     /// Project ids whose "Where it stands" note is being written.
     pub project_notes_running: Vec<String>,
-    /// Text of the last dictation shown in GetNotic (output mode "Show in GetNotic").
-    pub last_dictation: Option<SharedString>,
-    /// The latest dictations, newest first, for copying one again.
-    pub recent_dictations: Vec<getnotic_core::dictation_history::Entry>,
     /// Microphone names for the device pickers in Settings, filled by the engine.
     pub audio_inputs: Vec<SharedString>,
     /// Settings is recording a new shortcut: global shortcuts should pause
     /// so the keystroke reaches the recorder.
     pub shortcut_recording: bool,
-    /// The floating dictation status.
-    pub dictation: DictationHud,
     /// "Mic · Receiving audio" / "System · Not attached" while recording.
     pub recording_statuses: Option<(SharedString, SharedString)>,
     /// The latest "Write with Think" for a meeting's follow-up.
@@ -231,23 +209,6 @@ pub enum FollowUpWriting {
         /// "Qwen3.5 4B", for "Written on this PC by …".
         model: SharedString,
     },
-    Failed(SharedString),
-}
-
-/// What the dictation overlay shows.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub enum DictationHud {
-    #[default]
-    Idle,
-    Starting,
-    Listening {
-        level: f32,
-        elapsed: f64,
-    },
-    Transcribing,
-    Composing,
-    /// "Copied to the clipboard" and similar, shown briefly.
-    Notice(SharedString),
     Failed(SharedString),
 }
 
@@ -289,7 +250,6 @@ pub struct ModelStatus {
     pub installed: Vec<String>,
     pub transcription_ready: bool,
     pub think_ready: bool,
-    pub autocomplete_ready: bool,
     pub embeddings_ready: bool,
     /// The screen text recognition (OCR) models are downloaded.
     pub screen_text_ready: bool,
@@ -317,6 +277,11 @@ pub struct AppHandle(pub Entity<AppData>);
 impl Global for AppHandle {}
 
 impl AppData {
+    pub fn mark_logged_in(&mut self, cx: &mut Context<Self>) {
+        self.auth_state = AuthState::LoggedIn;
+        cx.notify();
+    }
+
     pub fn global(cx: &App) -> Entity<AppData> {
         cx.global::<AppHandle>().0.clone()
     }
@@ -324,17 +289,16 @@ impl AppData {
     pub fn new(library: Library, settings: Settings) -> Self {
         let (inference_label, remote_hosts) = inference_presentation(&settings);
         Self {
+            auth_state: if crate::bridge::getnotic_logged_in() { AuthState::LoggedIn } else { AuthState::LoggedOut },
             library,
             settings,
             meetings: Vec::new(),
             meetings_loaded: false,
             revision: 0,
-            section: Section::Today,
+            section: Section::Meetings,
             settings_category: SettingsCategory::General,
             meeting_focus: None,
             ask_request: None,
-            timeline_focus: None,
-            actions_requested: false,
             person_focus: None,
             project_focus: None,
             recording: RecordingState::Idle,
@@ -349,9 +313,6 @@ impl AppData {
             models: ModelStatus::default(),
             digest_running: None,
             project_notes_running: Vec::new(),
-            last_dictation: None,
-            recent_dictations: Vec::new(),
-            dictation: DictationHud::Idle,
             recording_statuses: None,
             follow_up: None,
             live_preview: Default::default(),
@@ -391,39 +352,6 @@ impl AppData {
             at,
         });
         self.section = Section::Meetings;
-        cx.notify();
-    }
-
-    pub fn open_timeline(
-        &mut self,
-        day: chrono::NaiveDate,
-        session_id: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        self.timeline_focus = Some(TimelineFocus {
-            day,
-            session_id,
-            moment_id: None,
-        });
-        self.section = Section::Timeline;
-        cx.notify();
-    }
-
-    /// Timeline with one screen moment open (`ScreenMomentDetailView`).
-    pub fn open_screen_moment(&mut self, id: i64, ts: DateTime<Utc>, cx: &mut Context<Self>) {
-        self.timeline_focus = Some(TimelineFocus {
-            day: getnotic_core::time::local_day(ts),
-            session_id: None,
-            moment_id: Some(id),
-        });
-        self.section = Section::Timeline;
-        cx.notify();
-    }
-
-    /// Today's Actions workspace (`openActions`).
-    pub fn open_actions(&mut self, cx: &mut Context<Self>) {
-        self.actions_requested = true;
-        self.section = Section::Today;
         cx.notify();
     }
 
@@ -675,64 +603,6 @@ impl AppData {
         .detach();
     }
 
-    /// Saves a screen moment (or changes its note); saved moments are kept
-    /// past the retention window.
-    pub fn save_screen_moment(&mut self, id: i64, note: String, cx: &mut Context<Self>) {
-        let library = self.library.clone();
-        self.run_library_change(
-            getnotic_i18n::tr("Could not update the saved moment"),
-            move || library.save_moment(id, &note),
-            cx,
-        );
-    }
-
-    pub fn unsave_screen_moment(&mut self, id: i64, cx: &mut Context<Self>) {
-        let library = self.library.clone();
-        self.run_library_change(
-            getnotic_i18n::tr("Could not update the saved moment"),
-            move || library.unsave_moment(id),
-            cx,
-        );
-    }
-
-    /// Deletes a moment's image, text and metadata.
-    pub fn delete_screen_moment(&mut self, id: i64, cx: &mut Context<Self>) {
-        let library = self.library.clone();
-        self.run_library_change(
-            getnotic_i18n::tr("Could not delete the captured screen"),
-            move || library.delete_screen_moments(&[id]).map(|_| ()),
-            cx,
-        );
-    }
-
-    fn run_library_change(
-        &mut self,
-        failure: &'static str,
-        change: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { change() }).await;
-            let _ = this.update(cx, |this, cx| {
-                if let Err(err) = result {
-                    this.show_error(
-                        getnotic_i18n::format(
-                            "{failure}: {err}",
-                            &[
-                                ("failure", failure.to_string()),
-                                ("err", format!("{:#}", err)),
-                            ],
-                        ),
-                        cx,
-                    );
-                }
-                this.revision += 1;
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     // -------------------------------------------------------------- settings
 
     /// Applies a settings change and saves it in the background.
@@ -823,7 +693,6 @@ pub enum AppEvent {
         summarize: bool,
     },
     /// Write or rewrite the day digest.
-    RegenerateDigest(chrono::NaiveDate),
     /// Ask a question in a conversation (a new id starts a new conversation).
     AskQuestion {
         conversation_id: Uuid,
@@ -831,23 +700,18 @@ pub enum AppEvent {
         scope: AskScope,
     },
     StopAnswer,
-    /// Download a model by catalog id (Think, Autocomplete, embeddings or speech).
+    /// Download a model by catalog id (Think, embeddings or speech).
     DownloadModel(String),
     CancelDownload(String),
     DeleteModel(String),
     /// Download every model the current settings need.
     PrepareModels,
-    SetDayMemoryPaused(bool),
     /// Write the "Where it stands" note for a project id.
     WriteProjectNote(String),
     /// Rewrite a meeting's follow-up outline with the local Think model.
     WriteFollowUp(Uuid),
     /// Start, pause, resume or retry the live transcript preview.
     LivePreview(getnotic_engine::LivePreviewCommand),
-    OpenOnboarding,
-    /// Start or stop dictation from the UI ("Try here").
-    ToggleDictation,
-    CancelDictation,
     /// A meeting app started a call while recording asks first.
     MeetingDetected {
         app_name: String,
@@ -857,17 +721,9 @@ pub enum AppEvent {
     /// credential store (never in settings.json).
     SaveApiKey(String),
     /// "Capture Screen Now" (tray and Timeline).
-    CaptureScreenNow,
-    /// Today's Record on a calendar event.
-    RecordCalendarEvent(Box<getnotic_core::calendar::CalendarEvent>),
     /// Replace the private calendar links kept in the credential store.
     SetCalendarLinks(Vec<String>),
     RefreshCalendar,
-    /// Gather (and with `generate`, write a brief for) an upcoming meeting.
-    PrepareMeeting {
-        event: Box<getnotic_core::calendar::CalendarEvent>,
-        generate: bool,
-    },
 }
 
 impl gpui_kit::EventEmitter<AppEvent> for AppData {}

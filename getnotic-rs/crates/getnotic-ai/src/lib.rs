@@ -1,4 +1,4 @@
-//! Think, Autocomplete and embeddings for GetNotic on Linux and Windows.
+//! Think and embeddings for GetNotic on Linux and Windows.
 //!
 //! - [`catalog`]: the pinned GGUF models (same files and digests as macOS).
 //! - [`download`]: verified, resumable HTTPS downloads and archive extraction.
@@ -14,14 +14,15 @@
 pub mod anthropic;
 pub mod ask;
 pub mod ask_agent;
-pub mod autocomplete;
 pub mod catalog;
-pub mod dictation;
 pub mod digest;
 pub mod download;
 pub mod embeddings;
 mod error;
 pub mod follow_up;
+pub mod getnotic_realtime;
+pub mod getnotic_auth;
+pub mod getnotic_api;
 mod http;
 pub mod json;
 pub mod language;
@@ -44,5 +45,5 @@ pub use download::{DownloadSpec, download, extract_archive};
 pub use error::{AiError, ai_error};
 pub use runtime::{Lease, LlamaBackend, LlamaServer, Role, RuntimeManager};
 pub use think::{
-    ChatRequest, Completion, CompletionClient, CompletionRequest, EmbeddingClient, ThinkClient,
+    ChatRequest, Completion, EmbeddingClient, ThinkClient,
 };

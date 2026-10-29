@@ -14,6 +14,7 @@ fn main() -> anyhow::Result<()> {
     let mut options = RecorderOptions {
         mic_device: None,
         capture_system: true,
+        realtime_tx: None,
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {

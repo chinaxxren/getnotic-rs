@@ -696,7 +696,7 @@ fn is_label(control_type: UIA_CONTROLTYPE_ID) -> bool {
 }
 
 /// `secureFieldStatus`: a password field, or an element whose name or help
-/// text names a secret (`CotypingSecureFieldDetector.isSecure`). Labels such
+/// text names a secret (`secure-field detector.isSecure`). Labels such
 /// as "Password" match too, which keeps their text out; only text entries
 /// make the window count as showing a secure field. A document's name is
 /// the title of a whole page or file, not a field's label.

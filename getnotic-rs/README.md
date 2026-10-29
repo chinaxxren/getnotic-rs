@@ -1,14 +1,28 @@
 # GetNotic for Linux and Windows
 
-A native Rust port of GetNotic built with [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui),
-Zed's GPU-accelerated UI framework, and [GPUI Kit](https://github.com/longbridge/gpui-kit). It follows the
-macOS app's experience (the same Today, Meetings, Timeline, People, Projects, Ask and Settings) and its
-library format, so a library recorded on one platform opens on the other. Recording, transcription,
-summaries, search and the read-only CLI/MCP server all run on your computer by default.
+A native Rust meeting transcription app built with [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui)
+and [GPUI Kit](https://github.com/longbridge/gpui-kit). It records meetings, streams PCM audio to GetNotic
+for real-time transcription, falls back to local speech models, and stores transcripts and summaries locally.
 
 It is an **alpha**: the Windows build isn't code-signed yet, and some features depend on your Linux desktop.
 The macOS compatibility path is available from the Rust/GPUI build but still needs hardware and permission
 validation. Bug reports are welcome.
+
+### GetNotic remote transcription
+
+The Rust app has a built-in GetNotic WebSocket transcription backend for all
+desktop targets. Set the server URL and store the JWT in the system credential
+store before processing a meeting:
+
+```text
+GETNOTIC_TRANSCRIPTION_WS_URL=wss://your-host/ws/transcription
+```
+
+The token is never read from `settings.json` or written to logs. The pipeline
+sends the recorded 16 kHz mono PCM track after recording, converts final
+results to the normal local `Transcript` format, and continues through the
+existing indexing and summary stages. Without a configured remote URL/token,
+the on-device speech model remains the fallback.
 
 <p>
   <img src="docs/screenshots/linux-desktop-meetings.png" width="49%" alt="GetNotic on Linux">
@@ -26,26 +40,19 @@ More screenshots of both apps are in [docs/screenshots](docs/screenshots).
 | Notes, actions, decisions, day digest, project notes, follow-up drafts | ✓ | ✓ | The macOS prompts, run by the built-in llama.cpp server (Vulkan, experimental CUDA or CPU), Ollama, an OpenAI-compatible server you approve, or your own ChatGPT or Claude plan (see [Think providers](#think-providers)). Follow-ups are written only by a model on your computer, and GetNotic never sends them. |
 | Ask with citations | ✓ | ✓ | As on macOS, the model looks things up with tools (search, list and read meetings, action items, screen text, app activity) and answers once it has enough; each citation must match a source a tool returned. A Think model running on the CPU, or one with a context window under 16K tokens, instead gets the relevant meetings found first (keyword and meaning search) and answers in one turn. |
 | Keyword and meaning search, Quick Recall | ✓ | ✓ | SQLite FTS5 plus EmbeddingGemma vectors, kept up to date in the background. |
-| Day memory (app and window activity) | X11, Hyprland, Sway, KDE; GNOME with the Window Calls extension | ✓ | Window titles are cleared after the retention window in Privacy settings. |
-| Screen context (visible text, optional encrypted screenshots) | X11; Sway and Hyprland with `grim`; other Wayland desktops through the screenshot portal when it can capture just the active window | ✓ | Off until you choose it in Settings → Day Memory. Text comes from accessibility (AT-SPI, UI Automation) and on-device OCR (ocrs, downloaded on request); screenshots are AES-GCM encrypted with a key in the system credential store. |
-| Dictation (hold a shortcut, speak, release) | X11; Wayland through your compositor's shortcut + `getnotic dictate` | ✓ | Transcribe inserts what you said; Compose rewrites it with the Think model. Pastes at the cursor, or copies to the clipboard when it cannot. |
 | Meeting detection | ✓ (PulseAudio source outputs) | ✓ (WASAPI capture sessions) | Asks with a notification by default. |
 | System tray, launch at login | ✓ (StatusNotifierItem; GNOME needs the AppIndicator extension) | ✓ | |
 | `getnotic-cli` + MCP for coding agents | ✓ | ✓ | Read-only, off until you allow it in Settings → Privacy & Data. |
 | Signed automatic updates | ✓ (installed with `install.sh`, or run from the extracted folder) | ✓ (installed with the installer, or run from the extracted folder) | Checks GitHub daily; installs only when you choose Install and Relaunch. Package installs are told how to update with the package manager; other copies under `/usr`, `/opt` or Program Files are pointed at the download. On Windows, Installed apps (and winget) then shows the new version. |
 | Live transcript preview while recording | ✓ | ✓ | Opt-in from the live meeting view. Each track is transcribed in 4–12 s chunks cut at a pause, as Me and Remote speaker; the full transcript replaces it after the meeting. |
-| Autocomplete in other apps | X11 (GTK; Qt, Chromium/Electron and Firefox once system accessibility is on); Wayland: the practice editor in Settings only | ✓ (apps whose fields support UI Automation) | The Rust/GPUI macOS build supports AX fields when Accessibility and Input Monitoring are granted. Off until you turn it on in Settings → Writing. Password fields, terminals and excluded apps are never read, and nothing is stored. |
-| Agent Mode | ✓ | ✓ (Git Bash, or PowerShell without it) | Runs the pi coding agent with your Think model. Setup downloads Bun and pi (pinned and checksum-verified, about 65 MB on Linux and 70 MB on Windows). File changes and commands need your approval. |
 | Import recordings, merge meetings, meeting boundaries | ✓ | ✓ | Import an audio or video file from the Meetings header or by dropping it on the list: MP3, M4A/AAC, MP4/MOV, WAV, AIFF, CAF, FLAC, Ogg Vorbis and MKV (not Opus). Every audio track is mixed into the meeting's `system.wav`. Ctrl-click or Shift-click meetings to merge them into one timeline, with Undo; **Meeting boundaries…** keeps part of a recording and rebuilds its notes. A Mac reads the WAV tracks these write. |
 | Calendar | ✓ (private iCal/CalDAV links; Evolution Data Server, including GNOME Online Accounts) | ✓ (private iCal/CalDAV links) | The Rust/GPUI macOS build also reads EventKit after calendar permission is granted. Off until you turn it on in Settings → Meetings. Titles and stamps recordings like macOS, backs browser calls with the event's meeting link, splits back-to-back meetings, suggests attendee names for speakers, and lists today's meetings on Today with Join, Record and a pre-meeting brief from the local Think model. Links are kept in the system credential store. |
-| Spoken summaries, coding-agent sessions in day memory, selection actions, meeting note export and daily memory notes, Personal Context | — | — | macOS only for now. |
 
 ## Think providers
 
 ### NVIDIA CUDA (experimental)
 
 Settings → Models → llama.cpp offers **CUDA (experimental)** on Linux x86_64 and
-Windows x64. It accelerates the built-in Think, search and autocomplete models;
 transcription and speaker separation still use their separate CPU engines.
 
 Setup picks one of two pinned llama.cpp CUDA builds from the driver's CUDA
@@ -96,12 +103,9 @@ after switching backends.
 
 For native NVIDIA validation, run the ignored runtime test with
 `GETNOTIC_E2E_BACKEND=cuda` and a separate `GETNOTIC_E2E_ROOT`, and run the
-`getnotic-engine` `autocomplete_eval` example with `--backend cuda`. The runtime
 test checks actual model offload as well as text generation and embeddings.
-The runtime and autocomplete path have been exercised on NVIDIA L4, RTX 3080,
 RTX 5060 Ti and RTX 5090 GPUs under Ubuntu 24.04. The RTX 5090 additionally passed
 bundled libraries, system-library reuse and in-place repair on a CUDA 13.2 driver.
-On that card, three release-mode autocomplete runs per backend measured pooled
 p50/p95 of 180/210 ms for CUDA versus 218/346 ms for Vulkan, including the
 160 ms debounce. Both produced 57/60 suggestions; this is one synthetic model
 workload, not a general performance guarantee. Native Windows CUDA passed the
@@ -192,14 +196,12 @@ Hyprland has no settings screen for other apps' shortcuts, so bind GetNotic's co
 
 ```lua
 -- Press to start dictating, press again to insert the text where you are typing.
-o.bind("SUPER + ALT + D", "GetNotic dictation", "getnotic dictate")
 -- Search your memory and ask about it (Quick Recall).
 o.bind("SUPER + ALT + A", "Ask GetNotic", "getnotic quick-recall")
 ```
 
 After `./install.sh`, write `~/.local/bin/getnotic` instead of `getnotic`, because Hyprland may not have
 `~/.local/bin` on its PATH. On Hyprland without Omarchy, the same commands go in `hyprland.conf`, for example
-`bind = SUPER ALT, A, exec, getnotic quick-recall`. Autocomplete in other apps needs X11, so on Hyprland it
 works in the practice editor in Settings only.
 
 ### Updates
@@ -342,12 +344,9 @@ continue to use the framework's native renderer.
 crates/
 ├── getnotic-i18n      Embedded shared interface catalogs, language matching and formatting
 ├── getnotic-core      Library format (macOS-compatible), SQLite search, actions, timeline, settings, screen moments
-├── getnotic-ai        Model catalog, downloads, llama.cpp runtime, Think/embedding clients, prompts, autocomplete, OCR
 ├── getnotic-audio     Microphone + system audio capture, playback, waveforms
 ├── getnotic-speech    sherpa-onnx transcription, voice activity detection, speaker separation
-├── getnotic-platform  Activity, screen capture, text fields and keys for autocomplete, shortcuts, tray, notifications
 ├── getnotic-engine    Background work: recording, live transcript, processing queue, Ask, digests, day memory,
-│                      screen context, dictation, autocomplete
 ├── getnotic-agent     Agent Mode: the pinned Bun + pi runtime, sessions, approvals
 ├── getnotic-cli       Read-only CLI and stdio MCP server
 └── getnotic-app       The GPUI app

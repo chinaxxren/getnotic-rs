@@ -1,21 +1,15 @@
 //! Settings (`SettingsView.swift`): categories with teal icons on the left,
 //! a title and grouped form on the right, and search across every category.
 
-pub mod advanced;
 mod calendar;
 pub mod catalog;
-mod day_memory;
-mod dictation;
 mod general;
 pub mod meetings;
 pub mod models;
 mod plans;
 mod privacy;
-pub mod writing;
 
-pub use day_memory::mode_detail as day_memory_mode_detail;
 
-use std::collections::HashSet;
 
 use crate::i18n::h_flex;
 use gpui_kit::component::input::{Input, InputEvent, InputState, TextareaState};
@@ -37,27 +31,19 @@ use crate::ui::rule_list::{RuleKind, RuleList, RuleListEvent};
 use crate::ui::shortcut_field::{ShortcutEvent, ShortcutField};
 use crate::ui::{self, Ico, settings_row};
 
-pub const CATEGORIES: [SettingsCategory; 8] = [
+pub const CATEGORIES: [SettingsCategory; 4] = [
     SettingsCategory::General,
     SettingsCategory::Meetings,
-    SettingsCategory::DayMemory,
-    SettingsCategory::Writing,
-    SettingsCategory::Dictation,
     SettingsCategory::Models,
     SettingsCategory::Privacy,
-    SettingsCategory::Advanced,
 ];
 
 fn category_icon(category: SettingsCategory) -> Ico {
     match category {
         SettingsCategory::General => Ico::Settings,
         SettingsCategory::Meetings => Ico::Users,
-        SettingsCategory::DayMemory => Ico::ChartGantt,
-        SettingsCategory::Writing => Ico::Pencil,
-        SettingsCategory::Dictation => Ico::Mic,
         SettingsCategory::Models => Ico::Package,
         SettingsCategory::Privacy => Ico::Lock,
-        SettingsCategory::Advanced => Ico::SlidersHorizontal,
     }
 }
 
@@ -69,21 +55,11 @@ fn category_subtitle(category: SettingsCategory) -> &'static str {
         SettingsCategory::Meetings => {
             getnotic_i18n::tr("Meeting capture, detection, processing, and summaries.")
         }
-        SettingsCategory::DayMemory => {
-            getnotic_i18n::tr("Activity, captured screen context, and daily digests.")
-        }
-        SettingsCategory::Writing => getnotic_i18n::tr("Autocomplete and your writing profile."),
-        SettingsCategory::Dictation => getnotic_i18n::tr(
-            "The dictation shortcut, Transcribe or Compose, and where the text goes.",
-        ),
         SettingsCategory::Models => {
-            getnotic_i18n::tr("Choose the models behind Transcribe, Think, and Autocomplete.")
+            "选择转录、思考和搜索使用的模型。"
         }
         SettingsCategory::Privacy => {
             getnotic_i18n::tr("Control retention, exclusions, and remote processing.")
-        }
-        SettingsCategory::Advanced => {
-            getnotic_i18n::tr("Setup, the Agent CLI, logs, and details about this build.")
         }
     }
 }
@@ -119,23 +95,11 @@ pub struct SettingsPage {
     focused: Option<&'static str>,
     pending_scroll: Option<&'static str>,
     scroll: ScrollHandle,
-    open_details: HashSet<&'static str>,
     quick_recall_shortcut: Entity<ShortcutField>,
-    dictation_shortcut: Entity<ShortcutField>,
     digest_prompt: Entity<TextareaState>,
-    cotyping_name: Entity<InputState>,
-    cotyping_style: Entity<InputState>,
     excluded_apps: Entity<RuleList>,
     excluded_sites: Entity<RuleList>,
     retention_slider: Entity<SliderState>,
-    /// Writing: the practice editor, autocomplete's exclusions and pause.
-    practice: Entity<TextareaState>,
-    practice_text: (String, String),
-    /// The practice editor's origin in the window, from its last paint.
-    practice_origin: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Point<gpui_kit::Pixels>>>>,
-    cotyping_excluded_apps: Entity<RuleList>,
-    cotyping_excluded_sites: Entity<RuleList>,
-    debounce_slider: Entity<SliderState>,
     interval_slider: Entity<SliderState>,
     /// External-agent markers, read from disk off the main thread.
     meetings_access: Option<bool>,
@@ -162,30 +126,7 @@ impl SettingsPage {
             ShortcutField::new(
                 settings.quick_recall_shortcut.clone(),
                 "Ctrl+Shift+Space",
-                |candidate, cx| {
-                    let settings = &AppData::global(cx).read(cx).settings;
-                    (candidate == settings.dictation_shortcut).then(|| {
-                        getnotic_i18n::tr("Dictation already uses this shortcut. Choose another.")
-                            .to_string()
-                    })
-                },
-                window,
-                cx,
-            )
-        });
-        let dictation_shortcut = cx.new(|cx| {
-            ShortcutField::new(
-                settings.dictation_shortcut.clone(),
-                "Alt+Space",
-                |candidate, cx| {
-                    let settings = &AppData::global(cx).read(cx).settings;
-                    (candidate == settings.quick_recall_shortcut).then(|| {
-                        getnotic_i18n::tr(
-                            "The Ask shortcut already uses this shortcut. Choose another.",
-                        )
-                        .to_string()
-                    })
-                },
+                |_candidate, _cx| None,
                 window,
                 cx,
             )
@@ -199,20 +140,6 @@ impl SettingsPage {
                     cx,
                 ))
                 .default_value(settings.day_digest_custom_prompt.clone())
-        });
-        let cotyping_name = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(crate::i18n::placeholder("Optional", window, cx))
-                .default_value(settings.cotyping_user_name.clone())
-        });
-        let cotyping_style = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(crate::i18n::placeholder(
-                    "Optional, e.g. concise and friendly",
-                    window,
-                    cx,
-                ))
-                .default_value(settings.cotyping_style_note.clone())
         });
         let excluded_apps = cx.new(|cx| {
             RuleList::new(
@@ -238,36 +165,6 @@ impl SettingsPage {
                 .max(90.)
                 .step(1.)
                 .default_value(settings.retention_days as f32)
-        });
-        let practice = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .rows(3)
-                .default_value(writing::PRACTICE_OPENING)
-        });
-        let cotyping_excluded_apps = cx.new(|cx| {
-            RuleList::new(
-                "Never suggest in these apps",
-                RuleKind::Applications,
-                &settings.cotyping_excluded_apps,
-                window,
-                cx,
-            )
-        });
-        let cotyping_excluded_sites = cx.new(|cx| {
-            RuleList::new(
-                "Never suggest on these sites",
-                RuleKind::Domains,
-                &settings.cotyping_excluded_domains,
-                window,
-                cx,
-            )
-        });
-        let debounce_slider = cx.new(|_| {
-            SliderState::new()
-                .min(20.)
-                .max(1000.)
-                .step(20.)
-                .default_value(settings.cotyping_debounce_ms as f32)
         });
         let interval_slider = cx.new(|_| {
             SliderState::new()
@@ -303,49 +200,12 @@ impl SettingsPage {
                 },
             ),
             cx.subscribe_in(
-                &dictation_shortcut,
-                window,
-                |this, _, event: &ShortcutEvent, _, cx| match event {
-                    ShortcutEvent::Changed(value) => {
-                        let value = value.clone();
-                        this.update_settings(move |s| s.dictation_shortcut = value, cx);
-                    }
-                    ShortcutEvent::Recording(recording) => {
-                        let recording = *recording;
-                        this.data.update(cx, |data, cx| {
-                            data.shortcut_recording = recording;
-                            cx.notify();
-                        });
-                    }
-                },
-            ),
-            cx.subscribe_in(
                 &digest_prompt,
                 window,
                 |this, input, event: &InputEvent, _, cx| {
                     if matches!(event, InputEvent::Change) {
                         let value = input.read(cx).value().to_string();
                         this.update_settings(move |s| s.day_digest_custom_prompt = value, cx);
-                    }
-                },
-            ),
-            cx.subscribe_in(
-                &cotyping_name,
-                window,
-                |this, input, event: &InputEvent, _, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        let value = input.read(cx).value().to_string();
-                        this.update_settings(move |s| s.cotyping_user_name = value, cx);
-                    }
-                },
-            ),
-            cx.subscribe_in(
-                &cotyping_style,
-                window,
-                |this, input, event: &InputEvent, _, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        let value = input.read(cx).value().to_string();
-                        this.update_settings(move |s| s.cotyping_style_note = value, cx);
                     }
                 },
             ),
@@ -357,12 +217,6 @@ impl SettingsPage {
             ),
             (&excluded_sites, |s: &mut Settings, v: String| {
                 s.excluded_screen_domains = v
-            }),
-            (&cotyping_excluded_apps, |s: &mut Settings, v: String| {
-                s.cotyping_excluded_apps = v
-            }),
-            (&cotyping_excluded_sites, |s: &mut Settings, v: String| {
-                s.cotyping_excluded_domains = v
             }),
         ] {
             subscriptions.push(cx.subscribe_in(
@@ -384,20 +238,7 @@ impl SettingsPage {
                 this.update_settings(move |s| s.retention_days = days, cx);
             },
         ));
-        subscriptions.push(cx.subscribe_in(
-            &debounce_slider,
-            window,
-            |this, _, event: &SliderEvent, _, cx| {
-                let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
-                let ms = value.start().round() as u32;
-                this.update_settings(move |s| s.cotyping_debounce_ms = ms, cx);
-            },
-        ));
         // Typing and caret moves in the practice editor go to the engine.
-        subscriptions.push(cx.observe(&practice, |this, _, cx| this.practice_sync(cx)));
-        if let Some(autocomplete) = crate::autocomplete::global(cx) {
-            subscriptions.push(cx.observe(&autocomplete, |_, _, cx| cx.notify()));
-        }
         if let Some(updates) = crate::updates::global(cx) {
             subscriptions.push(cx.observe(&updates, |_, _, cx| cx.notify()));
         }
@@ -422,21 +263,11 @@ impl SettingsPage {
             focused: None,
             pending_scroll: None,
             scroll: ScrollHandle::new(),
-            open_details: HashSet::new(),
             quick_recall_shortcut,
-            dictation_shortcut,
             digest_prompt,
-            cotyping_name,
-            cotyping_style,
             excluded_apps,
             excluded_sites,
             retention_slider,
-            practice,
-            practice_text: (String::new(), String::new()),
-            practice_origin: Default::default(),
-            cotyping_excluded_apps,
-            cotyping_excluded_sites,
-            debounce_slider,
             interval_slider,
             meetings_access: None,
             screen_access: None,
@@ -473,26 +304,9 @@ impl SettingsPage {
                 field.set_value(&settings.quick_recall_shortcut, cx)
             });
         }
-        if old.dictation_shortcut != settings.dictation_shortcut {
-            self.dictation_shortcut.update(cx, |field, cx| {
-                field.set_value(&settings.dictation_shortcut, cx)
-            });
-        }
         sync_text(
             &self.digest_prompt,
             &settings.day_digest_custom_prompt,
-            window,
-            cx,
-        );
-        sync_input(
-            &self.cotyping_name,
-            &settings.cotyping_user_name,
-            window,
-            cx,
-        );
-        sync_input(
-            &self.cotyping_style,
-            &settings.cotyping_style_note,
             window,
             cx,
         );
@@ -507,23 +321,6 @@ impl SettingsPage {
             window,
             cx,
         );
-        self.cotyping_excluded_apps.update(cx, |list, cx| {
-            list.set_value(&settings.cotyping_excluded_apps, cx)
-        });
-        self.cotyping_excluded_sites.update(cx, |list, cx| {
-            list.set_value(&settings.cotyping_excluded_domains, cx)
-        });
-        sync_slider(
-            &self.debounce_slider,
-            settings.cotyping_debounce_ms as f32,
-            window,
-            cx,
-        );
-        if !old.cotyping_enabled && settings.cotyping_enabled {
-            // Turned on: the practice editor's text is a context to suggest for.
-            self.practice_text = Default::default();
-            self.practice_sync(cx);
-        }
         sync_slider(
             &self.interval_slider,
             settings.screenshot_interval_minutes.clamp(1.0, 15.0) as f32,
@@ -600,47 +397,8 @@ impl SettingsPage {
         cx.notify();
     }
 
-    /// Opens a setting in any category, scrolled to and highlighted, as a
-    /// search result would.
-    fn reveal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(entry) = catalog::ENTRIES.iter().find(|e| e.id == id) {
-            self.jump_to(entry, window, cx);
-        }
-    }
-
     fn is_focused(&self, id: &str) -> bool {
         self.focused == Some(id)
-    }
-
-    fn details_open(&self, id: &'static str) -> bool {
-        self.open_details.contains(id)
-    }
-
-    /// A "How this works" disclosure that remembers whether it is open.
-    fn details(
-        &self,
-        id: &'static str,
-        title: &'static str,
-        text: &'static str,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let page = cx.entity();
-        settings_row::details(
-            id,
-            title,
-            text,
-            self.details_open(id),
-            move |_, cx| {
-                page.update(cx, |page, cx| {
-                    if !page.open_details.remove(id) {
-                        page.open_details.insert(id);
-                    }
-                    cx.notify();
-                })
-            },
-            cx,
-        )
-        .into_any_element()
     }
 
     /// A row with a switch bound to one boolean setting.
@@ -719,12 +477,8 @@ impl SettingsPage {
         match category {
             SettingsCategory::General => self.general_sections(cx),
             SettingsCategory::Meetings => self.meetings_sections(cx),
-            SettingsCategory::DayMemory => self.day_memory_sections(cx),
-            SettingsCategory::Writing => self.writing_sections(cx),
-            SettingsCategory::Dictation => self.dictation_sections(cx),
             SettingsCategory::Models => self.models_sections(window, cx),
             SettingsCategory::Privacy => self.privacy_sections(cx),
-            SettingsCategory::Advanced => self.advanced_sections(cx),
         }
     }
 
@@ -987,6 +741,9 @@ impl Render for SettingsPage {
                                 .pt(px(16.))
                                 .pb(px(14.))
                                 .gap(px(3.))
+                                .when(category == SettingsCategory::Models && !searching, |this| {
+                                    this.flex_row().items_center().gap(px(12.))
+                                })
                                 .child(
                                     div()
                                         .text_size(ty::PAGE_TITLE)
@@ -999,7 +756,10 @@ impl Render for SettingsPage {
                                         .text_size(ty::SECONDARY)
                                         .text_color(lb.text_secondary)
                                         .child(subtitle),
-                                ),
+                                )
+                                .when(category == SettingsCategory::Models && !searching, |this| {
+                                    this.child(div().flex_1()).child(self.model_tabs(cx))
+                                }),
                         ),
                     )
                     .child(div().flex_1().min_h_0().child(body)),

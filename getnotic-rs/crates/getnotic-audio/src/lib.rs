@@ -13,6 +13,7 @@ mod import;
 mod mic_capture;
 mod player;
 mod recorder;
+mod realtime;
 mod resample;
 mod splice;
 mod stretch;
@@ -30,6 +31,7 @@ pub use recorder::{
     Levels, MIC_FILE, Recorder, RecorderOptions, RecordingResult, SYSTEM_FILE, TrackHealth,
     TrackStatus,
 };
+pub use realtime::{PcmChunker, REALTIME_CHUNK_FRAMES, REALTIME_CHUNK_MS, REALTIME_SAMPLE_RATE};
 pub use resample::{Resampler, resample};
 pub use splice::{SplicePart, splice_tracks};
 pub use track::{normalized_level, rms};

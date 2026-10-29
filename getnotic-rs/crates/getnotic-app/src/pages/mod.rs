@@ -1,14 +1,11 @@
 //! One module per sidebar destination. Each page is a GPUI view that also
 //! supplies its toolbar title and items to the window shell.
 
-pub mod agent;
 pub mod ask;
 pub mod meetings;
 pub mod people;
 pub mod projects;
 pub mod settings;
-pub mod timeline;
-pub mod today;
 
 use gpui_kit::{AnyElement, App, Context, Render, SharedString, Window};
 

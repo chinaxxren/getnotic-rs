@@ -12,23 +12,22 @@ use gpui_kit::{
 };
 
 use crate::pages::{
-    Page, agent::AgentPage, ask::AskPage, meetings::MeetingsPage, people::PeoplePage,
-    projects::ProjectsPage, settings::SettingsPage, timeline::TimelinePage, today::TodayPage,
+    Page, ask::AskPage, meetings::MeetingsPage, people::PeoplePage,
+    projects::ProjectsPage, settings::SettingsPage,
 };
+use crate::auth::LoginPage;
 use crate::state::{AppData, BackgroundKind, RecordingState, Section};
 use crate::theme::{LbThemeExt as _, metric, ty};
 use crate::ui::{self, Ico};
 
 pub struct Workspace {
     data: Entity<AppData>,
-    today: Entity<TodayPage>,
     meetings: Entity<MeetingsPage>,
-    timeline: Entity<TimelinePage>,
     people: Entity<PeoplePage>,
     projects: Entity<ProjectsPage>,
     ask: Entity<AskPage>,
-    agent: Entity<AgentPage>,
     settings: Entity<SettingsPage>,
+    login: Entity<LoginPage>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -37,14 +36,12 @@ impl Workspace {
         let data = AppData::global(cx);
         let subscriptions = vec![cx.observe(&data, |_, _, cx| cx.notify())];
         Self {
-            today: cx.new(|cx| TodayPage::new(window, cx)),
             meetings: cx.new(|cx| MeetingsPage::new(window, cx)),
-            timeline: cx.new(|cx| TimelinePage::new(window, cx)),
             people: cx.new(|cx| PeoplePage::new(window, cx)),
             projects: cx.new(|cx| ProjectsPage::new(window, cx)),
             ask: cx.new(|cx| AskPage::new(window, cx)),
-            agent: cx.new(|cx| AgentPage::new(window, cx)),
             settings: cx.new(|cx| SettingsPage::new(window, cx)),
+            login: cx.new(|_| LoginPage::new()),
             data,
             _subscriptions: subscriptions,
         }
@@ -66,13 +63,10 @@ impl Workspace {
             (title, toolbar, page.clone().into_any_element())
         }
         match section {
-            Section::Today => parts(&self.today, window, cx),
             Section::Meetings => parts(&self.meetings, window, cx),
-            Section::Timeline => parts(&self.timeline, window, cx),
             Section::People => parts(&self.people, window, cx),
             Section::Projects => parts(&self.projects, window, cx),
             Section::Ask => parts(&self.ask, window, cx),
-            Section::Agent => parts(&self.agent, window, cx),
             Section::Settings => parts(&self.settings, window, cx),
         }
     }
@@ -134,25 +128,13 @@ impl Workspace {
                 v_flex()
                     .pt_1()
                     .gap(px(2.))
-                    .child(item("sidebar-today", Ico::Sun, Section::Today, cx))
-                    .child(header(getnotic_i18n::tr("Remember"), 10.))
+                    .child(header(getnotic_i18n::tr("Meetings"), 10.))
                     .child(item(
                         "sidebar-meetings",
                         Ico::AudioLines,
                         Section::Meetings,
                         cx,
                     ))
-                    .child(item(
-                        "sidebar-timeline",
-                        Ico::ChartGantt,
-                        Section::Timeline,
-                        cx,
-                    ))
-                    .child(item("sidebar-people", Ico::Users, Section::People, cx))
-                    .child(item("sidebar-projects", Ico::Folder, Section::Projects, cx))
-                    .child(item("sidebar-ask", Ico::TextSearch, Section::Ask, cx))
-                    .child(header(getnotic_i18n::tr("Tools"), 14.))
-                    .child(item("sidebar-agent", Ico::WandSparkles, Section::Agent, cx))
                     .child(item(
                         "sidebar-settings",
                         Ico::Settings,
@@ -442,6 +424,9 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if matches!(self.data.read(cx).auth_state, crate::state::AuthState::LoggedOut) {
+            return self.login.clone().into_any_element();
+        }
         let section = self.data.read(cx).section;
         let (title, toolbar, page) = self.page_parts(section, window, cx);
         let lb = cx.lb().clone();
@@ -461,7 +446,7 @@ impl Render for Workspace {
                     .child(self.render_toolbar(title, toolbar, cx))
                     .child(div().flex_1().min_h_0().relative().child(page))
                     .children(toast),
-            )
+            ).into_any_element()
     }
 }
 

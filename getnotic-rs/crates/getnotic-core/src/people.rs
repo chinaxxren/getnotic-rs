@@ -44,7 +44,7 @@ pub fn normalized(value: &str) -> String {
     normalized_words(value)
 }
 
-/// The user's own name: the configured autocomplete name when set, else
+/// The user's own name when configured, else
 /// the operating-system account's full name (`NSFullUserName` on macOS).
 pub fn user_full_name(configured: Option<&str>) -> Option<String> {
     if let Some(name) = configured.map(str::trim).filter(|n| !n.is_empty()) {
@@ -1315,8 +1315,7 @@ pub fn recent_notes(
 impl Library {
     /// The user's own names, excluded from people.
     pub fn self_names(&self) -> Vec<String> {
-        let settings = crate::settings::Settings::load(&self.paths().settings_file());
-        user_full_name(Some(&settings.cotyping_user_name))
+        user_full_name(None)
             .into_iter()
             .collect()
     }

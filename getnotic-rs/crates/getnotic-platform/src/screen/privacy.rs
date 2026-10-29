@@ -22,7 +22,7 @@ pub struct Observation {
     pub has_unattributed_web_content: bool,
 }
 
-/// `CotypingSecureFieldDetector.sensitiveMarkers`.
+/// `secure-field detector.sensitiveMarkers`.
 #[cfg(any(test, target_os = "linux", windows))]
 const SENSITIVE_MARKERS: [&str; 13] = [
     "secure",
@@ -41,7 +41,7 @@ const SENSITIVE_MARKERS: [&str; 13] = [
 ];
 
 /// Whether an element's name, description or help text names a secret
-/// (`CotypingSecureFieldDetector.isSecure`): such an element is treated as
+/// (`secure-field detector.isSecure`): such an element is treated as
 /// a secure field and its text is never read.
 #[cfg(any(test, target_os = "linux", windows))]
 pub(crate) fn names_a_secret(label: &str) -> bool {

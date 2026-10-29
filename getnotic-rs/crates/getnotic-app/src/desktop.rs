@@ -4,13 +4,12 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui_kit::{AnyWindowHandle, App, Entity, Global, SharedString};
 use parking_lot::Mutex;
 
-use getnotic_core::settings::DictationTriggerMode;
-use getnotic_engine::{Command, DictationCommand};
+use getnotic_engine::Command;
 use getnotic_platform::shortcuts::{GlobalShortcuts, Shortcut, ShortcutEvent};
 use getnotic_platform::tray::{
     self, Tray, TrayEvent, TrayMenuState, TrayUpdate, TrayUpdateAction, item_ids,
@@ -19,12 +18,7 @@ use getnotic_platform::{IpcCommand, IpcServer};
 
 use crate::state::{AppData, MeetingTab, RecordingState, SettingsCategory};
 
-const DICTATION_ID: &str = "dictation";
 const QUICK_RECALL_ID: &str = "quick-recall";
-/// A dictation press shorter than this keeps recording until the next tap
-/// ("Tap or hold").
-const TAP_THRESHOLD: Duration = Duration::from_millis(300);
-
 enum DesktopEvent {
     Tray(TrayEvent),
     Shortcut(ShortcutEvent),
@@ -45,7 +39,6 @@ pub struct Desktop {
     shortcuts: Arc<Mutex<Option<GlobalShortcuts>>>,
     _ipc: Option<IpcServer>,
     sender: smol::channel::Sender<DesktopEvent>,
-    dictation_pressed_at: Mutex<Option<Instant>>,
     pub main_window: Mutex<Option<AnyWindowHandle>>,
 }
 
@@ -107,7 +100,6 @@ pub fn start(data: &Entity<AppData>, root: &Path, cx: &mut App) {
         shortcuts: Arc::new(Mutex::new(None)),
         _ipc: ipc,
         sender: sender.clone(),
-        dictation_pressed_at: Mutex::new(None),
         main_window: Mutex::new(None),
     });
     cx.set_global(DesktopHandle(desktop.clone()));
@@ -194,7 +186,6 @@ fn tray_state(data: &AppData, update: Option<TrayUpdate>) -> TrayMenuState {
         screen_capture: data.settings.tracking_enabled
             && data.settings.screen_context_capture_mode
                 != getnotic_core::ScreenContextMode::ActivityOnly,
-        recent_dictation: !data.recent_dictations.is_empty(),
         update,
     }
 }
@@ -225,7 +216,6 @@ fn refresh_tray(data: &Entity<AppData>, cx: &mut App) {
             || l.subtitle != state.subtitle
             || l.day_memory_paused != state.day_memory_paused
             || l.screen_capture != state.screen_capture
-            || l.recent_dictation != state.recent_dictation
             || l.update != state.update
     });
     if menu_changed {
@@ -241,9 +231,6 @@ pub fn sync_shortcuts_later(cx: &mut App) {
     let data = AppData::global(cx);
     let data = data.read(cx);
     let paused = data.shortcut_recording;
-    let dictation = (data.settings.dictation_enabled && !paused)
-        .then(|| Shortcut::parse(&data.settings.dictation_shortcut).ok())
-        .flatten();
     let quick_recall = (data.settings.quick_recall_enabled && !paused)
         .then(|| Shortcut::parse(&data.settings.quick_recall_shortcut).ok())
         .flatten();
@@ -260,7 +247,7 @@ pub fn sync_shortcuts_later(cx: &mut App) {
         let Some(manager) = guard.as_mut() else {
             return;
         };
-        for (id, shortcut) in [(DICTATION_ID, dictation), (QUICK_RECALL_ID, quick_recall)] {
+        for (id, shortcut) in [(QUICK_RECALL_ID, quick_recall)] {
             let _ = manager.unregister(id);
             if let Some(shortcut) = shortcut
                 && let Err(err) = manager.register(id, &shortcut)
@@ -286,9 +273,6 @@ fn handle(data: &Entity<AppData>, event: DesktopEvent, cx: &mut App) {
                 cx,
             ),
             item_ids::STOP_RECORDING => crate::bridge::send(Command::StopRecording, cx),
-            item_ids::COPY_LAST_DICTATION => {
-                crate::bridge::send(Command::Dictation(DictationCommand::CopyRecent(None)), cx)
-            }
             item_ids::ASK => crate::windows::quick_recall::open(cx),
             item_ids::OPEN => show_main_window(cx),
             item_ids::SETTINGS => {
@@ -297,15 +281,6 @@ fn handle(data: &Entity<AppData>, event: DesktopEvent, cx: &mut App) {
                     data.open_settings(SettingsCategory::General, cx)
                 });
             }
-            item_ids::PAUSE_DAY_MEMORY | item_ids::RESUME_DAY_MEMORY => {
-                let paused = id == item_ids::PAUSE_DAY_MEMORY;
-                data.update(cx, |data, cx| {
-                    data.day_memory_paused = paused;
-                    cx.notify();
-                });
-                crate::bridge::send(Command::SetDayMemoryPaused(paused), cx);
-            }
-            item_ids::CAPTURE_SCREEN => crate::bridge::send(Command::CaptureScreenNow, cx),
             item_ids::INSTALL_UPDATE => {
                 if let Some(updates) = crate::updates::global(cx) {
                     updates.update(cx, |updates, cx| updates.install(cx));
@@ -323,22 +298,12 @@ fn handle(data: &Entity<AppData>, event: DesktopEvent, cx: &mut App) {
         },
         DesktopEvent::Shortcut(event) => match event.id.as_str() {
             QUICK_RECALL_ID if event.pressed => crate::windows::quick_recall::open(cx),
-            DICTATION_ID => dictation_shortcut(data, event.pressed, cx),
             _ => {}
         },
         DesktopEvent::Ipc(command) => match command {
             IpcCommand::Show => show_main_window(cx),
             IpcCommand::QuickRecall => crate::windows::quick_recall::open(cx),
             IpcCommand::ToggleRecording => data.update(cx, |data, cx| data.toggle_recording(cx)),
-            IpcCommand::StartDictation => {
-                crate::bridge::send(Command::Dictation(DictationCommand::Start), cx)
-            }
-            IpcCommand::StopDictation => {
-                crate::bridge::send(Command::Dictation(DictationCommand::Stop), cx)
-            }
-            IpcCommand::ToggleDictation => {
-                crate::bridge::send(Command::Dictation(DictationCommand::Toggle), cx)
-            }
             IpcCommand::InstallUpdate => {
                 if let Some(updates) = crate::updates::global(cx) {
                     updates.update(cx, |updates, cx| updates.install_from_command(cx));
@@ -366,35 +331,6 @@ fn handle(data: &Entity<AppData>, event: DesktopEvent, cx: &mut App) {
                 data.open_settings(SettingsCategory::General, cx)
             });
         }
-    }
-}
-
-/// Push to talk records while held; Toggle starts and stops on presses;
-/// Tap or hold keeps recording after a short tap until the next press.
-fn dictation_shortcut(data: &Entity<AppData>, pressed: bool, cx: &mut App) {
-    let Some(desktop) = desktop(cx) else { return };
-    let mode = data.read(cx).settings.dictation_trigger_mode;
-    let command = match (mode, pressed) {
-        (DictationTriggerMode::PushToTalk, true) => Some(DictationCommand::Start),
-        (DictationTriggerMode::PushToTalk, false) => Some(DictationCommand::Stop),
-        (DictationTriggerMode::Toggle, true) => Some(DictationCommand::Toggle),
-        (DictationTriggerMode::Toggle, false) => None,
-        (DictationTriggerMode::TapOrHold, true) => {
-            *desktop.dictation_pressed_at.lock() = Some(Instant::now());
-            Some(DictationCommand::Toggle)
-        }
-        (DictationTriggerMode::TapOrHold, false) => {
-            let held = desktop
-                .dictation_pressed_at
-                .lock()
-                .take()
-                .map(|at| at.elapsed());
-            held.filter(|held| *held >= TAP_THRESHOLD)
-                .map(|_| DictationCommand::Stop)
-        }
-    };
-    if let Some(command) = command {
-        crate::bridge::send(Command::Dictation(command), cx);
     }
 }
 

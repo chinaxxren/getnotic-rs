@@ -55,7 +55,6 @@ description: |-
   Private work memory with on-device AI (alpha).
   GetNotic records meetings without a bot, transcribes and summarizes them on
   this computer, and searches what was said and, if you turn it on, what you
-  saw on screen. It also has dictation, autocomplete and a read-only CLI and
   MCP server for coding agents.
 contents:
   - src: $STAGE/getnotic

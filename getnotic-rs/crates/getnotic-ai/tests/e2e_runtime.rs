@@ -293,7 +293,7 @@ fn generates_a_digest_for_a_fixture_day() {
 
 #[test]
 #[ignore = "needs the runtime and models from installs_runtime_downloads_models_and_answers"]
-fn asks_dictates_and_drafts_with_the_real_model() {
+fn asks_and_drafts_with_the_real_model() {
     let _ = env_logger::builder()
         .is_test(true)
         .filter_level(log::LevelFilter::Info)
@@ -339,20 +339,6 @@ fn asks_dictates_and_drafts_with_the_real_model() {
         message.text
     );
     assert!(!message.text.trim().is_empty());
-
-    settings.dictation_intent = getnotic_core::settings::DictationIntent::Compose;
-    for speech in [
-        "um so lets meet on friday at 3 pm and uh bring the slides",
-        "draft a short reply saying friday works for me",
-    ] {
-        let started = Instant::now();
-        let text = getnotic_ai::dictation::prepare(&think, speech, &settings).expect("dictation");
-        eprintln!(
-            "dictation {speech:?} -> {text:?} in {:.1}s",
-            started.elapsed().as_secs_f64()
-        );
-        assert!(!text.is_empty());
-    }
 
     let meeting = library
         .list_meetings()

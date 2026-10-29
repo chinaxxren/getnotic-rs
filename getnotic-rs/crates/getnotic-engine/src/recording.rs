@@ -12,10 +12,12 @@ use chrono::{DateTime, Utc};
 use getnotic_audio::{Recorder, RecorderOptions};
 use getnotic_core::calendar::{self as calendar_policy, CalendarEvent};
 use getnotic_core::{Library, Meeting, Settings};
+use getnotic_core::model::{Segment, Transcript};
 use uuid::Uuid;
 
 use crate::pipeline::Pipeline;
-use crate::{EngineEvent, RecordingUpdate, Shared};
+use crate::getnotic_realtime::{GetNoticRealtimeEvent, GetNoticRealtimeTranscriber};
+use crate::{EngineEvent, LiveLine, LivePreview, LivePreviewState, RecordingUpdate, Shared};
 
 pub struct Recording {
     shared: Arc<Shared>,
@@ -34,6 +36,8 @@ struct Active {
     ticker: Option<JoinHandle<()>>,
     /// Started by the detector; its call's end may stop it.
     automatic: bool,
+    realtime: Option<GetNoticRealtimeTranscriber>,
+    realtime_segments: Arc<Mutex<Vec<getnotic_ai::getnotic_realtime::Transcription>>>,
 }
 
 /// What a recording is for (`MeetingDetectionContext`).
@@ -120,9 +124,71 @@ impl Recording {
                 log::warn!("could not save the calendar details of the recording: {err:#}");
             }
         }
+        let realtime_preview = Arc::new(Mutex::new(LivePreview {
+            state: LivePreviewState::Running,
+            ..LivePreview::default()
+        }));
+        let realtime_segments = Arc::new(Mutex::new(Vec::new()));
+        let realtime = crate::secrets::getnotic_token().and_then(|token| {
+            let preview = realtime_preview.clone();
+            let segments = realtime_segments.clone();
+            let event_sink = self.shared.clone();
+            let config = getnotic_ai::getnotic_realtime::GetNoticConfig {
+                websocket_url: std::env::var("GETNOTIC_TRANSCRIPTION_WS_URL").unwrap_or_else(|_| getnotic_ai::getnotic_realtime::DEFAULT_WEBSOCKET_URL.into()),
+                bearer_token: token,
+                language: Some(settings.transcription_language.clone()).filter(|v| v != "auto" && !v.is_empty()),
+                sample_rate: 16_000,
+                channels: 1,
+                format: "pcm_s16le".into(),
+                session_uuid: None,
+            };
+            match GetNoticRealtimeTranscriber::start(config, meeting.id.as_u128() as u64, move |event| {
+                let mut state = preview.lock();
+                match event {
+                    GetNoticRealtimeEvent::Interim(transcription) => {
+                        let line = LiveLine {
+                            time: transcription.start_time,
+                            mine: true,
+                            text: transcription.text,
+                        };
+                        if let Some(last) = state.lines.last_mut().filter(|last| {
+                            (last.time - line.time).abs() < 0.001
+                        }) {
+                            *last = line;
+                        } else {
+                            state.lines.push(line);
+                        }
+                    }
+                    GetNoticRealtimeEvent::Final(transcription) => {
+                        segments.lock().push(transcription.clone());
+                        let line = LiveLine {
+                            time: transcription.start_time,
+                            mine: true,
+                            text: transcription.text,
+                        };
+                        if let Some(last) = state.lines.last_mut().filter(|last| {
+                            (last.time - line.time).abs() < 0.001
+                        }) {
+                            *last = line;
+                        } else {
+                            state.lines.push(line);
+                        }
+                    }
+                    GetNoticRealtimeEvent::Error(message) => {
+                        state.state = LivePreviewState::Failed(message);
+                    }
+                }
+                state.lines.truncate(400);
+                event_sink.emit(EngineEvent::LivePreview(state.clone()));
+            }) {
+                Ok(value) => Some(value),
+                Err(err) => { log::warn!("GetNotic real-time transcription unavailable: {err:#}"); None }
+            }
+        });
         let options = RecorderOptions {
             mic_device: Some(settings.microphone_device.clone()).filter(|d| !d.is_empty()),
             capture_system: settings.record_system_audio,
+            realtime_tx: realtime.as_ref().map(|v| v.sender()),
         };
         let recorder = match Recorder::start(&library.meeting_dir(&meeting), options) {
             Ok(recorder) => recorder,
@@ -170,6 +236,8 @@ impl Recording {
             ticker_stop,
             ticker: Some(ticker),
             automatic: request.source != StartSource::User,
+            realtime,
+            realtime_segments,
         });
         Ok(())
     }
@@ -250,8 +318,14 @@ impl Recording {
         }
         self.shared.recording_active.store(false, Ordering::Relaxed);
         self.shared.capture_active.store(false, Ordering::Relaxed);
+        if let Some(realtime) = active.realtime.take() {
+            if let Err(err) = realtime.stop() {
+                log::warn!("GetNotic real-time transcription stop failed: {err:#}");
+            }
+        }
         let mut meeting = active.meeting;
         let library = &self.shared.library;
+        let realtime_segments = active.realtime_segments.lock().clone();
         let warnings = match active.recorder.stop() {
             Ok(result) => {
                 meeting.has_system_track = result.has_system_audio && result.system.is_some();
@@ -274,6 +348,27 @@ impl Recording {
                 warnings,
             }));
         self.shared.emit(EngineEvent::LibraryChanged);
+        if !realtime_segments.is_empty() {
+            let transcript = Transcript {
+                engine: "getnotic-realtime".into(),
+                segments: realtime_segments.into_iter().map(|segment| Segment {
+                    start: segment.start_time,
+                    end: segment.end_time.max(segment.start_time),
+                    speaker: if segment.speaker.trim().is_empty() { "unknown".into() } else { segment.speaker },
+                    text: segment.text,
+                    confidence: (segment.confidence > 0.0).then_some(segment.confidence),
+                    timing_precision: None,
+                    attribution: None,
+                }).collect(),
+                ..Default::default()
+            };
+            if let Err(err) = library.save_transcript(&meeting, &transcript) {
+                log::warn!("could not save GetNotic real-time transcript: {err:#}");
+            } else {
+                let _ = library.mark_transcription_completed(meeting.id);
+                let _ = library.reindex_meeting(&meeting);
+            }
+        }
         let settings = self.shared.settings();
         if settings.auto_transcribe || settings.auto_summarize {
             if process_now {

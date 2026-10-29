@@ -32,9 +32,6 @@ pub enum IpcCommand {
     /// Open the Ask panel (`quick-recall` window).
     QuickRecall,
     ToggleRecording,
-    StartDictation,
-    StopDictation,
-    ToggleDictation,
     /// Show a meeting by id.
     OpenMeeting(String),
     /// `getnotic install-update`: install the offered update and relaunch.
@@ -47,9 +44,6 @@ impl IpcCommand {
             Self::Show => "show".into(),
             Self::QuickRecall => "quick-recall".into(),
             Self::ToggleRecording => "toggle-recording".into(),
-            Self::StartDictation => "dictation-start".into(),
-            Self::StopDictation => "dictation-stop".into(),
-            Self::ToggleDictation => "dictation-toggle".into(),
             Self::OpenMeeting(id) => format!("open-meeting {id}"),
             Self::InstallUpdate => "install-update".into(),
         }
@@ -64,9 +58,6 @@ impl IpcCommand {
             ("show", None) => Self::Show,
             ("quick-recall", None) => Self::QuickRecall,
             ("toggle-recording", None) => Self::ToggleRecording,
-            ("dictation-start", None) => Self::StartDictation,
-            ("dictation-stop", None) => Self::StopDictation,
-            ("dictation-toggle", None) => Self::ToggleDictation,
             ("open-meeting", Some(id)) if !id.is_empty() => Self::OpenMeeting(id.to_string()),
             ("install-update", None) => Self::InstallUpdate,
             _ => return None,
@@ -398,9 +389,6 @@ mod tests {
             IpcCommand::Show,
             IpcCommand::QuickRecall,
             IpcCommand::ToggleRecording,
-            IpcCommand::StartDictation,
-            IpcCommand::StopDictation,
-            IpcCommand::ToggleDictation,
             IpcCommand::OpenMeeting("4F1A-22".into()),
             IpcCommand::InstallUpdate,
         ];

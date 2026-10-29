@@ -7,6 +7,13 @@ use anyhow::{Context as _, Result};
 
 const SERVICE: &str = "com.getnotic.GetNotic";
 const OPENAI_COMPATIBLE: &str = "openai-compatible-api-key";
+const GONOTIC_TRANSCRIPTION: &str = "getnotic-transcription-token";
+
+fn getnotic_token_file() -> std::path::PathBuf {
+    getnotic_core::LibraryPaths::resolve(None)
+        .root()
+        .join("getnotic-token")
+}
 
 fn entry(account: &str) -> Result<keyring::Entry> {
     keyring::Entry::new(SERVICE, account).context("the system credential store is not available")
@@ -31,6 +38,49 @@ pub fn openai_api_key() -> Option<String> {
         .get_password()
         .ok()
         .filter(|k| !k.trim().is_empty())
+}
+
+pub fn save_getnotic_token(token: &str) -> Result<()> {
+    let path = getnotic_token_file();
+    if token.trim().is_empty() {
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err).context("removing the GetNotic token"),
+        }
+    } else {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).context("creating the GetNotic data directory")?;
+        }
+        let temp = path.with_extension("tmp");
+        std::fs::write(&temp, token.trim()).context("saving the GetNotic token")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600))?;
+        }
+        std::fs::rename(&temp, &path).context("installing the GetNotic token")
+    }
+}
+
+pub fn getnotic_token() -> Option<String> {
+    let path = getnotic_token_file();
+    if let Ok(token) = std::fs::read_to_string(&path) {
+        let token = token.trim().to_string();
+        if !token.is_empty() {
+            return Some(token);
+        }
+    }
+    // Migrate an existing installation once; future launches never query the keychain.
+    let legacy = entry(GONOTIC_TRANSCRIPTION).ok()?.get_password().ok()?;
+    if legacy.trim().is_empty() {
+        return None;
+    }
+    let _ = save_getnotic_token(&legacy);
+    if let Ok(old) = entry(GONOTIC_TRANSCRIPTION) {
+        let _ = old.delete_credential();
+    }
+    Some(legacy)
 }
 
 /// The ChatGPT plan's session, registration and per-install id, under the
@@ -70,31 +120,14 @@ pub fn install_plan_store() {
     ));
 }
 
-const SCREENSHOT_KEY: &str = "screenshot-key";
-const RECENT_DICTATIONS_KEY: &str = "recent-dictations-key";
 
-/// The per-install key that seals screen images (`ScreenshotService.encryptionKey`,
-/// Keychain account `screenshot-key`). It is created on first use when
-/// `create` is set, kept only in the credential store, and cached for the
-/// life of the process so captures do not ask the store each time. A store
-/// that cannot be reached never leads to a new key: images are then not kept.
+/// Reads the legacy screenshot key for old transcript records.
 pub fn screen_image_key(create: bool) -> Result<[u8; getnotic_core::screen::IMAGE_KEY_BYTES]> {
-    sealing_key(SCREENSHOT_KEY, "screen image key", create)
-}
-
-/// The per-install key that seals recent dictations, kept like the screen
-/// image key. Without a reachable store they stay in memory only.
-pub fn recent_dictations_key(
-    create: bool,
-) -> Result<[u8; getnotic_core::dictation_history::KEY_BYTES]> {
-    sealing_key(RECENT_DICTATIONS_KEY, "recent dictations key", create)
+    sealing_key("screenshot-key", "screen image key", create)
 }
 
 const KEY_BYTES: usize = 32;
-const _: () = assert!(
-    KEY_BYTES == getnotic_core::screen::IMAGE_KEY_BYTES
-        && KEY_BYTES == getnotic_core::dictation_history::KEY_BYTES
-);
+const _: () = assert!(KEY_BYTES == getnotic_core::screen::IMAGE_KEY_BYTES);
 
 fn sealing_key(account: &'static str, what: &str, create: bool) -> Result<[u8; KEY_BYTES]> {
     static CACHE: parking_lot::Mutex<Vec<(&'static str, [u8; KEY_BYTES])>> =

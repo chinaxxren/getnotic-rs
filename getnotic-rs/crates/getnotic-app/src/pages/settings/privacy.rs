@@ -1,4 +1,4 @@
-//! Privacy & Data: where data lives, screen retention, external agent access
+//! Privacy & Data: where data lives, meeting retention and remote processing
 //! and capture exclusions.
 
 use crate::i18n::h_flex;
@@ -165,7 +165,7 @@ impl SettingsPage {
             );
 
         let days = settings.retention_days.clamp(1, 90);
-        let retention = Section::new(getnotic_i18n::tr("Screen memory retention"))
+        let retention = Section::new(getnotic_i18n::tr("Meeting data retention"))
             .row(
                 "settings.retentionDays",
                 settings_row::stacked_row(

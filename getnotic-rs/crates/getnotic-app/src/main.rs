@@ -6,11 +6,10 @@
 )]
 
 mod assets;
-mod autocomplete;
 mod bridge;
+mod auth;
 mod component_i18n;
 mod desktop;
-mod hud;
 mod i18n;
 mod pages;
 mod sample;
@@ -87,11 +86,6 @@ fn parse_options() -> Options {
         "toggle-recording" => Some(IpcCommand::ToggleRecording),
         "show" => Some(IpcCommand::Show),
         "install-update" => Some(IpcCommand::InstallUpdate),
-        "dictate" => Some(match args.get(index + 1).map(String::as_str) {
-            Some("--start") => IpcCommand::StartDictation,
-            Some("--stop") => IpcCommand::StopDictation,
-            _ => IpcCommand::ToggleDictation,
-        }),
         _ => None,
     });
     let mut iter = args.iter();
@@ -153,13 +147,10 @@ impl std::io::Write for Tee {
 
 fn section_named(name: &str) -> Option<Section> {
     Some(match name.to_ascii_lowercase().as_str() {
-        "today" => Section::Today,
         "meetings" => Section::Meetings,
-        "timeline" => Section::Timeline,
         "people" => Section::People,
         "projects" => Section::Projects,
         "ask" => Section::Ask,
-        "agent" => Section::Agent,
         "settings" | "settings-models" => Section::Settings,
         _ => return None,
     })
@@ -251,12 +242,6 @@ fn main() {
                     data.open_settings(state::SettingsCategory::Models, cx)
                 });
             }
-            if let Some(id) = options.moment {
-                let moment = data.read(cx).library.screen_moment(id).ok().flatten();
-                if let Some(moment) = moment {
-                    data.update(cx, |data, cx| data.open_screen_moment(id, moment.ts, cx));
-                }
-            }
             cx.set_global(AppHandle(data.clone()));
             bind_actions(cx);
             if let Err(err) = bridge::start(&data, cx) {
@@ -264,7 +249,6 @@ fn main() {
             }
             desktop::start(&data, paths.root(), cx);
             updates::start(&data, cx);
-            autocomplete::start(&data, cx);
             let first_launch = !data.read(cx).settings.onboarding_completed;
             if !options.autostart {
                 open_main_window(data.clone(), cx);
@@ -283,10 +267,6 @@ fn main() {
                 Some(IpcCommand::ToggleRecording) => {
                     data.update(cx, |data, cx| data.toggle_recording(cx))
                 }
-                Some(IpcCommand::StartDictation | IpcCommand::ToggleDictation) => bridge::send(
-                    getnotic_engine::Command::Dictation(getnotic_engine::DictationCommand::Start),
-                    cx,
-                ),
                 Some(IpcCommand::InstallUpdate) => {
                     if let Some(updates) = updates::global(cx) {
                         updates.update(cx, |updates, cx| updates.install_from_command(cx));
@@ -413,7 +393,6 @@ fn handle_event(data: &Entity<AppData>, event: &AppEvent, window: &mut Window, c
             desktop::sync_shortcuts_later(cx);
             apply_launch_at_login(data, cx);
         }
-        AppEvent::OpenOnboarding => windows::onboarding::open(cx),
         AppEvent::MeetingDetected { app_name, title } => {
             desktop::notify_meeting_detected(app_name.clone(), title.clone(), cx)
         }

@@ -12,7 +12,7 @@ use crate::download::{self, DownloadSpec};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelKind {
-    /// Chat/completion models for Think and Autocomplete.
+    /// Chat/completion models for Think.
     Text,
     /// The embedder for "Search by meaning".
     Embedding,
@@ -34,8 +34,6 @@ pub struct ModelEntry {
     pub kind: ModelKind,
     /// Offered for Think (summaries, Ask, digests).
     pub think: bool,
-    /// Offered in the Autocomplete picker (`keystrokeScaleEntries`).
-    pub autocomplete: bool,
     pub license: Option<&'static str>,
     /// Sampling the vendor requires, merged last into built-in chat requests
     /// (`MainLLMRuntimePolicy.requestOverrides`).
@@ -70,8 +68,6 @@ impl ModelEntry {
 pub const COMPACT_FALLBACK_ID: &str = "qwen3.5-0.8b";
 pub const DEFAULT_THINK_ID: &str = "qwen3.5-4b";
 pub const RECOMMENDED_SUMMARIZATION_ID: &str = "qwen3.6-35b-a3b";
-pub const QUALITY_AUTOCOMPLETE_ID: &str = "gemma4-e2b-base-q6";
-pub const LIGHTWEIGHT_AUTOCOMPLETE_ID: &str = "lfm2.5-1.2b-instruct";
 pub const EMBEDDING_ID: &str = "embeddinggemma-2-q8";
 /// Alias the engine uses.
 pub const EMBEDDING_MODEL_ID: &str = EMBEDDING_ID;
@@ -79,9 +75,6 @@ pub const EMBEDDING_MODEL_ID: &str = EMBEDDING_ID;
 /// under another value are stale.
 pub const EMBEDDING_INDEX_VERSION: &str = "embeddinggemma-2-q8-mean-768-v1";
 pub const EMBEDDING_DIMENSIONS: usize = 768;
-
-/// Models above this size are too slow for keystroke-latency completion.
-const KEYSTROKE_SCALE_MAX_GB: f64 = 7.0;
 
 #[allow(clippy::too_many_arguments)] // a table row constructor
 const fn text(
@@ -95,7 +88,7 @@ const fn text(
     sha256: &'static str,
     blurb: &'static str,
     think: bool,
-    autocomplete: bool,
+
 ) -> ModelEntry {
     ModelEntry {
         id,
@@ -109,7 +102,6 @@ const fn text(
         blurb,
         kind: ModelKind::Text,
         think,
-        autocomplete,
         license: None,
         request_overrides: &[],
         no_reasoning_control: false,
@@ -126,14 +118,13 @@ static CATALOG: [ModelEntry; 15] = [
         "Q4_K_M",
         532_517_120,
         "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
-        "Tiny downloadable fallback for short meetings and autocomplete.",
-        true,
+        "Tiny downloadable fallback for short meetings.",
         true,
     ),
     ModelEntry {
         license: Some("LFM Open License v1.0"),
         ..text(
-            LIGHTWEIGHT_AUTOCOMPLETE_ID,
+            "lfm2.5-1.2b-instruct",
             "LFM2.5 1.2B Instruct",
             "unsloth/LFM2.5-1.2B-Instruct-GGUF",
             "bf1ebe055f24ddd24f3622d933a63b42606773f3",
@@ -141,26 +132,24 @@ static CATALOG: [ModelEntry; 15] = [
             "Q4_K_M",
             730_895_584,
             "856aeee6d85ac684b1db8dee48795b44fc06731ecda03aee36ece682413a9b9a",
-            "Lightweight, English-first autocomplete alternative. Under 1 GB.",
+            "Lightweight, English-first alternative. Under 1 GB.",
             true,
-            true,
-        )
+    )
     },
     ModelEntry {
         license: Some("Apache 2.0"),
         ..text(
-            QUALITY_AUTOCOMPLETE_ID,
-            "Gemma 4 E2B Base (Autocomplete)",
+            "gemma4-e2b-base-q6",
+            "Gemma 4 E2B Base",
             "mradermacher/gemma-4-E2B-i1-GGUF",
             "a9bf638e53783fc93778f357cc5c672eab5393b1",
             "gemma-4-E2B.i1-Q6_K.gguf",
             "i1-Q6_K",
             3_845_328_608,
             "20f49b221691c71d955e1d5a840b6e26329db4a5e1626f702fa4226e80a9c629",
-            "Default autocomplete model for higher-quality suggestions. 16 GB+ RAM.",
+            "Default model for higher-quality summaries. 16 GB+ RAM.",
             false,
-            true,
-        )
+    )
     },
     text(
         "qwen3.5-2b",
@@ -171,8 +160,7 @@ static CATALOG: [ModelEntry; 15] = [
         "Q4_K_M",
         1_280_835_840,
         "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-        "Lightweight multilingual autocomplete option. Any PC.",
-        true,
+        "Lightweight multilingual option. Any PC.",
         true,
     ),
     text(
@@ -185,7 +173,6 @@ static CATALOG: [ModelEntry; 15] = [
         2_740_937_888,
         "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
         "Default Think model with balanced local summaries and long context. 16 GB RAM.",
-        true,
         true,
     ),
     ModelEntry {
@@ -205,8 +192,7 @@ static CATALOG: [ModelEntry; 15] = [
             "79fdf00351b46cf26f020aead28d01889886be87c55fa0eb907e6f9b00bfee14",
             "Experimental compact reasoning model for summaries and extraction. 16 GB RAM.",
             true,
-            false,
-        )
+    )
     },
     text(
         "granite-4.1-3b",
@@ -219,7 +205,6 @@ static CATALOG: [ModelEntry; 15] = [
         "662b0626cd58f443baea23559b469df6576a81d349649c59413b36a9fb32eb29",
         "Experimental 3B Think model for summaries, extraction, and JSON. 16 GB RAM.",
         true,
-        false,
     ),
     ModelEntry {
         request_overrides: &[("temperature", 0.05)],
@@ -235,8 +220,7 @@ static CATALOG: [ModelEntry; 15] = [
             "9ed150d4367e68df0ac8e1540f6ddc65b42d0ee26378329d1ecbca60f93fc5f8",
             "Experimental 3B Think model with native JSON and long context. 16 GB RAM.",
             true,
-            false,
-        )
+    )
     },
     text(
         "gemma4-e4b",
@@ -249,7 +233,6 @@ static CATALOG: [ModelEntry; 15] = [
         "519b9793ed6ce0ff530f1b7c96e848e08e49e7af4d57bb97f76215963a54146d",
         "Legacy edge-optimized option. 16 GB RAM.",
         true,
-        false,
     ),
     text(
         "gemma4-e4b-q5-xl",
@@ -260,8 +243,7 @@ static CATALOG: [ModelEntry; 15] = [
         "UD-Q5_K_XL",
         6_656_152_736,
         "5fb55145c335edd0c2e0cdd7505ed1557cd346787449479be65094c6f5b016c6",
-        "Higher-capacity autocomplete option (Q5 XL quant). 16 GB+ RAM.",
-        true,
+        "Higher-capacity option (Q5 XL quant). 16 GB+ RAM.",
         true,
     ),
     text(
@@ -275,7 +257,6 @@ static CATALOG: [ModelEntry; 15] = [
         "4923ec14f06b968b74d663e5949867d2d9c3bf13a20b8be1a9f9af39989b2bb0",
         "Fast meeting summaries; ~1B active. 16 GB RAM.",
         true,
-        true,
     ),
     text(
         RECOMMENDED_SUMMARIZATION_ID,
@@ -288,7 +269,6 @@ static CATALOG: [ModelEntry; 15] = [
         "649d7508507b84638732c4f52c24c8b15843c6dca2f3ff793ae07c14a67ebbb3",
         "Higher-quality long-meeting option; ~3B active. 32 GB+ RAM.",
         true,
-        false,
     ),
     text(
         "qwen3.6-27b",
@@ -301,7 +281,6 @@ static CATALOG: [ModelEntry; 15] = [
         "5ed60d0af4650a854b1755bd392f9aef4872643dc25a254bc68043fa638392a0",
         "Maximum-quality dense summaries. Best on 32 GB+ RAM.",
         true,
-        false,
     ),
     text(
         "gemma4-12b",
@@ -314,7 +293,6 @@ static CATALOG: [ModelEntry; 15] = [
         "43fec98c5102b1c446b4ddd0a9439f1db3a2e1f2e0b8cd143ce1ea619a9403d6",
         "Multimodal-family summary option for screenshot and slide workflows.",
         true,
-        false,
     ),
     ModelEntry {
         kind: ModelKind::Embedding,
@@ -329,8 +307,7 @@ static CATALOG: [ModelEntry; 15] = [
             "2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135",
             "Search by meaning across your meetings.",
             false,
-            false,
-        )
+    )
     },
 ];
 
@@ -352,17 +329,6 @@ pub fn think_entries() -> impl Iterator<Item = &'static ModelEntry> {
     CATALOG
         .iter()
         .filter(|e| e.kind == ModelKind::Text && e.think)
-}
-
-/// Autocomplete picker entries (`keystrokeScaleEntries`): under 7 GB and not
-/// an always-reasoning or legacy model. A stored choice stays visible.
-pub fn autocomplete_entries(keeping: Option<&str>) -> impl Iterator<Item = &'static ModelEntry> {
-    let keeping = keeping.map(str::to_string);
-    CATALOG.iter().filter(move |e| {
-        e.kind == ModelKind::Text
-            && (keeping.as_deref() == Some(e.id)
-                || (e.autocomplete && e.size_gb() < KEYSTROKE_SCALE_MAX_GB))
-    })
 }
 
 /// The pinned download of `entry` into `<root>/models/`.
@@ -444,7 +410,6 @@ pub struct Preset {
     pub name: &'static str,
     pub description: &'static str,
     pub think: &'static str,
-    pub autocomplete: &'static str,
 }
 
 pub const PRESETS: [Preset; 2] = [
@@ -453,21 +418,19 @@ pub const PRESETS: [Preset; 2] = [
         name: "Balanced local",
         description: "Balanced local models for everyday work.",
         think: DEFAULT_THINK_ID,
-        autocomplete: QUALITY_AUTOCOMPLETE_ID,
     },
     Preset {
         id: "lightweight",
         name: "Lightweight local",
         description: "Smaller downloads and a lighter memory footprint.",
         think: COMPACT_FALLBACK_ID,
-        autocomplete: LIGHTWEIGHT_AUTOCOMPLETE_ID,
     },
 ];
 
 impl Preset {
     /// Bytes still to download to apply this preset.
     pub fn missing_bytes(&self, paths: &LibraryPaths) -> u64 {
-        let mut ids = vec![self.think, self.autocomplete];
+        let mut ids = vec![self.think];
         ids.dedup();
         ids.iter()
             .filter_map(|id| entry(id))
@@ -507,22 +470,7 @@ mod tests {
         );
         for preset in PRESETS {
             assert!(entry(preset.think).unwrap().think);
-            assert!(entry(preset.autocomplete).unwrap().autocomplete);
         }
-        assert!(!think_entries().any(|e| e.id == QUALITY_AUTOCOMPLETE_ID || e.id == EMBEDDING_ID));
-        let autocomplete: Vec<_> = autocomplete_entries(None).map(|e| e.id).collect();
-        assert!(autocomplete.contains(&"gemma4-e2b-base-q6"));
-        assert!(autocomplete.contains(&"gemma4-e4b-q5-xl"));
-        for excluded in [
-            "gemma4-e4b",
-            "granite-4.1-3b",
-            "lfm2.5-2.6b",
-            "ministral-3-3b-instruct-2512",
-            "gemma4-12b",
-        ] {
-            assert!(!autocomplete.contains(&excluded), "{excluded}");
-        }
-        assert!(autocomplete_entries(Some("gemma4-12b")).any(|e| e.id == "gemma4-12b"));
     }
 
     #[test]

@@ -116,7 +116,7 @@ impl LiveTranscriber {
                 return;
             }
             let models = &self.inner.models;
-            if !models.missing(&models.dictation_requirements()).is_empty() {
+            if !models.missing(&models.transcription_requirements()).is_empty() {
                 state.preview.state = LivePreviewState::Failed(
                     "Download the transcription model in Settings → Models to preview the transcript."
                         .into(),

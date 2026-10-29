@@ -11,6 +11,7 @@ use parking_lot::{Condvar, Mutex};
 use uuid::Uuid;
 
 use getnotic_core::Meeting;
+use getnotic_core::model::{Segment, Transcript};
 
 use crate::models::Models;
 use crate::{BackgroundItem, BackgroundKind, EngineEvent, Shared, Stage};
@@ -211,7 +212,7 @@ impl Inner {
         });
     }
 
-    /// Heavy work never runs while a meeting or dictation is capturing.
+/// Heavy work never runs while a meeting is capturing.
     fn yield_to_capture(&self) {
         while self.shared.capture_active.load(Ordering::Relaxed)
             && !self.stop.load(Ordering::Relaxed)
@@ -233,6 +234,46 @@ impl Inner {
 
         let has_transcript = library.transcript(&meeting)?.is_some();
         if job.transcribe || !has_transcript {
+            let remote_config = crate::secrets::getnotic_token().map(|bearer_token| {
+                    let websocket_url = std::env::var("GETNOTIC_TRANSCRIPTION_WS_URL")
+                        .unwrap_or_else(|_| getnotic_ai::getnotic_realtime::DEFAULT_WEBSOCKET_URL.into());
+                    getnotic_ai::getnotic_realtime::GetNoticConfig {
+                        websocket_url,
+                        bearer_token,
+                        language: Some(settings.transcription_language.clone()).filter(|v| v != "auto" && !v.is_empty()),
+                        sample_rate: 16_000,
+                        channels: 1,
+                        format: "pcm_s16le".into(),
+                        session_uuid: None,
+                    }
+                });
+            if let Some(config) = remote_config {
+                self.stage(&meeting, Stage::Transcribing, "Transcribing with GetNotic", None);
+                let audio = library.audio(&meeting);
+                let path = audio.mic.as_ref().or(audio.system.as_ref()).context("No recording audio track available")?;
+                let samples = getnotic_audio::read_mono_16k(path).context("reading audio for GetNotic")?;
+                let mut session = getnotic_ai::getnotic_realtime::GetNoticSession::connect_with_retry(&config, 3)
+                    .context("connecting to GetNotic transcription service")?;
+                let segments = session.transcribe_pcm(&config, &samples)?;
+                let transcript = Transcript {
+                    engine: "getnotic".into(),
+                    segments: segments.into_iter().map(|s| Segment {
+                        start: s.start_time,
+                        end: s.end_time.max(s.start_time),
+                        speaker: if s.speaker.trim().is_empty() { "unknown".into() } else { s.speaker },
+                        text: s.text,
+                        confidence: (s.confidence > 0.0).then_some(s.confidence),
+                        timing_precision: None,
+                        attribution: None,
+                    }).collect(),
+                    ..Default::default()
+                };
+                library.save_transcript(&meeting, &transcript)?;
+                library.mark_transcription_completed(meeting.id)?;
+                library.reindex_meeting(&meeting)?;
+                self.shared.emit(EngineEvent::LibraryChanged);
+                if transcript.segments.is_empty() { return Ok(Outcome::Done); }
+            } else {
             let requirements = self.models.meeting_requirements(false);
             if !self.models.ensure(&requirements, job.user_initiated)? {
                 return Ok(Outcome::WaitingForModels);
@@ -302,6 +343,7 @@ impl Inner {
             self.shared.emit(EngineEvent::LibraryChanged);
             if transcript.segments.is_empty() {
                 return Ok(Outcome::Done);
+            }
             }
         }
 

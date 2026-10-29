@@ -4,7 +4,7 @@
 //! macOS bundles a source build; here the pinned prebuilt release of
 //! ggml-org/llama.cpp is downloaded once, verified, and unpacked into
 //! `<root>/runtimes/llama-cpp/<build>-<asset tag>/`. Each role (Think,
-//! embeddings, autocomplete) is its own `llama-server` subprocess on a fixed
+//! embeddings) is its own `llama-server` subprocess on a fixed
 //! loopback port with a random bearer token. A [`Lease`] keeps a server loaded;
 //! after the last lease drops it lingers for the role's idle time, then stops.
 
@@ -182,18 +182,16 @@ pub enum Role {
     /// Think: summaries, digests, Ask.
     Main,
     Embedder,
-    Autocomplete,
 }
 
 impl Role {
-    pub const ALL: [Role; 3] = [Role::Main, Role::Embedder, Role::Autocomplete];
+    pub const ALL: [Role; 2] = [Role::Main, Role::Embedder];
 
     /// The ports the CLI and MCP clients rely on; they never move.
     pub fn release_port(self) -> u16 {
         match self {
             Role::Main => 17_872,
             Role::Embedder => 17_873,
-            Role::Autocomplete => 17_874,
         }
     }
 
@@ -207,14 +205,12 @@ impl Role {
         match self {
             Role::Main => 32_768,
             Role::Embedder => 2_048,
-            Role::Autocomplete => 4_096,
         }
     }
 
     pub fn idle_timeout(self) -> Duration {
         match self {
             Role::Main | Role::Embedder => Duration::from_secs(600),
-            Role::Autocomplete => Duration::from_secs(900),
         }
     }
 
@@ -222,16 +218,11 @@ impl Role {
         match self {
             Role::Main => "main",
             Role::Embedder => "embedder",
-            Role::Autocomplete => "autocomplete",
         }
     }
 
-    /// Whether starting this role's server may download the llama.cpp
-    /// build. Autocomplete starts as you type, so it only ever uses a build
-    /// that is already installed.
-    fn downloads_runtime(self) -> bool {
-        self != Role::Autocomplete
-    }
+    /// Whether starting this role's server may download the llama.cpp build.
+    fn downloads_runtime(self) -> bool { true }
 
     /// Role arguments, keeping only flags this build understands.
     fn extra_args(self, flags: &[String]) -> Vec<String> {
@@ -261,12 +252,6 @@ impl Role {
                     ]
                     .map(String::from),
                 );
-            }
-            Role::Autocomplete => {
-                args.extend(["--parallel".into(), "1".into()]);
-                if has("--cache-ram") {
-                    args.extend(["--cache-ram".into(), "512".into()]);
-                }
             }
         }
         args
@@ -1936,7 +1921,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 struct Shared {
     installer: Arc<Installer>,
-    servers: [LlamaServer; 3],
+    servers: [LlamaServer; 2],
     reaper: std::sync::Once,
 }
 
@@ -2004,7 +1989,6 @@ impl RuntimeManager {
         let servers = [
             server(Role::Main),
             server(Role::Embedder),
-            server(Role::Autocomplete),
         ];
         Self {
             shared: Arc::new(Shared {
@@ -2213,9 +2197,6 @@ impl RuntimeManager {
         self.lease(Role::Embedder, catalog::embedding_entry())
     }
 
-    pub fn autocomplete_server(&self, model: &ModelEntry) -> Result<Lease> {
-        self.lease(Role::Autocomplete, model)
-    }
 
     pub fn lease(&self, role: Role, model: &ModelEntry) -> Result<Lease> {
         self.start_reaper();
@@ -2231,7 +2212,6 @@ mod tests {
     fn ports_and_arguments_follow_the_roles() {
         assert_eq!(Role::Main.release_port(), 17_872);
         assert_eq!(Role::Embedder.release_port(), 17_873);
-        assert_eq!(Role::Autocomplete.release_port(), 17_874);
         let all: Vec<String> = CONDITIONAL_FLAGS.iter().map(|f| f.to_string()).collect();
         assert_eq!(
             Role::Main.extra_args(&all),
@@ -2250,17 +2230,6 @@ mod tests {
                 "1"
             ]
         );
-        assert_eq!(
-            Role::Autocomplete.extra_args(&all),
-            ["--parallel", "1", "--cache-ram", "512"]
-        );
-    }
-
-    #[test]
-    fn only_autocomplete_never_downloads_the_runtime() {
-        assert!(Role::Main.downloads_runtime());
-        assert!(Role::Embedder.downloads_runtime());
-        assert!(!Role::Autocomplete.downloads_runtime());
     }
 
     #[test]
@@ -2931,87 +2900,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn healthy_cuda_helper_is_reclaimed_before_a_failed_probe() {
-        use std::io::{Read as _, Write as _};
-        let dir = tempfile::tempdir().unwrap();
-        let manager = RuntimeManager::new(LibraryPaths::new(dir.path()), &Settings::default());
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let inner = manager.server(Role::Autocomplete).inner.clone();
-        // Build a separate inner so this test never binds a release port.
-        let server = ServerInner {
-            role: Role::Autocomplete,
-            port,
-            installer: inner.installer.clone(),
-            state: Mutex::new(ServerState {
-                phase: Phase::Stopped,
-                leases: 0,
-                idle_since: None,
-                desired: None,
-            }),
-            changed: Condvar::new(),
-        };
-        let thread = std::thread::spawn(move || {
-            listener.set_nonblocking(true).unwrap();
-            for _ in 0..100 {
-                if let Ok((mut stream, _)) = listener.accept() {
-                    stream
-                        .set_read_timeout(Some(Duration::from_secs(1)))
-                        .unwrap();
-                    let mut request = [0; 4096];
-                    let _ = stream.read(&mut request);
-                    stream
-                        .write_all(
-                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
-                        )
-                        .unwrap();
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        });
-        let binary = std::env::current_exe().unwrap();
-        let folder = fixture_record(&inner.installer, LlamaBackend::Cuda, Some("system"));
-        let record: InstallRecord =
-            serde_json::from_slice(&std::fs::read(folder.join("install.json")).unwrap()).unwrap();
-        let mut args = Role::Autocomplete.extra_args(&record.flags);
-        args.extend(cuda_launch_args("CUDA0"));
-        write_marker(
-            manager.paths(),
-            &ServerMarker {
-                pid: std::process::id(),
-                port,
-                binary_path: binary.to_string_lossy().into(),
-                model_path: "test.gguf".into(),
-                context_tokens: 4096,
-                extra_args: args,
-                authentication_token: "test-token".into(),
-                owner_pid: Some(1),
-                gpu_offloaded: true,
-            },
-        );
-        inner
-            .installer
-            .devices
-            .lock()
-            .insert(binary.clone(), Err("GPU is busy".into()));
-        let result = server.launch(
-            "test",
-            Path::new("test.gguf"),
-            LlamaBackend::Cuda,
-            &record,
-            &binary,
-        );
-        thread.join().unwrap();
-        let running = result.unwrap();
-        assert_eq!(running.pid, std::process::id());
-        assert!(running.child.is_none());
-        // No server was added to the manager or stopped by this fixture.
-        assert!(inner.installer.devices.lock()[&binary].is_err());
-    }
-
-    #[test]
+     #[test]
     fn completed_archive_is_cleaned_after_final_failure() {
         let dir = tempfile::tempdir().unwrap();
         let archive = dir.path().join("cuda.tar.gz");

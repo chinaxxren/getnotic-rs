@@ -1,9 +1,8 @@
 //! Windows besides the main one: Quick Recall, onboarding and the
-//! full-size screen image.
+//! onboarding and auxiliary windows.
 
 pub mod onboarding;
 pub mod quick_recall;
-pub mod screen_image;
 
 use gpui_kit::{AnyWindowHandle, App, Global, WeakEntity};
 
@@ -13,7 +12,6 @@ struct SecondaryWindows {
     quick_recall: Option<AnyWindowHandle>,
     quick_recall_view: Option<WeakEntity<quick_recall::QuickRecall>>,
     onboarding: Option<AnyWindowHandle>,
-    screen_image: Option<AnyWindowHandle>,
 }
 
 impl Global for SecondaryWindows {}
@@ -95,7 +93,6 @@ pub fn activate_main(cx: &mut App) {
         [
             windows.quick_recall,
             windows.onboarding,
-            windows.screen_image,
         ]
         .into_iter()
         .flatten()

@@ -1,4 +1,4 @@
-//! Delivering dictated text to the focused app (`CotypingInserter.insertViaPaste`,
+//! Delivering dictated text to the focused app,
 //! `DictationModels.swift`).
 //!
 //! [`InsertMethod::Paste`] puts the text on the clipboard, presses Ctrl+V
@@ -92,7 +92,7 @@ pub fn insert_text(text: &str, method: InsertMethod) -> anyhow::Result<InsertOut
     }
 }
 
-/// Types `text` as keystrokes, never through the clipboard (autocomplete).
+/// Types `text` as keystrokes, never through the clipboard.
 /// `Ok(false)` when this session cannot type into other apps.
 #[cfg(target_os = "linux")]
 pub(crate) fn type_keystrokes(text: &str) -> anyhow::Result<bool> {

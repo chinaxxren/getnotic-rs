@@ -63,6 +63,24 @@ mod transcription_config_tests {
     }
 }
 
+/// 选择模型: 官方 sends recordings to the GetNotic server, which transcribes,
+/// translates and summarizes them; 本地 and 远程 use this computer's models or
+/// a server the user configured.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ModelSource {
+    #[default]
+    Official,
+    Local,
+    Remote,
+}
+
+impl ModelSource {
+    pub fn is_official(self) -> bool {
+        self == ModelSource::Official
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -125,6 +143,14 @@ pub struct Settings {
     // Models
     pub transcription_model: String,
     pub transcription_language: String,
+    /// Live transcription page: translate as you speak (翻译 switch).
+    pub live_translation: bool,
+    /// Live transcription language pair (🇨🇳 → 🇺🇸 is "zh" → "en").
+    pub live_source_language: String,
+    pub live_target_language: String,
+    /// Settings → Models → 选择模型: where recordings are transcribed and
+    /// summarized. Remembered across launches.
+    pub model_source: ModelSource,
     pub transcription_config: TranscriptionConfig,
     pub transcription_prompt: String,
     pub auto_transcription_vocabulary: bool,
@@ -192,7 +218,7 @@ impl Default for Settings {
             launch_at_login: false,
             run_in_tray: true,
             app_theme: AppTheme::System,
-            app_language: "system".into(),
+            app_language: "zh-Hans".into(),
             text_size: TextSize::Standard,
             quick_recall_enabled: false,
             quick_recall_shortcut: "Ctrl+Shift+Space".into(),
@@ -237,6 +263,10 @@ impl Default for Settings {
 
             transcription_model: "qwen3-asr-0.6b".into(),
             transcription_language: "auto".into(),
+            live_translation: true,
+            live_source_language: "zh".into(),
+            live_target_language: "en".into(),
+            model_source: ModelSource::Official,
             transcription_config: TranscriptionConfig {
                 default: TranscriptionProviderConfig::Local {
                     model: "qwen3-asr-0.6b".into(),
@@ -836,7 +866,7 @@ mod tests {
         std::fs::write(&path, r#"{"summaryLanguage":"ja","trackingEnabled":false}"#).unwrap();
         let older = Settings::load(&path);
         let upgraded = serde_json::to_value(&older).unwrap();
-        assert_eq!(upgraded["appLanguage"], "system");
+        assert_eq!(upgraded["appLanguage"], "zh-Hans");
         assert_eq!(upgraded["summaryLanguage"], "ja");
         assert_eq!(upgraded["trackingEnabled"], false);
         assert_eq!(

@@ -23,6 +23,8 @@ gpui_kit::assets::icon_assets!(pub ExtraIcons, [
     PinOff,
     // Meeting import, merge and boundaries
     Group, Import, Scissors, Undo2,
+    // EchoMind sidebar, live transcription and meeting pages
+    Languages, ListFilter, MessageSquare, PenLine,
 ]);
 
 /// Serves GetNotic's own files first, then the extra icons, then GPUI Kit's defaults.

@@ -58,7 +58,7 @@ impl CloudTranscriptionAdapter {
         let value: serde_json::Value = response.into_body().read_json().context("decoding Deepgram response")?;
         if let Some(error) = value.get("err_msg").and_then(serde_json::Value::as_str) { bail!("Deepgram: {error}"); }
         let transcript = value.pointer("/results/channels/0/alternatives/0/transcript").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
-        Ok(getnotic_speech::TranscriptionResult { text: transcript.clone(), segments: vec![TranscriptionSegment { start_ms: 0, end_ms: 0, text: transcript, confidence_millis: None }], words: Vec::<TranscriptionWord>::new(), detected_language: language.map(str::to_string) })
+        Ok(getnotic_speech::TranscriptionResult { text: transcript.clone(), segments: vec![TranscriptionSegment { start_ms: 0, end_ms: 0, speaker: String::new(), text: transcript, confidence_millis: None }], words: Vec::<TranscriptionWord>::new(), detected_language: language.map(str::to_string) })
     }
 
     fn groq(&self, audio: &[u8], language: Option<&str>) -> Result<getnotic_speech::TranscriptionResult> {
@@ -79,7 +79,7 @@ impl CloudTranscriptionAdapter {
             .context("calling Groq")?;
         let value: serde_json::Value = response.into_body().read_json().context("decoding Groq response")?;
         let transcript = value.get("text").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
-        Ok(getnotic_speech::TranscriptionResult { text: transcript.clone(), segments: vec![TranscriptionSegment { start_ms: 0, end_ms: 0, text: transcript, confidence_millis: None }], words: Vec::new(), detected_language: language.map(str::to_string) })
+        Ok(getnotic_speech::TranscriptionResult { text: transcript.clone(), segments: vec![TranscriptionSegment { start_ms: 0, end_ms: 0, speaker: String::new(), text: transcript, confidence_millis: None }], words: Vec::new(), detected_language: language.map(str::to_string) })
     }
 }
 

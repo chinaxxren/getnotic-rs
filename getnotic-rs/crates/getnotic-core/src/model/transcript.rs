@@ -26,6 +26,22 @@ pub struct Transcript {
     pub speaker_calendar_identity_ids: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub echo_report: Option<EchoReport>,
+    /// Live translations from GetNotic, one per speaker turn, kept beside the
+    /// segments so the original text is never rewritten.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub translations: Vec<TurnTranslation>,
+}
+
+/// The translation of one live speaker turn starting at `start`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnTranslation {
+    /// Seconds from the start of the recording.
+    pub start: f64,
+    pub speaker: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub language: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

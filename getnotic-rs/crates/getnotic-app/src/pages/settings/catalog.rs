@@ -57,7 +57,7 @@ use SettingsCategory::*;
 pub const ENTRIES: &[Entry] = &[
     Entry {
         id: "settings.appLanguage",
-        title: "App language",
+        title: "Interface language",
         category: General,
         aliases: "language locale translation interface follow system",
         value: |s| getnotic_i18n::picker_label(&s.app_language).into(),

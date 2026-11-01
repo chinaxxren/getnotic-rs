@@ -10,6 +10,7 @@
 pub mod access;
 pub mod actions;
 pub mod calendar;
+pub mod config;
 pub mod demo;
 pub mod digest;
 pub mod due;

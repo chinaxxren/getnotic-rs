@@ -49,6 +49,7 @@ fn main() {
         "ImageIO",
         "EventKit",
         "UserNotifications",
+        "Network",
     ] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }

@@ -3,6 +3,7 @@
 
 pub mod ask;
 pub mod meetings;
+pub mod live_transcription;
 pub mod people;
 pub mod projects;
 pub mod settings;
@@ -12,6 +13,11 @@ use gpui_kit::{AnyElement, App, Context, Render, SharedString, Window};
 pub trait Page: Render + Sized {
     /// Title shown at the left of the toolbar.
     fn title(&self, cx: &App) -> SharedString;
+
+    /// Controls shown at the left of the toolbar in place of the title.
+    fn leading(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<AnyElement> {
+        None
+    }
 
     /// Toolbar items shown at the right of the toolbar.
     fn toolbar(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<AnyElement> {

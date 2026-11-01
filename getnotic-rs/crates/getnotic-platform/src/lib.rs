@@ -17,6 +17,7 @@ pub mod instance;
 #[allow(dead_code)]
 pub(crate) mod macos_bridge;
 pub mod meeting;
+pub mod network;
 pub mod notify;
 pub mod opener;
 pub mod privacy;

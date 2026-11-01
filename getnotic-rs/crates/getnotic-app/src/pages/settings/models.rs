@@ -218,6 +218,24 @@ pub enum ModelsPage {
 }
 
 impl ModelsPage {
+    pub fn from_source(source: getnotic_core::settings::ModelSource) -> Self {
+        use getnotic_core::settings::ModelSource;
+        match source {
+            ModelSource::Official => ModelsPage::Official,
+            ModelSource::Local => ModelsPage::Local,
+            ModelSource::Remote => ModelsPage::Remote,
+        }
+    }
+
+    pub fn source(self) -> getnotic_core::settings::ModelSource {
+        use getnotic_core::settings::ModelSource;
+        match self {
+            ModelsPage::Official => ModelSource::Official,
+            ModelsPage::Local => ModelSource::Local,
+            ModelsPage::Remote => ModelSource::Remote,
+        }
+    }
+
     pub fn for_setting(id: &str) -> Self {
         if id == "settings.summarizerBackend" {
             ModelsPage::Remote
@@ -258,7 +276,8 @@ impl ModelsState {
             })
         };
         Self {
-            page: ModelsPage::Official,
+            // Opens on the source the user chose last (选择模型).
+            page: ModelsPage::from_source(settings.model_source),
             connection: match settings.summarizer_backend {
                 SummarizerBackend::BuiltIn => SummarizerBackend::OpenAICompatible,
                 other => other,
@@ -398,11 +417,16 @@ impl SettingsPage {
                     let target = target.clone();
                     menu = menu.item(PopupMenuItem::new(*label).checked(index == selected).on_click(move |_, _, cx| {
                         target.update(cx, |page, cx| {
-                            page.models.page = match index {
+                            let chosen = match index {
                                 1 => ModelsPage::Local,
                                 2 => ModelsPage::Remote,
                                 _ => ModelsPage::Official,
                             };
+                            page.models.page = chosen;
+                            // Remembered: recordings follow this choice.
+                            page.data.update(cx, |data, cx| {
+                                data.update_settings(|s| s.model_source = chosen.source(), cx)
+                            });
                             cx.notify();
                         });
                     }));

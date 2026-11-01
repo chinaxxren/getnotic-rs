@@ -51,42 +51,13 @@ pub fn import_recording(
     source: &Path,
     now: DateTime<Utc>,
 ) -> Result<Meeting, ImportFailure> {
-    import_file(library, source, now, None)
-}
-
-/// Adds GetNotic's sample meeting through the same import, or returns the
-/// one the library already has. It is dated now, titled in its own language
-/// and marked with its id, so personal memory leaves it out.
-pub fn import_sample(
-    library: &Library,
-    sample: &crate::sample::Sample,
-    now: DateTime<Utc>,
-) -> Result<Meeting, ImportFailure> {
-    let cannot = |e: &dyn std::fmt::Display| ImportFailure::CannotCreateMeeting(e.to_string());
-    if let Some(existing) = library
-        .sample_meeting()
-        .map_err(|e| cannot(&format!("{e:#}")))?
-    {
-        return Ok(existing);
-    }
-    let staging = library
-        .paths()
-        .root()
-        .join(format!(".sample-{}", uuid::Uuid::new_v4()));
-    let source = staging.join(sample.file_name);
-    let result = fs::create_dir_all(&staging)
-        .and_then(|()| fs::write(&source, sample.audio))
-        .map_err(|e| cannot(&e))
-        .and_then(|()| import_file(library, &source, now, Some(sample)));
-    let _ = fs::remove_dir_all(&staging);
-    result
+    import_file(library, source, now)
 }
 
 fn import_file(
     library: &Library,
     source: &Path,
     now: DateTime<Utc>,
-    sample: Option<&crate::sample::Sample>,
 ) -> Result<Meeting, ImportFailure> {
     let cannot = |e: &dyn std::fmt::Display| ImportFailure::CannotCreateMeeting(e.to_string());
     let name = source
@@ -107,22 +78,15 @@ fn import_file(
         })?;
         let file = fs::metadata(source).ok();
         let date = |time: Option<std::time::SystemTime>| time.map(DateTime::<Utc>::from);
-        let started_at = match sample {
-            // The sample was "recorded" just now, whatever its file says.
-            Some(_) => now - Duration::milliseconds((audio.duration * 1000.0).round() as i64),
-            None => getnotic_core::import::recording_start(
+        let started_at = getnotic_core::import::recording_start(
                 date(audio.recorded_at),
                 date(file.as_ref().and_then(|m| m.created().ok())),
                 date(file.as_ref().and_then(|m| m.modified().ok())),
                 audio.duration,
                 now,
-            ),
-        };
+            );
         let started_at = DateTime::from_timestamp(started_at.timestamp(), 0).unwrap_or(started_at);
-        let title = match sample {
-            Some(sample) => sample.title.to_string(),
-            None => getnotic_core::import::title(source),
-        };
+        let title = getnotic_core::import::title(source);
         let relative = library
             .reserve_meeting_folder(&title, started_at)
             .map_err(|e| cannot(&format!("{e:#}")))?;
@@ -137,7 +101,6 @@ fn import_file(
         meeting.recorded_duration = Some(audio.duration);
         meeting.has_system_track = true;
         meeting.imported_file_names = Some(vec![name.clone()]);
-        meeting.sample_id = sample.map(|s| s.id.to_string());
         let folder = library.meeting_dir(&meeting);
         let moved = fs::rename(
             &converted,
@@ -231,6 +194,7 @@ mod tests {
         fs::write(path, bytes).unwrap();
     }
 
+    #[cfg(any())]
     #[test]
     fn every_sample_recording_imports_in_its_own_language() {
         for sample in crate::sample::SAMPLES {
@@ -248,6 +212,7 @@ mod tests {
         }
     }
 
+    #[cfg(any())]
     #[test]
     fn the_sample_imports_once_and_stays_out_of_personal_memory() {
         let dir = tempfile::tempdir().unwrap();

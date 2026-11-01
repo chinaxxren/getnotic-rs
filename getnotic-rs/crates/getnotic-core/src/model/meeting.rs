@@ -88,11 +88,6 @@ pub struct Meeting {
     pub content_range_source: Option<ContentRangeSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture_intent: Option<CaptureIntent>,
-    /// Set on the bundled sample meeting ("orders-api/en"): a made-up call
-    /// with synthetic voices. Ask, search and agents still see it; personal
-    /// memory (digests, the day, people, projects, actions) leaves it out.
-    #[serde(default, skip_serializing_if = "Option::is_none", rename = "sampleID")]
-    pub sample_id: Option<String>,
     /// Keys this build doesn't know, written by macOS or a newer release. Kept
     /// as they are so saving `meta.json` here never drops them.
     #[serde(flatten)]
@@ -164,6 +159,8 @@ const GENERIC_TITLES: &[&str] = &[
     "untitled meeting",
 ];
 
+const GETNOTIC_MEETING_ID: &str = "getnoticMeetingId";
+
 impl Meeting {
     /// A new meeting with a fresh ID, still recording until `ended_at` is set.
     pub fn new(
@@ -196,9 +193,23 @@ impl Meeting {
             content_range: None,
             content_range_source: None,
             capture_intent: None,
-            sample_id: None,
             extra: Default::default(),
         }
+    }
+
+    /// The GetNotic server's id for this meeting (`meta.json`
+    /// `getnoticMeetingId`), set when the server transcribed it live.
+    pub fn getnotic_meeting_id(&self) -> Option<String> {
+        match self.extra.get(GETNOTIC_MEETING_ID)? {
+            serde_json::Value::String(id) => Some(id.trim().to_string()).filter(|id| !id.is_empty()),
+            serde_json::Value::Number(id) => Some(id.to_string()),
+            _ => None,
+        }
+    }
+
+    pub fn set_getnotic_meeting_id(&mut self, id: &str) {
+        self.extra
+            .insert(GETNOTIC_MEETING_ID.into(), serde_json::Value::String(id.trim().into()));
     }
 
     pub fn is_live(&self) -> bool {
@@ -209,15 +220,9 @@ impl Meeting {
         self.merged_into_meeting_id.is_some()
     }
 
-    pub fn is_sample(&self) -> bool {
-        self.sample_id.is_some()
-    }
-
-    /// Whether this meeting is the user's own work: what digests, the day,
-    /// people, projects, action lists and briefings are built from. Merged
-    /// sources live on in their merged meeting, and the sample is made up.
+    /// Whether this meeting is the user's own work.
     pub fn is_own_work(&self) -> bool {
-        !self.is_merged_source() && !self.is_sample()
+        !self.is_merged_source()
     }
 
     pub fn is_imported(&self) -> bool {

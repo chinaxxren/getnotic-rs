@@ -38,6 +38,8 @@ struct Active {
     automatic: bool,
     realtime: Option<GetNoticRealtimeTranscriber>,
     realtime_segments: Arc<Mutex<Vec<getnotic_ai::getnotic_realtime::Transcription>>>,
+    realtime_turns: Arc<Mutex<Vec<crate::live_segments::LiveSegment>>>,
+    realtime_server_meeting: Arc<Mutex<Option<String>>>,
 }
 
 /// What a recording is for (`MeetingDetectionContext`).
@@ -129,50 +131,95 @@ impl Recording {
             ..LivePreview::default()
         }));
         let realtime_segments = Arc::new(Mutex::new(Vec::new()));
-        let realtime = crate::secrets::getnotic_token().and_then(|token| {
+        // Speaker turns built as the web client builds them
+        // (`segmentState.ts`); the preview shows one line per turn and the
+        // saved transcript keeps their translations.
+        let realtime_turns = Arc::new(Mutex::new(Vec::<crate::live_segments::LiveSegment>::new()));
+        // The server's meeting id, so the detail page can load its transcript.
+        let realtime_server_meeting = Arc::new(Mutex::new(None::<String>));
+        // 选择模型 → 官方 streams to the GetNotic server; 本地 / 远程 never do.
+        // Without a network (the system says so), skip the server and say why.
+        let online = getnotic_platform::network::maybe_online();
+        if settings.model_source.is_official() && !online {
+            realtime_preview.lock().state =
+                LivePreviewState::Failed("网络不可用，本次录音不会实时转录".into());
+        }
+        let login = (settings.model_source.is_official() && online)
+            .then(|| crate::secrets::getnotic_token().zip(crate::secrets::getnotic_user_id()))
+            .flatten();
+        let realtime = login.and_then(|(token, user_id)| {
             let preview = realtime_preview.clone();
             let segments = realtime_segments.clone();
+            let turns = realtime_turns.clone();
+            let server_meeting = realtime_server_meeting.clone();
             let event_sink = self.shared.clone();
             let config = getnotic_ai::getnotic_realtime::GetNoticConfig {
-                websocket_url: std::env::var("GETNOTIC_TRANSCRIPTION_WS_URL").unwrap_or_else(|_| getnotic_ai::getnotic_realtime::DEFAULT_WEBSOCKET_URL.into()),
+                websocket_url: getnotic_core::config::Config::global().websocket_url(),
                 bearer_token: token,
-                language: Some(settings.transcription_language.clone()).filter(|v| v != "auto" && !v.is_empty()),
+                user_id,
+                // The live page's language pair, as the web client sends
+                // `language_hints`: the target only while translating.
+                language: Some(settings.live_source_language.clone())
+                    .filter(|v| !v.trim().is_empty())
+                    .or_else(|| Some(settings.transcription_language.clone()).filter(|v| v != "auto" && !v.is_empty())),
+                target_language: Some(settings.live_target_language.clone())
+                    .filter(|v| settings.live_translation && !v.trim().is_empty()),
                 sample_rate: 16_000,
                 channels: 1,
                 format: "pcm_s16le".into(),
                 session_uuid: None,
             };
+            // The web page times lines from when 开始 was pressed
+            // (`sessionStartedAtMs = Date.now()`, `formatRelativeTimeLabel`).
+            let started_ms = chrono::Utc::now().timestamp_millis() as f64;
             match GetNoticRealtimeTranscriber::start(config, meeting.id.as_u128() as u64, move |event| {
                 let mut state = preview.lock();
                 match event {
-                    GetNoticRealtimeEvent::Interim(transcription) => {
-                        let line = LiveLine {
-                            time: transcription.start_time,
-                            mine: true,
-                            text: transcription.text,
-                        };
-                        if let Some(last) = state.lines.last_mut().filter(|last| {
-                            (last.time - line.time).abs() < 0.001
-                        }) {
-                            *last = line;
-                        } else {
-                            state.lines.push(line);
+                    GetNoticRealtimeEvent::Interim(mut transcription)
+                    | GetNoticRealtimeEvent::Final(mut transcription) => {
+                        // The server may leave `start_time` at 0 and send a
+                        // wall-clock `timestamp` instead.
+                        if transcription.start_time <= 0.0
+                            && let Some(ms) = transcription.timestamp_ms()
+                        {
+                            transcription.start_time = ((ms - started_ms) / 1000.0).max(0.0);
                         }
+                        // `text` is new settled text; keep it for the saved transcript.
+                        if transcription.translation_status != "translation"
+                            && !transcription.text.trim().is_empty()
+                        {
+                            segments.lock().push(transcription.clone());
+                        }
+                        let timestamp = transcription.timestamp_ms();
+                        let mut turns = turns.lock();
+                        crate::live_segments::apply(
+                            &mut turns,
+                            &crate::live_segments::LiveMessage {
+                                speaker: transcription.speaker,
+                                text: transcription.text,
+                                temp: transcription.temp,
+                                language: transcription.language,
+                                translation_status: transcription.translation_status,
+                                time: transcription.start_time,
+                                utterance_id: transcription.utterance_id,
+                                timestamp,
+                            },
+                        );
+                        state.lines = turns
+                            .iter()
+                            .map(|turn| LiveLine {
+                                time: turn.time,
+                                mine: true,
+                                text: turn.display_text(),
+                                speaker: turn.speaker.clone(),
+                                translation: turn.display_translation(),
+                                live: !turn.completed,
+                            })
+                            .collect();
                     }
-                    GetNoticRealtimeEvent::Final(transcription) => {
-                        segments.lock().push(transcription.clone());
-                        let line = LiveLine {
-                            time: transcription.start_time,
-                            mine: true,
-                            text: transcription.text,
-                        };
-                        if let Some(last) = state.lines.last_mut().filter(|last| {
-                            (last.time - line.time).abs() < 0.001
-                        }) {
-                            *last = line;
-                        } else {
-                            state.lines.push(line);
-                        }
+                    GetNoticRealtimeEvent::ServerMeeting(id) => {
+                        *server_meeting.lock() = Some(id);
+                        return;
                     }
                     GetNoticRealtimeEvent::Error(message) => {
                         state.state = LivePreviewState::Failed(message);
@@ -238,6 +285,8 @@ impl Recording {
             automatic: request.source != StartSource::User,
             realtime,
             realtime_segments,
+            realtime_turns,
+            realtime_server_meeting,
         });
         Ok(())
     }
@@ -326,6 +375,7 @@ impl Recording {
         let mut meeting = active.meeting;
         let library = &self.shared.library;
         let realtime_segments = active.realtime_segments.lock().clone();
+        let translations = turn_translations(&active.realtime_turns.lock());
         let warnings = match active.recorder.stop() {
             Ok(result) => {
                 meeting.has_system_track = result.has_system_audio && result.system.is_some();
@@ -335,6 +385,9 @@ impl Recording {
             Err(err) => vec![format!("Saving the recording reported an error: {err:#}")],
         };
         meeting.ended_at = Some(getnotic_core::time::now_seconds());
+        if let Some(id) = active.realtime_server_meeting.lock().clone() {
+            meeting.set_getnotic_meeting_id(&id);
+        }
         if let Err(err) = library.save_meeting(&meeting) {
             self.shared
                 .error(format!("Could not save the recording details: {err:#}"));
@@ -348,6 +401,9 @@ impl Recording {
                 warnings,
             }));
         self.shared.emit(EngineEvent::LibraryChanged);
+        // A saved live transcript is the transcript: re-transcribing would
+        // replace it and drop its translations, so only the summary is queued.
+        let mut realtime_saved = false;
         if !realtime_segments.is_empty() {
             let chunks = realtime_segments.iter().enumerate().map(|(index, segment)| ChunkMetadata {
                 id: format!("realtime-{index}"),
@@ -372,27 +428,35 @@ impl Recording {
                     timing_precision: None,
                     attribution: None,
                 }).collect(),
+                translations,
                 ..Default::default()
             };
             if let Err(err) = library.save_transcript(&meeting, &transcript) {
                 log::warn!("could not save GetNotic real-time transcript: {err:#}");
             } else {
+                realtime_saved = true;
                 let _ = library.mark_transcription_completed(meeting.id);
                 let _ = library.reindex_meeting(&meeting);
             }
         }
         let settings = self.shared.settings();
-        if settings.auto_transcribe || settings.auto_summarize {
+        // The GetNotic server transcribes, summarizes and draws the mind map
+        // of the meetings it recorded; the local pipeline leaves them alone.
+        if meeting.getnotic_meeting_id().is_some() {
+            return;
+        }
+        let transcribe = settings.auto_transcribe && !realtime_saved;
+        if transcribe || settings.auto_summarize {
             if process_now {
                 self.pipeline.enqueue(
                     meeting.id,
-                    settings.auto_transcribe,
+                    transcribe,
                     settings.auto_summarize,
                     false,
                 );
             } else if let Err(err) = library.enqueue_job(
                 meeting.id,
-                settings.auto_transcribe,
+                transcribe,
                 settings.auto_summarize,
                 false,
             ) {
@@ -490,10 +554,58 @@ pub fn recover_unfinished_recordings(library: &Library, settings: &Settings) -> 
     recovered
 }
 
+/// The translations of the live speaker turns, for `transcript.json`.
+fn turn_translations(
+    turns: &[crate::live_segments::LiveSegment],
+) -> Vec<getnotic_core::model::TurnTranslation> {
+    turns
+        .iter()
+        .filter_map(|turn| {
+            let text = turn.display_translation();
+            let text = text.trim();
+            (!text.is_empty()).then(|| getnotic_core::model::TurnTranslation {
+                start: turn.time,
+                speaker: if turn.speaker.trim().is_empty() {
+                    "unknown".into()
+                } else {
+                    turn.speaker.clone()
+                },
+                text: text.to_string(),
+                language: turn.language.clone(),
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use getnotic_core::LibraryPaths;
+
+    #[test]
+    fn only_translated_turns_are_saved() {
+        let turns = vec![
+            crate::live_segments::LiveSegment {
+                speaker: "1".into(),
+                time: 2.0,
+                settled: "你好".into(),
+                translation: "Hello".into(),
+                language: "en".into(),
+                ..Default::default()
+            },
+            crate::live_segments::LiveSegment {
+                speaker: String::new(),
+                time: 5.0,
+                settled: "没有翻译".into(),
+                ..Default::default()
+            },
+        ];
+        let saved = turn_translations(&turns);
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].start, 2.0);
+        assert_eq!(saved[0].speaker, "1");
+        assert_eq!(saved[0].text, "Hello");
+    }
 
     /// A meeting whose recording stopped without `finish`: no `endedAt`, and
     /// WAV headers that still say the files are empty, as after a crash.

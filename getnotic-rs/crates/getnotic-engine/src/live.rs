@@ -329,6 +329,9 @@ impl Inner {
                             time: start_seconds + segment.start,
                             mine: track.mine,
                             text,
+                            speaker: String::new(),
+                            translation: String::new(),
+                            live: false,
                         })
                     })
                     .collect();

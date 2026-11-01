@@ -1,8 +1,8 @@
 //! The meeting list column: header with Record, search, and day groups.
 
 use crate::i18n::h_flex;
-use gpui_kit::component::button::Button;
-use gpui_kit::component::input::Input;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::Icon;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
@@ -11,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, ExternalPaths, FontWeight, InteractiveElement as _, IntoElement,
     KeyDownEvent, MouseButton, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
-    Window, div, list, px, white,
+    Window, div, list, px,
 };
 use getnotic_core::Meeting;
 
@@ -135,6 +135,9 @@ impl MeetingsPage {
         cx.stop_propagation();
     }
 
+    // Replaced by the EchoMind table in `history.rs`; kept for the shortcuts
+    // and merge flow it still owns.
+    #[allow(dead_code)]
     pub(super) fn render_list_column(
         &mut self,
         _window: &mut Window,
@@ -142,12 +145,6 @@ impl MeetingsPage {
     ) -> impl IntoElement {
         let lb = cx.lb().clone();
         let data = self.data.read(cx);
-        let count = data
-            .meetings
-            .iter()
-            .filter(|m| !m.is_merged_source())
-            .count();
-        let recording = data.recording.is_active();
         let loaded = data.meetings_loaded;
         let library_empty = data.meetings.is_empty() && data.recording.meeting().is_none();
         let failed: Vec<uuid::Uuid> = data
@@ -161,108 +158,11 @@ impl MeetingsPage {
         let can_merge = getnotic_core::merge::can_merge(&selection, |id| data.is_processing(id));
         let data_entity = self.data.clone();
 
-        let import_button = {
-            let data_entity = data_entity.clone();
-            ui::controls::toolbar_icon(
-                "meetings-import",
-                Ico::Import,
-                getnotic_i18n::tr("Import an audio or video recording"),
-            )
-            .on_click(move |_, _, cx| choose_recordings(data_entity.clone(), cx))
-        };
-
-        let record_button = {
-            let tint = lb.recording;
-            let text = lb.recording_text;
-            let data_entity = data_entity.clone();
-            h_flex()
-                .id("meetings-record")
+        let header = v_flex()
                 .flex_none()
-                .h(px(28.))
-                .px(px(10.))
-                .gap(px(6.))
-                .items_center()
-                .rounded(px(7.))
-                .bg(tint.opacity(0.10))
-                .border_1()
-                .border_color(tint.opacity(0.32))
-                .hover(move |s| s.bg(tint.opacity(0.18)))
-                .cursor_pointer()
-                .child(if recording {
-                    div()
-                        .size(px(11.))
-                        .rounded(px(2.))
-                        .bg(tint)
-                        .into_any_element()
-                } else {
-                    div()
-                        .size(px(13.))
-                        .rounded_full()
-                        .bg(tint)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(div().size(px(5.)).rounded_full().bg(white()))
-                        .into_any_element()
-                })
-                .child(
-                    div()
-                        .text_size(ty::SECONDARY)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(text)
-                        .child(if recording {
-                            getnotic_i18n::tr("Stop Recording")
-                        } else {
-                            getnotic_i18n::tr("Record")
-                        }),
-                )
-                .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(if recording {
-                        getnotic_i18n::tr("Stop Recording")
-                    } else {
-                        getnotic_i18n::tr("Record Now")
-                    })
-                    .build(window, cx)
-                })
-                .on_click(move |_, _, cx| {
-                    data_entity.update(cx, |data, cx| data.toggle_recording(cx))
-                })
-        };
-
-        let header =
-            v_flex()
-                .flex_none()
-                .p(metric::PANEL_PADDING)
+                .px(metric::PANEL_PADDING)
+                .pt(px(8.))
                 .gap(px(10.))
-                .child(
-                    h_flex()
-                        .gap(px(8.))
-                        .items_start()
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(2.))
-                                .child(
-                                    div()
-                                        .text_size(ty::COLUMN_TITLE)
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(lb.text)
-                                        .child(crate::ui::text::paragraph(getnotic_i18n::tr(
-                                            "Meetings",
-                                        ))),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(ty::SECONDARY)
-                                        .text_color(lb.text_secondary)
-                                        .child(getnotic_i18n::count(count, "meeting")),
-                                ),
-                        )
-                        .child(import_button)
-                        .child(record_button),
-                )
-                .child(Input::new(&self.search).small().cleanable(true))
                 .when_some(importing, |this, name| {
                     this.child(
                         h_flex()
@@ -343,23 +243,22 @@ impl MeetingsPage {
                     getnotic_i18n::tr("Try different words, a meeting title, or app."),
                 )
             };
-            let offer_sample = library_empty && self.query.is_empty();
-            let sample_data = data_entity.clone();
+            let start_data = data_entity.clone();
             v_flex()
                 .flex_1()
                 .justify_center()
                 .child(
                     ui::empty_state(Ico::AudioLines, title, message, cx)
                         .w_full()
-                        .when(offer_sample, |this| {
+                        .when(library_empty && self.query.is_empty(), |this| {
                             this.child(
-                                div().pt(px(8.)).child(
-                                    Button::new("meetings-try-sample")
-                                        .outline()
+                                div().pt(px(10.)).child(
+                                    Button::new("meetings-empty-start")
+                                        .primary()
                                         .small()
-                                        .label(getnotic_i18n::tr("Try a sample meeting"))
+                                        .label("开始实时转录")
                                         .on_click(move |_, _, cx| {
-                                            sample_data.update(cx, |data, cx| data.try_sample(cx))
+                                            start_data.update(cx, |data, cx| data.toggle_recording(cx))
                                         }),
                                 ),
                             )
@@ -373,6 +272,21 @@ impl MeetingsPage {
                 .flex_1()
                 .min_h_0()
                 .child(
+                    h_flex()
+                        .flex_none()
+                        .h(px(42.))
+                        .px(px(18.))
+                        .items_center()
+                        .border_b_1()
+                        .border_color(lb.separator)
+                        .text_size(ty::SECONDARY)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(lb.text_secondary)
+                        .child(div().flex_1().child("文本"))
+                        .child(div().w(px(180.)).child("时间"))
+                        .child(div().w(px(72.)).child("操作")),
+                )
+                .child(
                     list(
                         self.list_state.clone(),
                         cx.processor(|this, ix: usize, window, cx| {
@@ -380,6 +294,21 @@ impl MeetingsPage {
                         }),
                     )
                     .size_full(),
+                )
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .h(px(48.))
+                        .px(px(18.))
+                        .items_center()
+                        .border_t_1()
+                        .border_color(lb.separator)
+                        .text_size(ty::SECONDARY)
+                        .text_color(lb.text_secondary)
+                        .child(div().flex_1().child(format!("共 {} 条记录", self.entries.iter().filter(|entry| matches!(entry, Entry::Meeting { .. })).count())))
+                        .child(Button::new("meetings-prev").small().ghost().icon(Icon::new(Ico::ChevronLeft)).tooltip("上一页").on_click(cx.listener(|this, _, _, _| { this.list_state.scroll_to_reveal_item(0); })))
+                        .child(div().px(px(10.)).text_color(lb.text).child("1"))
+                        .child(Button::new("meetings-next").small().ghost().icon(Icon::new(Ico::ChevronRight)).tooltip("下一页").on_click(cx.listener(|this, _, _, _| { this.list_state.scroll_to_reveal_item(this.entries.len().saturating_sub(1)); }))),
                 )
                 .vertical_scrollbar(&self.list_state)
                 .into_any_element()
@@ -452,8 +381,8 @@ impl MeetingsPage {
         let drop_data = data_entity.clone();
         v_flex()
             .id("meetings-column")
-            .w(metric::CONTENT_COLUMN_WIDTH)
-            .flex_none()
+            .when(self.selected.is_some(), |this| this.w(metric::CONTENT_COLUMN_WIDTH).flex_none())
+            .when(self.selected.is_none(), |this| this.flex_1().min_w_0())
             .h_full()
             .border_r_1()
             .border_color(lb.separator)
@@ -514,7 +443,7 @@ impl MeetingsPage {
                     _ => None,
                 };
                 let id = meeting.id;
-                let detail = model::row_detail(&meeting, live);
+                let date = model::date_label(meeting.started_at);
                 let hover = lb.hover;
                 let data = self.data.clone();
                 let row = h_flex()
@@ -529,42 +458,23 @@ impl MeetingsPage {
                     .when(selected, |this| this.bg(lb.sidebar_selection))
                     .when(!selected, |this| this.hover(move |s| s.bg(hover)))
                     .child(
-                        v_flex()
+                        h_flex()
                             .flex_1()
                             .min_w_0()
-                            .gap(px(2.))
-                            .child(
-                                h_flex()
-                                    .gap(px(6.))
-                                    .items_center()
-                                    .when(live, |this| {
-                                        this.child(ui::status_dot(lb.recording, px(9.)))
-                                    })
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(ty::BODY)
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(lb.text)
-                                            .child(meeting.display_title()),
-                                    )
-                                    .when_some(live_level, |this, (level, elapsed)| {
-                                        this.child(super::live::live_bars(
-                                            level,
-                                            elapsed,
-                                            lb.recording,
-                                        ))
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(ty::SECONDARY)
-                                    .text_color(if selected { lb.text } else { lb.supporting })
-                                    .child(detail),
-                            ),
+                            .gap(px(8.))
+                            .items_center()
+                            .when(live, |this| this.child(ui::status_dot(lb.recording, px(8.))))
+                            .child(div().size(px(8.)).rounded_full().bg(lb.accent_fill))
+                            .child(div().flex_1().min_w_0().truncate().text_size(ty::BODY).font_weight(FontWeight::MEDIUM).text_color(lb.text).child(meeting.display_title()))
+                            .when_some(live_level, |this, (level, elapsed)| this.child(super::live::live_bars(level, elapsed, lb.recording))),
+                    )
+                    .child(div().w(px(180.)).text_size(ty::SECONDARY).text_color(lb.supporting).child(date))
+                    .child(
+                        Button::new("meeting-more")
+                            .small()
+                            .ghost()
+                            .icon(Icon::new(Ico::Ellipsis))
+                            .tooltip("会议操作"),
                     )
                     .when_some(stage.filter(|_| !live), |this, stage| {
                         this.child(stage_badge(&stage, id, data, cx))
@@ -694,7 +604,7 @@ pub(crate) fn choose_recordings(data: gpui_kit::Entity<AppData>, cx: &mut gpui_k
 }
 
 /// Processing status at the trailing edge of a row.
-fn stage_badge(
+pub(super) fn stage_badge(
     stage: &ProcessingStage,
     meeting_id: uuid::Uuid,
     data: gpui_kit::Entity<AppData>,

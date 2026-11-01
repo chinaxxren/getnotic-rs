@@ -28,10 +28,7 @@ pub struct MeetingDoc {
     pub peaks: Option<Arc<[f32]>>,
     pub actions: Vec<MeetingAction>,
     pub decisions: Vec<Decision>,
-    pub questions: Vec<String>,
     pub recap: Vec<String>,
-    /// The summary's provenance line ("Duration 32m  ·  App Zoom").
-    pub summary_meta: Option<String>,
     pub summary_body: String,
     pub rows: Vec<TranscriptRow>,
     pub review: Vec<ReviewSpeaker>,
@@ -197,6 +194,23 @@ pub fn display_label(name: &str, is_user: bool) -> String {
     if lower == "them" {
         return getnotic_i18n::tr("Other speaker").into();
     }
+    // Remote transcripts without diarization label every segment "unknown";
+    // EchoMind shows them as "Speaker 1", and numbered speakers as "Speaker N".
+    if lower == "unknown" {
+        return getnotic_i18n::format("Speaker {n}", &[("n", "1".to_string())]);
+    }
+    if !lower.is_empty() && lower.chars().all(|c| c.is_ascii_digit()) {
+        return getnotic_i18n::format("Speaker {n}", &[("n", lower.clone())]);
+    }
+    // The server labels speakers "Speaker 1", "S1" or "说话人1".
+    if let Some(n) = ["speaker", "说话人", "s"]
+        .iter()
+        .find_map(|prefix| lower.strip_prefix(prefix))
+        .map(str::trim)
+        .filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+    {
+        return getnotic_i18n::format("Speaker {n}", &[("n", n.to_string())]);
+    }
     if let Some(n) = lower
         .strip_prefix("them ")
         .filter(|n| n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty())
@@ -295,11 +309,7 @@ pub fn load(library: &Library, meeting: Meeting) -> MeetingDoc {
         .as_ref()
         .map(|o| o.decision_records.clone())
         .unwrap_or_default();
-    let questions = outcomes
-        .as_ref()
-        .map(|o| o.open_questions.clone())
-        .unwrap_or_default();
-    let (summary_meta, summary_body) = summary
+    let (_, summary_body) = summary
         .as_deref()
         .map(split_summary)
         .unwrap_or((None, String::new()));
@@ -335,9 +345,7 @@ pub fn load(library: &Library, meeting: Meeting) -> MeetingDoc {
         peaks,
         actions,
         decisions,
-        questions,
         recap,
-        summary_meta,
         summary_body,
         rows,
         review,
@@ -660,12 +668,7 @@ pub fn row_detail(meeting: &Meeting, live: bool) -> String {
             ],
         )
     } else {
-        // The sample says what it is where a meeting names its app.
-        let source = if meeting.is_sample() {
-            getnotic_i18n::tr("Sample").to_string()
-        } else {
-            meeting.app_name.to_string()
-        };
+        let source = meeting.app_name.to_string();
         getnotic_i18n::format(
             "{0} · {time} · {duration}",
             &[

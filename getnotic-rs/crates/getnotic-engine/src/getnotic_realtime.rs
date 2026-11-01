@@ -21,6 +21,8 @@ type AudioInput = (Vec<f32>, u32);
 pub enum GetNoticRealtimeEvent {
     Interim(Transcription),
     Final(Transcription),
+    /// The server's meeting id, from `started` (or `stopped`).
+    ServerMeeting(String),
     Error(String),
 }
 
@@ -68,7 +70,14 @@ fn run(
         if stop.try_recv().is_ok() { break; }
         drain_events(&mut session, &events)?;
         match rx.recv_timeout(std::time::Duration::from_millis(50)) {
-            Ok((samples, rate)) if rate == 16_000 => {
+            // Microphones usually capture at 44.1 or 48 kHz; the server expects
+            // 16 kHz mono PCM, so other rates are resampled instead of dropped.
+            Ok((samples, rate)) if rate > 0 => {
+                let samples = if rate == 16_000 {
+                    samples
+                } else {
+                    getnotic_audio::resample(&samples, rate, 16_000)
+                };
                 for chunk in chunker.push(&samples) {
                     session.send_audio(chunk)?;
                     drain_events(&mut session, &events)?;
@@ -98,6 +107,11 @@ fn drain_events(
         match event {
             ServerEvent::Transcription { data } if data.is_final => events(GetNoticRealtimeEvent::Final(data)),
             ServerEvent::Transcription { data } => events(GetNoticRealtimeEvent::Interim(data)),
+            ServerEvent::Started { data } | ServerEvent::Stopped { data } => {
+                if let Some(id) = getnotic_ai::getnotic_realtime::server_meeting_id(&data) {
+                    events(GetNoticRealtimeEvent::ServerMeeting(id));
+                }
+            }
             ServerEvent::Error { error, data } => events(GetNoticRealtimeEvent::Error(
                 error.or_else(|| data.map(|value| value.to_string())).unwrap_or_else(|| "unknown error".into()),
             )),

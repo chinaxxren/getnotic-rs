@@ -3,11 +3,16 @@
 //! `LiveMeetingDetailView.swift`).
 
 mod detail;
+mod detail_echo;
 pub(crate) mod dialogs;
 mod follow_up;
-mod list;
+mod history;
+pub(crate) mod list;
 mod live;
 pub mod model;
+mod mindmap;
+mod manual_summary;
+mod official;
 mod playback;
 mod speaker_suggestions;
 mod transcript;
@@ -17,7 +22,6 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use crate::i18n::h_flex;
-use gpui_kit::component::Icon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -35,25 +39,25 @@ use self::model::MeetingDoc;
 use crate::pages::Page;
 use crate::state::{AppData, AppEvent, AskRequest, MeetingTab, RecordingState};
 use crate::theme::metric;
-use crate::ui::{self, Ico, segmented_tabs};
+use crate::ui::{self, Ico};
 
-const TABS: [&str; 4] = ["Summary", "Transcript", "Notes", "Review"];
+// EchoMind's detail navigation is five visual modes. Modes without a native
+// data model currently reuse the closest existing panel until their data is wired.
 
 fn tab_index(tab: MeetingTab) -> usize {
     match tab {
-        MeetingTab::Summary => 0,
-        MeetingTab::Transcript => 1,
-        MeetingTab::Notes => 2,
-        MeetingTab::Review => 3,
+        MeetingTab::Transcript => 0,
+        MeetingTab::Summary => 3,
+        MeetingTab::Notes => 4,
+        MeetingTab::Review => 2,
     }
 }
 
 fn tab_at(index: usize) -> MeetingTab {
     match index {
-        1 => MeetingTab::Transcript,
-        2 => MeetingTab::Notes,
-        3 => MeetingTab::Review,
-        _ => MeetingTab::Summary,
+        0 | 1 | 2 => MeetingTab::Transcript,
+        3 => MeetingTab::Summary,
+        _ => MeetingTab::Notes,
     }
 }
 
@@ -115,11 +119,15 @@ pub struct MeetingsPage {
     doc_loading: bool,
     load_generation: u64,
     loaded_revision: u64,
+    /// The server copy of an official meeting (transcript, summary, mind map).
+    official: official::Official,
+    /// 手动总结: the template picker for an official meeting.
+    manual: manual_summary::Manual,
     tab: MeetingTab,
+    /// The detail tab last picked (转录, 翻译 and 转录和翻译 share `tab`).
+    tab_ix: usize,
     /// Transcript moment to highlight and reveal (evidence, find).
     focus_at: Option<f64>,
-    /// Transcript row of `focus_at`, computed once per render.
-    focused_row: Option<usize>,
     pending_reveal: bool,
     recap_expanded: bool,
     full_notes_expanded: bool,
@@ -141,6 +149,8 @@ pub struct MeetingsPage {
     poll: Option<Task<()>>,
     page_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     tick: Option<Task<()>>,
+    /// The meeting list page, starting at 1.
+    history_page: usize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -148,11 +158,7 @@ impl MeetingsPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let data = AppData::global(cx);
         let search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(crate::i18n::placeholder(
-                "Search meetings",
-                window,
-                cx,
-            ))
+            InputState::new(window, cx).placeholder("搜索会议记录...")
         });
         let find_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(crate::i18n::placeholder(
@@ -184,6 +190,7 @@ impl MeetingsPage {
             cx.subscribe_in(&search, window, |this, input, event: &InputEvent, _, cx| {
                 if let InputEvent::Change = event {
                     this.query = input.read(cx).value().trim().to_string();
+                    this.history_page = 1;
                     this.search_content(cx);
                     cx.notify();
                 }
@@ -240,9 +247,11 @@ impl MeetingsPage {
             doc_loading: false,
             load_generation: 0,
             loaded_revision: 0,
+            official: Default::default(),
+            manual: Default::default(),
             tab: MeetingTab::Summary,
+            tab_ix: tab_index(MeetingTab::Summary),
             focus_at: None,
-            focused_row: None,
             pending_reveal: false,
             recap_expanded: false,
             full_notes_expanded: false,
@@ -283,6 +292,7 @@ impl MeetingsPage {
             poll: None,
             page_bounds: Rc::new(Cell::new(None)),
             tick: None,
+            history_page: 1,
             _subscriptions: subscriptions,
         };
         this.on_data_changed(window, cx);
@@ -293,6 +303,17 @@ impl MeetingsPage {
 
     /// Applies navigation requests and reloads after library changes.
     fn on_data_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let show_list = self
+            .data
+            .update(cx, |data, _| std::mem::take(&mut data.meeting_list_requested));
+        if show_list && self.selected.is_some() {
+            self.flush_notes(cx);
+            self.stop_playback();
+            self.selected = None;
+            self.selection.clear();
+            self.doc = None;
+            cx.notify();
+        }
         let focus = self.data.update(cx, |data, _| data.meeting_focus.take());
         if let Some(focus) = focus {
             self.tab = focus.tab;
@@ -337,8 +358,9 @@ impl MeetingsPage {
         let exists = self
             .selected
             .is_some_and(|id| data.meeting(id).is_some() || Some(id) == live);
-        if !exists {
-            self.selected = live.or_else(|| data.meetings.first().map(|m| m.id));
+        if !exists && self.selected.is_some() {
+            // EchoMind opens on the meeting list; a deleted meeting returns there.
+            self.selected = None;
             self.selection = self.selected.into_iter().collect();
             self.selection_anchor = self.selected;
             self.doc = None;
@@ -488,6 +510,7 @@ impl MeetingsPage {
                 }
                 this.update_find_matches(false, cx);
                 this.reveal_focus();
+                this.load_official(cx);
                 cx.notify();
             });
         })
@@ -866,33 +889,39 @@ impl MeetingsPage {
     fn tabs_geometry(&self) -> Option<(Pixels, Pixels)> {
         let page = self.page_bounds.get()?;
         let width = page.size.width;
-        let segment = if width < px(760.) {
-            px(70.)
-        } else if width < px(900.) {
-            px(74.)
+        let tabs = crate::ui::echo::DETAIL_TABS_WIDTH;
+        let x = (page.origin.x + width / 2. - tabs / 2.)
+            .min(page.origin.x + width - px(300.) - tabs)
+            .max(page.origin.x + px(200.));
+        Some((x, tabs))
+    }
+
+    /// The highlighted detail tab: the one last picked, unless navigation
+    /// (a citation, Review Speakers) has moved to another tab since.
+    fn shown_tab(&self) -> usize {
+        if tab_at(self.tab_ix) == self.tab {
+            self.tab_ix
         } else {
-            px(86.)
-        };
-        let tabs = segmented_tabs::width(TABS.len(), segment);
-        let reserved = if width < px(900.) { px(270.) } else { px(390.) };
-        let centered = page.origin.x + width / 2. - tabs / 2.;
-        let x = centered
-            .min(page.origin.x + width - reserved - tabs)
-            .max(page.origin.x + px(120.));
-        Some((x, segment))
+            tab_index(self.tab)
+        }
     }
 
     fn toolbar_tabs(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::ui::echo;
         let page = self.page_bounds.get()?;
-        let (x, segment) = self.tabs_geometry()?;
+        let (x, _) = self.tabs_geometry()?;
         let y = page.origin.y - metric::TOOLBAR_HEIGHT
-            + (metric::TOOLBAR_HEIGHT - segmented_tabs::HEIGHT) / 2.;
-        let on_select = cx.listener(|this, ix: &usize, _, cx| this.set_tab(tab_at(*ix), cx));
-        let tabs = segmented_tabs::segmented_tabs(
+            + (metric::TOOLBAR_HEIGHT - echo::SEGMENTED_HEIGHT) / 2.;
+        let on_select = cx.listener(|this, ix: &usize, _, cx| {
+            this.tab_ix = *ix;
+            this.set_tab(tab_at(*ix), cx);
+            cx.notify();
+        });
+        let tabs = echo::segmented(
             "meeting-tabs",
-            &TABS,
-            tab_index(self.tab),
-            segment,
+            &echo::DETAIL_TABS,
+            self.shown_tab(),
+            Some(2),
             move |ix, window, cx| on_select(&ix, window, cx),
             cx,
         );
@@ -923,7 +952,7 @@ fn directories_home() -> std::path::PathBuf {
 impl Page for MeetingsPage {
     fn title(&self, cx: &App) -> SharedString {
         let Some(meeting) = self.selected_meeting(cx) else {
-            return getnotic_i18n::tr("Meetings").into();
+            return "会议记录".into();
         };
         let title = meeting.display_title();
         // Keep the title clear of the tabs.
@@ -942,7 +971,9 @@ impl Page for MeetingsPage {
     }
 
     fn toolbar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.selected?;
+        if self.selected.is_none() {
+            return Some(self.history_toolbar(cx));
+        }
         if self.is_live_selected(cx) {
             let data = self.data.clone();
             let red = crate::theme::LbThemeExt::lb(&**cx).recording_text;
@@ -986,6 +1017,9 @@ impl Page for MeetingsPage {
             .doc
             .as_ref()
             .is_some_and(|d| d.meeting.is_merged_meeting());
+        let official_meeting = self.official.meeting.is_some();
+        let summary_label = self.summary_menu_label();
+        let summary_enabled = self.can_open_summary_dialog();
         let page = cx.entity().downgrade();
         let export_page = page.clone();
         let more_page = page;
@@ -993,87 +1027,6 @@ impl Page for MeetingsPage {
             .gap_1()
             .items_center()
             .children(self.toolbar_tabs(cx))
-            .child(if compact {
-                Button::new("meeting-ask")
-                    .ghost()
-                    .icon(Icon::new(Ico::MessagesSquare))
-                    .tooltip(getnotic_i18n::tr("Ask This Meeting"))
-                    .on_click(cx.listener(|this, _, _, cx| this.ask_meeting(cx)))
-            } else {
-                ui::controls::bordered("meeting-ask", getnotic_i18n::tr("Ask This Meeting"))
-                    .on_click(cx.listener(|this, _, _, cx| this.ask_meeting(cx)))
-            })
-            .child(
-                Button::new("meeting-export")
-                    .ghost()
-                    .child(menu_glyph(Ico::Share, !compact, cx))
-                    .tooltip(getnotic_i18n::tr("Export meeting"))
-                    .dropdown_menu(move |menu, _, _| {
-                        let p1 = export_page.clone();
-                        let p2 = export_page.clone();
-                        let p3 = export_page.clone();
-                        let p4 = export_page.clone();
-                        menu.item(
-                            PopupMenuItem::new(getnotic_i18n::tr("Copy Meeting as Markdown"))
-                                .on_click(move |_, _, cx| {
-                                    let _ = p1.update(cx, |this, cx| {
-                                        if let Some(doc) = this.doc.clone() {
-                                            this.copy_text(
-                                                model::meeting_markdown(&doc),
-                                                getnotic_i18n::tr("Meeting copied as Markdown."),
-                                                cx,
-                                            );
-                                        }
-                                    });
-                                }),
-                        )
-                        .item(
-                            PopupMenuItem::new(getnotic_i18n::tr("Export Meeting as Markdown…"))
-                                .on_click(move |_, _, cx| {
-                                    let _ = p2.update(cx, |this, cx| this.export_markdown(cx));
-                                }),
-                        )
-                        .item(
-                            PopupMenuItem::new(getnotic_i18n::tr("Copy Summary"))
-                                .disabled(!has_summary)
-                                .on_click(move |_, _, cx| {
-                                    let _ = p3.update(cx, |this, cx| {
-                                        if let Some(summary) =
-                                            this.doc.as_ref().and_then(|d| d.summary.clone())
-                                        {
-                                            this.copy_text(
-                                                summary,
-                                                getnotic_i18n::tr("Summary copied."),
-                                                cx,
-                                            );
-                                        }
-                                    });
-                                }),
-                        )
-                        .item(
-                            PopupMenuItem::new(getnotic_i18n::tr("Copy Transcript"))
-                                .disabled(!has_transcript)
-                                .on_click(move |_, _, cx| {
-                                    let _ = p4.update(cx, |this, cx| {
-                                        if let Some(doc) = this.doc.clone() {
-                                            this.copy_text(
-                                                model::transcript_text(&doc),
-                                                getnotic_i18n::tr("Transcript copied."),
-                                                cx,
-                                            );
-                                        }
-                                    });
-                                }),
-                        )
-                    }),
-            )
-            .child(
-                Button::new("meeting-find")
-                    .ghost()
-                    .icon(Icon::new(Ico::Search))
-                    .tooltip(getnotic_i18n::tr("Find on this meeting page (Ctrl+F)"))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_find(window, cx))),
-            )
             .child(
                 Button::new("meeting-more")
                     .ghost()
@@ -1092,6 +1045,83 @@ impl Page for MeetingsPage {
                                 let _ = p.update(cx, |this, cx| f(this, window, cx));
                             })
                         };
+                        let (e1, e2, e3, e4) =
+                            (export_page.clone(), export_page.clone(), export_page.clone(), export_page.clone());
+                        let summary_page = p.clone();
+                        let menu = menu
+                            .when(official_meeting, |menu| {
+                                menu.item(
+                                    PopupMenuItem::new(summary_label)
+                                        .disabled(!summary_enabled)
+                                        .on_click(move |_, window, cx| {
+                                            let _ = summary_page.update(cx, |this, cx| {
+                                                this.open_summary_dialog(window, cx)
+                                            });
+                                        }),
+                                )
+                                .separator()
+                            })
+                            .item(item(getnotic_i18n::tr("Ask This Meeting"), |this, _, cx| {
+                                this.ask_meeting(cx)
+                            }))
+                            .item(item(
+                                getnotic_i18n::tr("Find on this meeting page (Ctrl+F)"),
+                                |this, window, cx| this.open_find(window, cx),
+                            ))
+                            .separator()
+                            .item(
+                                PopupMenuItem::new(getnotic_i18n::tr("Copy Meeting as Markdown"))
+                                    .on_click(move |_, _, cx| {
+                                        let _ = e1.update(cx, |this, cx| {
+                                            if let Some(doc) = this.doc.clone() {
+                                                this.copy_text(
+                                                    model::meeting_markdown(&doc),
+                                                    getnotic_i18n::tr("Meeting copied as Markdown."),
+                                                    cx,
+                                                );
+                                            }
+                                        });
+                                    }),
+                            )
+                            .item(
+                                PopupMenuItem::new(getnotic_i18n::tr("Export Meeting as Markdown…"))
+                                    .on_click(move |_, _, cx| {
+                                        let _ = e2.update(cx, |this, cx| this.export_markdown(cx));
+                                    }),
+                            )
+                            .item(
+                                PopupMenuItem::new(getnotic_i18n::tr("Copy Summary"))
+                                    .disabled(!has_summary)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = e3.update(cx, |this, cx| {
+                                            if let Some(summary) =
+                                                this.doc.as_ref().and_then(|d| d.summary.clone())
+                                            {
+                                                this.copy_text(
+                                                    summary,
+                                                    getnotic_i18n::tr("Summary copied."),
+                                                    cx,
+                                                );
+                                            }
+                                        });
+                                    }),
+                            )
+                            .item(
+                                PopupMenuItem::new(getnotic_i18n::tr("Copy Transcript"))
+                                    .disabled(!has_transcript)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = e4.update(cx, |this, cx| {
+                                            if let Some(doc) = this.doc.clone() {
+                                                this.copy_text(
+                                                    model::transcript_text(&doc),
+                                                    getnotic_i18n::tr("Transcript copied."),
+                                                    cx,
+                                                );
+                                            }
+                                        });
+                                    }),
+                            )
+                            .separator();
                         let follow_up = p.clone();
                         let menu = menu
                             .item(
@@ -1185,7 +1215,8 @@ impl Page for MeetingsPage {
                             },
                         ))
                     }),
-            );
+            )
+            .child(crate::ui::echo::utilities(&self.data, cx));
         Some(toolbar.into_any_element())
     }
 }
@@ -1217,12 +1248,16 @@ impl Render for MeetingsPage {
             .size_full()
             .relative()
             .child(measure)
-            .child(self.render_list_column(window, cx))
-            .child(div().flex_1().min_w_0().h_full().child(if live {
-                self.render_live(window, cx)
-            } else {
-                self.render_detail(window, cx)
-            }))
+            .when(self.selected.is_none(), |this| {
+                this.child(self.render_history(window, cx))
+            })
+            .when(self.selected.is_some(), |this| {
+                this.child(div().flex_1().min_w_0().h_full().child(if live {
+                    self.render_live(window, cx)
+                } else {
+                    self.render_detail(window, cx)
+                }))
+            })
     }
 }
 

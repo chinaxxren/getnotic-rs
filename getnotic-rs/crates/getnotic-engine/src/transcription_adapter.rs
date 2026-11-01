@@ -56,6 +56,7 @@ impl TranscriptionAdapter for RemoteTranscriptionAdapter {
                     end_ms: (segment.end_time.max(segment.start_time).max(0.0) * 1000.0) as u64,
                     text: segment.text.clone(),
                     confidence_millis: (segment.confidence > 0.0).then_some((segment.confidence * 1000.0) as u32),
+                    speaker: segment.speaker.trim().to_string(),
                 }).collect(),
                 words: Vec::new(),
                 detected_language: language,

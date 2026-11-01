@@ -12,7 +12,6 @@ mod component_i18n;
 mod desktop;
 mod i18n;
 mod pages;
-mod sample;
 mod shell;
 mod state;
 mod theme;
@@ -148,6 +147,7 @@ impl std::io::Write for Tee {
 fn section_named(name: &str) -> Option<Section> {
     Some(match name.to_ascii_lowercase().as_str() {
         "meetings" => Section::Meetings,
+        "live" | "live-transcription" | "transcription" => Section::LiveTranscription,
         "people" => Section::People,
         "projects" => Section::Projects,
         "ask" => Section::Ask,
@@ -231,12 +231,16 @@ fn main() {
             gpui_kit::init(cx);
             i18n::apply(&settings.app_language, cx);
             assets::load_fonts(cx);
-            cx.set_app_identity("com.getnotic.GetNotic", "GetNotic");
+            cx.set_app_identity(
+                if cfg!(debug_assertions) {
+                    "com.getnotic.GetNotic.Dev"
+                } else {
+                    "com.getnotic.GetNotic"
+                },
+                "GetNotic",
+            );
 
             let data = cx.new(|_| AppData::new(library, settings));
-            if let Some(section) = options.section {
-                data.update(cx, |data, _| data.section = section);
-            }
             if options.models_settings {
                 data.update(cx, |data, cx| {
                     data.open_settings(state::SettingsCategory::Models, cx)
@@ -254,6 +258,9 @@ fn main() {
                 open_main_window(data.clone(), cx);
             }
             data.update(cx, |data, cx| data.reload(cx));
+            if let Some(section) = options.section {
+                data.update(cx, |data, _| data.section = section);
+            }
             match options.window.as_deref() {
                 Some("quick-recall") => windows::quick_recall::open(cx),
                 Some("onboarding") => windows::onboarding::open(cx),
@@ -335,7 +342,13 @@ pub(crate) fn open_main_window(data: Entity<AppData>, cx: &mut App) {
             height: px(640.),
         }),
         kind: WindowKind::Normal,
-        app_id: Some("com.getnotic.GetNotic".into()),
+        // Keep local debug runs isolated from the installed app. Both builds
+        // otherwise share the same macOS application identity and window.
+        app_id: Some(if cfg!(debug_assertions) {
+            "com.getnotic.GetNotic.Dev"
+        } else {
+            "com.getnotic.GetNotic"
+        }.into()),
         #[cfg(target_os = "linux")]
         window_decorations: Some(gpui_kit::WindowDecorations::Client),
         ..TitleBar::window_options()

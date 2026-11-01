@@ -3,14 +3,14 @@
 use crate::i18n::h_flex;
 use crate::updates;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _};
+use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{Context, IntoElement as _, ParentElement as _, SharedString, Styled as _, div, px};
 use getnotic_core::settings::{AppTheme, TextSize};
 
 use super::{Section, SettingsPage, catalog};
 use crate::theme::{LbThemeExt as _, ty};
-use crate::ui::{Ico, settings_row};
+use crate::ui::settings_row;
 
 const THEMES: [AppTheme; 3] = [AppTheme::System, AppTheme::Light, AppTheme::Dark];
 const SIZES: [TextSize; 5] = [
@@ -66,7 +66,7 @@ impl SettingsPage {
                 "settings.appLanguage",
                 settings_row::row(
                     "settings.appLanguage",
-                    getnotic_i18n::tr("App language"),
+                getnotic_i18n::tr("Interface language"),
                     None,
                     crate::i18n::language_picker("settings-language", cx),
                     self.is_focused("settings.appLanguage"),
@@ -169,29 +169,39 @@ impl SettingsPage {
             );
 
         let updates = self.updates_section(&settings, cx);
-        let about = Section::new(getnotic_i18n::tr("About"))
-            .row(
-                "settings.githubStar",
-                settings_row::row(
-                    "settings.githubStar",
-                    getnotic_i18n::tr("Open source"),
-                    Some(
-                        getnotic_i18n::tr("GetNotic is free and built by one person. A GitHub star helps others find it.")
-                            .into(),
-                    ),
-                    Button::new("settings-github-star")
-                        .outline()
-                        .small()
-                        .icon(Icon::new(Ico::Star))
-                        .label(getnotic_i18n::tr("Star on GitHub"))
-                        .on_click(|_, _, cx| cx.open_url(REPOSITORY))
-                        .into_any_element(),
-                    false,
-                    cx,
+        // GetNotic account: signing out removes the saved token and user id
+        // and returns to QR login. Not while a recording is running, which
+        // still streams with the current login.
+        let recording = self.data.read(cx).recording.is_active();
+        let logout_data = self.data.clone();
+        let account = Section::new("GetNotic 账号").row(
+            "settings.getnoticLogout",
+            settings_row::row(
+                "settings.getnoticLogout",
+                "登出",
+                Some(
+                    if recording {
+                        "录音进行中，结束录音后才能登出。"
+                    } else {
+                        "删除此电脑上保存的登录信息，并返回扫码登录。会议记录保留在本机。"
+                    }
+                    .into(),
                 ),
-            );
+                Button::new("settings-getnotic-logout")
+                    .outline()
+                    .small()
+                    .label("登出")
+                    .disabled(recording)
+                    .on_click(move |_, _, cx| {
+                        logout_data.update(cx, |data, cx| data.log_out(cx))
+                    })
+                    .into_any_element(),
+                false,
+                cx,
+            ),
+        );
 
-        vec![general, appearance, shortcut, updates, about]
+        vec![general, appearance, shortcut, updates, account]
     }
 
     /// Mirrors macOS Settings → General → Updates: the automatic-check

@@ -9,10 +9,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use tungstenite::client::IntoClientRequest as _;
 use tungstenite::{Message, WebSocket, connect, stream::MaybeTlsStream};
 use url::Url;
-
-pub const DEFAULT_WEBSOCKET_URL: &str = "wss://getnotic.com/ws/transcription";
 
 type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
 
@@ -20,7 +19,12 @@ type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
 pub struct GetNoticConfig {
     pub websocket_url: String,
     pub bearer_token: String,
+    /// The account id from QR login; sent in the URL like the web client.
+    pub user_id: String,
     pub language: Option<String>,
+    /// Translation target. The web client asks for translation by adding the
+    /// target to `language_hints` (`[source, target]`).
+    pub target_language: Option<String>,
     pub sample_rate: u32,
     pub channels: u8,
     pub format: String,
@@ -29,15 +33,17 @@ pub struct GetNoticConfig {
 
 impl GetNoticConfig {
     pub fn from_env() -> Option<Self> {
-        let websocket_url = std::env::var("GETNOTIC_TRANSCRIPTION_WS_URL")
-            .unwrap_or_else(|_| DEFAULT_WEBSOCKET_URL.into());
+        let websocket_url = getnotic_core::config::Config::global().websocket_url();
         let bearer_token = std::env::var("GETNOTIC_TRANSCRIPTION_TOKEN").ok()?;
+        let user_id = std::env::var("GETNOTIC_USER_ID").ok()?;
         Some(Self {
             websocket_url,
             bearer_token,
+            user_id,
             language: std::env::var("GETNOTIC_TRANSCRIPTION_LANGUAGE")
                 .ok()
                 .filter(|v| !v.trim().is_empty()),
+            target_language: None,
             sample_rate: 16_000,
             channels: 1,
             format: "pcm_s16le".into(),
@@ -53,6 +59,9 @@ impl GetNoticConfig {
         if self.bearer_token.trim().is_empty() {
             bail!("getnotic bearer token is empty");
         }
+        if self.user_id.trim().is_empty() {
+            bail!("getnotic user id is empty");
+        }
         if self.sample_rate == 0 || self.channels == 0 {
             bail!("getnotic audio format is invalid");
         }
@@ -60,21 +69,71 @@ impl GetNoticConfig {
     }
 }
 
+/// `start`, flat like the web client sends it:
+/// `{type:"start", audio_format, sample_rate, num_channels, language_hints, stt:"sst"}`.
+/// Raw PCM needs the rate and channel count, as Soniox requires for `pcm_s16le`.
 #[derive(Debug, Serialize)]
-struct StartData<'a> {
-    meeting_id: u64,
-    config: StartConfig<'a>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    session_uuid: Option<&'a str>,
-}
-
-#[derive(Debug, Serialize)]
-struct StartConfig<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    language: Option<&'a str>,
+struct StartMessage<'a> {
+    #[serde(rename = "type")]
+    kind: &'a str,
     audio_format: &'a str,
     sample_rate: u32,
     num_channels: u8,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    language_hints: Vec<&'a str>,
+    stt: &'a str,
+}
+
+/// `[source]`, or `[source, target]` when translating, without repeats.
+fn language_hints(config: &GetNoticConfig) -> Vec<&str> {
+    let mut hints: Vec<&str> = Vec::new();
+    for hint in [config.language.as_deref(), config.target_language.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .filter(|h| !h.is_empty() && *h != "auto")
+    {
+        if !hints.contains(&hint) {
+            hints.push(hint);
+        }
+    }
+    hints
+}
+
+impl<'a> StartMessage<'a> {
+    fn new(config: &'a GetNoticConfig) -> Self {
+        Self {
+            kind: "start",
+            audio_format: &config.format,
+            sample_rate: config.sample_rate,
+            num_channels: config.channels,
+            language_hints: language_hints(config),
+            stt: "sst",
+        }
+    }
+}
+
+/// Batch transcription streams the recording in chunks of this length…
+const BATCH_CHUNK_MS: u64 = 100;
+/// …this many times faster than real time.
+const BATCH_SPEEDUP: u64 = 2;
+/// After the last chunk, results are awaited until none arrive for this long…
+const BATCH_RESULT_QUIET: Duration = Duration::from_secs(3);
+/// …or at most this long.
+const BATCH_RESULT_WAIT_MAX: Duration = Duration::from_secs(30);
+
+/// Bytes in one batch chunk of 16-bit samples.
+fn batch_chunk_bytes(config: &GetNoticConfig) -> usize {
+    let per_second = config.sample_rate as usize * usize::from(config.channels.max(1)) * 2;
+    (per_second * BATCH_CHUNK_MS as usize / 1000).max(2)
+}
+
+/// `{type:"resume", session_uuid}`, flat like the web client.
+#[derive(Debug, Serialize)]
+struct ResumeMessage<'a> {
+    #[serde(rename = "type")]
+    kind: &'a str,
+    session_uuid: &'a str,
 }
 
 #[derive(Debug, Serialize)]
@@ -87,6 +146,7 @@ struct Command<'a, T> {
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Transcription {
+    #[serde(default)]
     pub text: String,
     #[serde(default, alias = "isFinal")]
     pub is_final: bool,
@@ -107,6 +167,31 @@ pub struct Transcription {
     /// Origin stream for timeline merging; older server events omit it.
     #[serde(default)]
     pub source: String,
+    /// Text still being recognized; the next message replaces it.
+    #[serde(default)]
+    pub temp: String,
+    /// `translation` when `text`/`temp` translate the speaker's latest turn.
+    #[serde(default)]
+    pub translation_status: String,
+    #[serde(default)]
+    pub language: String,
+    /// Wall-clock time of the message (ms, or s on older servers), as the web
+    /// client reads it when `start_time` is absent.
+    #[serde(default)]
+    pub timestamp: Option<f64>,
+    /// The utterance this text belongs to; a translation carries the id of
+    /// the original it translates (`segmentState.ts`).
+    #[serde(default)]
+    pub utterance_id: Option<String>,
+}
+
+impl Transcription {
+    /// `timestamp` in milliseconds (`normalizeTimestampMs`).
+    pub fn timestamp_ms(&self) -> Option<f64> {
+        self.timestamp
+            .filter(|t| t.is_finite() && *t > 0.0)
+            .map(|t| if t > 1_000_000_000_000.0 { t } else { t * 1000.0 })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -115,11 +200,17 @@ pub enum ServerEvent {
     #[serde(rename = "connected")]
     Connected,
     #[serde(rename = "started")]
-    Started { data: serde_json::Value },
+    Started {
+        #[serde(default)]
+        data: serde_json::Value,
+    },
     #[serde(rename = "transcription")]
     Transcription { data: Transcription },
     #[serde(rename = "stopped")]
-    Stopped { data: serde_json::Value },
+    Stopped {
+        #[serde(default)]
+        data: serde_json::Value,
+    },
     #[serde(rename = "error")]
     Error {
         error: Option<String>,
@@ -129,22 +220,117 @@ pub enum ServerEvent {
     Other,
 }
 
+/// The server's meeting id in a `started` or `stopped` message ("1611" or 1611).
+pub fn server_meeting_id(data: &serde_json::Value) -> Option<String> {
+    match data.get("meeting_id").or_else(|| data.get("meetingId"))? {
+        serde_json::Value::String(id) => Some(id.trim().to_string()).filter(|id| !id.is_empty() && id != "0"),
+        serde_json::Value::Number(id) => Some(id.to_string()).filter(|id| id != "0"),
+        _ => None,
+    }
+}
+
+/// Reads a server message. The server sends `transcription` flat, as the web
+/// client reads it (`{type, text, temp, speaker, is_final, …}`); an older
+/// shape wraps the same fields in `data`. `text` is the settled part and
+/// `temp` the part still being recognized. `started` and `stopped` are flat
+/// too (`{type, session_uuid, meeting_id, …}`), so their fields become `data`.
 pub fn parse_server_event(bytes: &[u8]) -> Result<ServerEvent> {
-    serde_json::from_slice(bytes).context("invalid getnotic server message")
+    let mut value: serde_json::Value =
+        serde_json::from_slice(bytes).context("invalid getnotic server message")?;
+    let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    if (kind == "started" || kind == "stopped") && !value.get("data").is_some_and(|d| d.is_object()) {
+        value["data"] = value.clone();
+    }
+    if kind == "transcription" {
+        let fields = match value.get("data") {
+            Some(data) if data.is_object() => data.clone(),
+            _ => value.clone(),
+        };
+        return Ok(ServerEvent::Transcription { data: transcription_from(&fields)? });
+    }
+    // `started` / `stopped` arrive flat (`{type, session_uuid, meeting_id}`):
+    // keep the whole message as `data` so callers can read those fields.
+    if (kind == "started" || kind == "stopped") && !value.get("data").is_some_and(|d| d.is_object()) {
+        let whole = value.clone();
+        value["data"] = whole;
+    }
+    if kind == "error" {
+        // The web client shows `message`; keep it when `error` is absent.
+        if value.get("error").is_none()
+            && let Some(message) = value.get("message").cloned()
+        {
+            value["error"] = message;
+        }
+    }
+    serde_json::from_value(value).context("invalid getnotic server message")
+}
+
+fn transcription_from(fields: &serde_json::Value) -> Result<Transcription> {
+    let mut data: Transcription =
+        serde_json::from_value(fields.clone()).context("invalid getnotic transcription")?;
+    // `text` stays the settled part and `temp` the pending part, as the web
+    // client keeps them; the live view merges them per speaker turn.
+    data.temp = data.temp.trim().to_string();
+    let explicit_final = fields.get("is_final").or_else(|| fields.get("isFinal")).is_some();
+    if data.text.trim().is_empty() && !data.temp.is_empty() {
+        data.is_final = false;
+    } else if !explicit_final {
+        data.is_final = !data.text.trim().is_empty() && data.temp.is_empty();
+    }
+    Ok(data)
 }
 
 pub struct GetNoticSession {
     socket: Socket,
 }
 
+/// A read that ended at the socket's read timeout rather than failing.
+fn is_read_timeout(err: &tungstenite::Error) -> bool {
+    matches!(
+        err,
+        tungstenite::Error::Io(io)
+            if matches!(io.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
+    )
+}
+
+/// The connection URL, as the web client builds it:
+/// `…/ws/transcription?user_id=…&token=…[&session_uuid=…]`.
+fn connection_url(config: &GetNoticConfig) -> Result<Url> {
+    let mut url = Url::parse(&config.websocket_url).context("invalid getnotic WebSocket URL")?;
+    {
+        let mut query = url.query_pairs_mut();
+        query
+            .append_pair("user_id", config.user_id.trim())
+            .append_pair("token", config.bearer_token.trim());
+        if let Some(session) = config.session_uuid.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            query.append_pair("session_uuid", session);
+        }
+    }
+    Ok(url)
+}
+
+/// The WebSocket upgrade request. tungstenite sends a hand-built
+/// `http::Request` as is, so the request starts from the URL, which adds the
+/// `Sec-WebSocket-Key`, `Upgrade` and version headers. The bearer header is
+/// kept beside the URL token.
+fn handshake_request(config: &GetNoticConfig) -> Result<tungstenite::http::Request<()>> {
+    let mut request = connection_url(config)?
+        .as_str()
+        .into_client_request()
+        .context("build getnotic WebSocket request")?;
+    let authorization = format!("Bearer {}", config.bearer_token)
+        .parse()
+        .context("getnotic bearer token is not a valid header value")?;
+    request
+        .headers_mut()
+        .insert(tungstenite::http::header::AUTHORIZATION, authorization);
+    Ok(request)
+}
+
 impl GetNoticSession {
     pub fn connect(config: &GetNoticConfig) -> Result<Self> {
         config.validate()?;
-        let request = tungstenite::http::Request::builder()
-            .uri(&config.websocket_url)
-            .header("Authorization", format!("Bearer {}", config.bearer_token))
-            .body(())
-            .context("build getnotic WebSocket request")?;
+        let request = handshake_request(config)?;
         let (socket, _) = connect(request).context("connect to getnotic transcription")?;
         Ok(Self { socket })
     }
@@ -176,21 +362,10 @@ impl GetNoticSession {
         Err(last_error.expect("at least one connection attempt"))
     }
 
-    pub fn start(&mut self, config: &GetNoticConfig, meeting_id: u64) -> Result<()> {
-        let data = StartData {
-            meeting_id,
-            config: StartConfig {
-                language: config.language.as_deref(),
-                audio_format: &config.format,
-                sample_rate: config.sample_rate,
-                num_channels: config.channels,
-            },
-            session_uuid: config.session_uuid.as_deref(),
-        };
-        self.send_json(&Command {
-            kind: "start",
-            data: Some(data),
-        })
+    /// The server assigns the meeting, as for the web client; `_meeting_id`
+    /// only keeps the local call sites unchanged.
+    pub fn start(&mut self, config: &GetNoticConfig, _meeting_id: u64) -> Result<()> {
+        self.send_json(&StartMessage::new(config))
     }
 
     pub fn start_or_resume(&mut self, config: &GetNoticConfig, meeting_id: u64) -> Result<()> {
@@ -202,9 +377,9 @@ impl GetNoticSession {
     }
 
     pub fn resume(&mut self, session_uuid: &str) -> Result<()> {
-        self.send_json(&Command {
+        self.send_json(&ResumeMessage {
             kind: "resume",
-            data: Some(serde_json::json!({ "session_uuid": session_uuid })),
+            session_uuid,
         })
     }
 
@@ -234,11 +409,19 @@ impl GetNoticSession {
         }
     }
 
+    /// `None` when the read timeout passed with no message. The timeout is
+    /// an IO error whose kind differs by platform (`WouldBlock` / EAGAIN on
+    /// macOS and Linux, `TimedOut` on Windows), so it is matched by kind.
     pub fn recv_nonblocking(&mut self) -> Result<Option<ServerEvent>> {
-        match self.recv() {
-            Ok(event) => Ok(Some(event)),
-            Err(err) if err.to_string().contains("timed out") || err.to_string().contains("WouldBlock") => Ok(None),
-            Err(err) => Err(err),
+        loop {
+            match self.socket.read() {
+                Ok(Message::Text(text)) => return parse_server_event(text.as_bytes()).map(Some),
+                Ok(Message::Binary(bytes)) => return parse_server_event(&bytes).map(Some),
+                Ok(Message::Close(frame)) => bail!("getnotic WebSocket closed: {frame:?}"),
+                Ok(_) => continue,
+                Err(err) if is_read_timeout(&err) => return Ok(None),
+                Err(err) => return Err(err).context("read getnotic message"),
+            }
         }
     }
 
@@ -259,18 +442,35 @@ impl GetNoticSession {
         samples: &[f32],
     ) -> Result<Vec<Transcription>> {
         self.start(config, meeting_id)?;
-        const CHUNK_BYTES: usize = 32 * 1024;
         let mut bytes = Vec::with_capacity(samples.len() * 2);
         for sample in samples {
             bytes.extend_from_slice(
                 &((sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).to_le_bytes(),
             );
         }
-        for chunk in bytes.chunks(CHUNK_BYTES) {
+        // The server forwards audio to Soniox as a live stream and closes it on
+        // `stop`, so audio sent all at once is dropped. Send 100 ms chunks at
+        // twice real time, collecting results as they arrive.
+        let chunk_bytes = batch_chunk_bytes(config);
+        let pace = Duration::from_millis(BATCH_CHUNK_MS / BATCH_SPEEDUP);
+        self.set_read_timeout(Duration::from_millis(5))?;
+        let mut final_segments = Vec::new();
+        for chunk in bytes.chunks(chunk_bytes) {
             self.send_audio(chunk.to_vec())?;
+            self.collect_finals(&mut final_segments)?;
+            thread::sleep(pace);
+        }
+        // Wait for the last results, then stop.
+        let mut quiet_since = std::time::Instant::now();
+        let deadline = std::time::Instant::now() + BATCH_RESULT_WAIT_MAX;
+        while quiet_since.elapsed() < BATCH_RESULT_QUIET && std::time::Instant::now() < deadline {
+            if self.collect_finals(&mut final_segments)? {
+                quiet_since = std::time::Instant::now();
+            }
+            thread::sleep(Duration::from_millis(50));
         }
         self.stop()?;
-        let mut final_segments = Vec::new();
+        self.set_read_timeout(Duration::from_secs(10))?;
         loop {
             match self.recv()? {
                 ServerEvent::Transcription { data } if data.is_final => final_segments.push(data),
@@ -287,6 +487,29 @@ impl GetNoticSession {
         Ok(final_segments)
     }
 
+    /// Reads every waiting message; true when any transcription arrived.
+    fn collect_finals(&mut self, finals: &mut Vec<Transcription>) -> Result<bool> {
+        let mut received = false;
+        while let Some(event) = self.recv_nonblocking()? {
+            match event {
+                ServerEvent::Transcription { data } => {
+                    received = true;
+                    if data.is_final {
+                        finals.push(data);
+                    }
+                }
+                ServerEvent::Error { error, data } => bail!(
+                    "getnotic transcription failed: {}",
+                    error
+                        .or_else(|| data.map(|v| v.to_string()))
+                        .unwrap_or_else(|| "unknown error".into())
+                ),
+                _ => {}
+            }
+        }
+        Ok(received)
+    }
+
     fn send_json<T: Serialize>(&mut self, value: &T) -> Result<()> {
         let body = serde_json::to_string(value).context("encode getnotic command")?;
         self.socket
@@ -298,6 +521,42 @@ impl GetNoticSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_timeouts_are_not_failures() {
+        // macOS reports the read timeout as EAGAIN (os error 35), whose text
+        // is "Resource temporarily unavailable", not "timed out".
+        let eagain = tungstenite::Error::Io(std::io::Error::from_raw_os_error(35));
+        if cfg!(target_os = "macos") {
+            assert!(is_read_timeout(&eagain));
+        }
+        for kind in [std::io::ErrorKind::WouldBlock, std::io::ErrorKind::TimedOut] {
+            assert!(is_read_timeout(&tungstenite::Error::Io(kind.into())));
+        }
+        assert!(!is_read_timeout(&tungstenite::Error::Io(
+            std::io::ErrorKind::ConnectionReset.into()
+        )));
+        assert!(!is_read_timeout(&tungstenite::Error::ConnectionClosed));
+    }
+
+    #[test]
+    fn parses_flat_transcription_like_the_web_client() {
+        let finished = parse_server_event(
+            br#"{"type":"transcription","text":"hello","temp":"","speaker":"Speaker 1","is_final":true}"#,
+        )
+        .unwrap();
+        let ServerEvent::Transcription { data } = finished else { panic!("not a transcription") };
+        assert_eq!(data.text, "hello");
+        assert_eq!(data.speaker, "Speaker 1");
+        assert!(data.is_final);
+
+        let partial =
+            parse_server_event(br#"{"type":"transcription","text":"","temp":"hel"}"#).unwrap();
+        let ServerEvent::Transcription { data } = partial else { panic!("not a transcription") };
+        assert_eq!(data.text, "");
+        assert_eq!(data.temp, "hel");
+        assert!(!data.is_final);
+    }
 
     #[test]
     fn parses_final_transcription() {
@@ -319,9 +578,69 @@ mod tests {
                     model: String::new(),
                     detected_language: None,
                     source: String::new(),
+                    temp: String::new(),
+                    translation_status: String::new(),
+                    language: String::new(),
+                    timestamp: None,
+                    utterance_id: None,
                 }
             }
         );
+    }
+
+    #[test]
+    fn handshake_request_is_a_websocket_upgrade() {
+        let config = GetNoticConfig {
+            websocket_url: "wss://transcription.example/ws".into(),
+            bearer_token: "test-token".into(),
+            user_id: "42".into(),
+            language: None,
+            sample_rate: 16_000,
+            channels: 1,
+            format: "pcm_s16le".into(),
+            session_uuid: None,
+            target_language: None,
+        };
+        let request = handshake_request(&config).unwrap();
+        let headers = request.headers();
+        assert!(headers.contains_key("sec-websocket-key"));
+        assert_eq!(headers["upgrade"], "websocket");
+        assert_eq!(headers["sec-websocket-version"], "13");
+        assert_eq!(headers["authorization"], "Bearer test-token");
+        let query = request.uri().query().unwrap_or_default();
+        assert!(query.contains("user_id=42"), "{query}");
+        assert!(query.contains("token=test-token"), "{query}");
+        assert!(!query.contains("session_uuid"), "{query}");
+    }
+
+    #[test]
+    fn connection_url_carries_session_uuid_when_resuming() {
+        let mut config = GetNoticConfig {
+            websocket_url: "wss://example.test/ws/transcription".into(),
+            bearer_token: "a b&c".into(),
+            user_id: "7".into(),
+            language: None,
+            sample_rate: 16_000,
+            channels: 1,
+            format: "pcm_s16le".into(),
+            session_uuid: Some("session-1".into()),
+            target_language: None,
+        };
+        let url = connection_url(&config).unwrap();
+        let pairs: Vec<(String, String)> = url
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("user_id".into(), "7".into()),
+                ("token".into(), "a b&c".into()),
+                ("session_uuid".into(), "session-1".into()),
+            ]
+        );
+        config.user_id = " ".into();
+        assert!(config.validate().is_err());
     }
 
     #[test]
@@ -329,11 +648,13 @@ mod tests {
         let config = GetNoticConfig {
             websocket_url: "http://localhost/ws".into(),
             bearer_token: "x".into(),
+            user_id: "1".into(),
             language: None,
             sample_rate: 16_000,
             channels: 1,
             format: "pcm_s16le".into(),
             session_uuid: None,
+            target_language: None,
         };
         assert!(config.validate().is_err());
     }
@@ -353,30 +674,64 @@ mod tests {
     }
 
     #[test]
-    fn start_payload_keeps_session_uuid_optional() {
-        let config = GetNoticConfig {
+    fn start_and_resume_messages_match_the_web_client() {
+        let mut config = GetNoticConfig {
             websocket_url: "wss://example.test/ws/transcription".into(),
             bearer_token: "token".into(),
+            user_id: "7".into(),
             language: Some("zh".into()),
             sample_rate: 16_000,
             channels: 1,
             format: "pcm_s16le".into(),
-            session_uuid: Some("session-1".into()),
+            session_uuid: None,
+            target_language: None,
         };
-        let payload = StartData {
-            meeting_id: 7,
-            config: StartConfig {
-                language: config.language.as_deref(),
-                audio_format: &config.format,
-                sample_rate: config.sample_rate,
-                num_channels: config.channels,
-            },
-            session_uuid: config.session_uuid.as_deref(),
+        let start = serde_json::to_value(StartMessage::new(&config)).unwrap();
+        assert_eq!(
+            start,
+            serde_json::json!({
+                "type": "start",
+                "audio_format": "pcm_s16le",
+                "sample_rate": 16_000,
+                "num_channels": 1,
+                "language_hints": ["zh"],
+                "stt": "sst",
+            })
+        );
+        config.language = None;
+        let start = serde_json::to_value(StartMessage::new(&config)).unwrap();
+        assert!(start.get("language_hints").is_none());
+        let resume = serde_json::to_value(ResumeMessage {
+            kind: "resume",
+            session_uuid: "session-1",
+        })
+        .unwrap();
+        assert_eq!(
+            resume,
+            serde_json::json!({ "type": "resume", "session_uuid": "session-1" })
+        );
+    }
+
+    #[test]
+    fn translation_adds_the_target_language_to_the_hints() {
+        let mut config = GetNoticConfig {
+            websocket_url: "wss://example.test/ws".into(),
+            bearer_token: "token".into(),
+            user_id: "7".into(),
+            language: Some("zh".into()),
+            target_language: Some("en".into()),
+            sample_rate: 16_000,
+            channels: 1,
+            format: "pcm_s16le".into(),
+            session_uuid: None,
         };
-        let json = serde_json::to_value(payload).unwrap();
-        assert_eq!(json["session_uuid"], "session-1");
-        assert_eq!(json["config"]["audio_format"], "pcm_s16le");
-        assert_eq!(json["config"]["sample_rate"], 16_000);
-        assert_eq!(json["config"]["num_channels"], 1);
+        assert_eq!(language_hints(&config), vec!["zh", "en"]);
+        config.target_language = Some("zh".into());
+        assert_eq!(language_hints(&config), vec!["zh"]);
+        config.language = Some("auto".into());
+        config.target_language = Some("en".into());
+        assert_eq!(language_hints(&config), vec!["en"]);
+        config.target_language = None;
+        assert!(language_hints(&config).is_empty());
     }
 }

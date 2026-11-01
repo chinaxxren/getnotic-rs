@@ -32,6 +32,8 @@ pub struct TranscriptionSegment {
     pub end_ms: u64,
     pub text: String,
     pub confidence_millis: Option<u32>,
+    /// The provider's speaker label ("1", "2"); empty when it does not separate speakers.
+    pub speaker: String,
 }
 
 pub struct TranscriptionRequest<'a> {
@@ -175,6 +177,7 @@ impl TranscriptionAdapter for LocalTranscriptionAdapter {
                 end_ms: (segment.end * 1000.0).max(0.0) as u64,
                 text: segment.text.clone(),
                 confidence_millis: None,
+                speaker: String::new(),
             }).collect(),
             words: Vec::new(),
             detected_language: language,

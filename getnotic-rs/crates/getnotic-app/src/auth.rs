@@ -12,11 +12,14 @@ pub struct LoginPage {
     error: Option<String>,
     requested: bool,
     session_id: Option<String>,
+    /// `AppData::login_generation` this page was last shown for; a logout
+    /// bumps it, which clears the QR code from the previous sign-in.
+    generation: u64,
 }
 
 impl LoginPage {
     pub fn new() -> Self {
-        Self { qr_image: None, error: None, requested: false, session_id: None }
+        Self { qr_image: None, error: None, requested: false, session_id: None, generation: 0 }
     }
 }
 
@@ -34,6 +37,14 @@ fn decode_qr(value: &str) -> Result<RenderImage, String> {
 impl Render for LoginPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lb = cx.lb().clone();
+        let generation = AppData::global(cx).read(cx).login_generation;
+        if generation != self.generation {
+            self.generation = generation;
+            self.qr_image = None;
+            self.error = None;
+            self.requested = false;
+            self.session_id = None;
+        }
         let logged_in = matches!(AppData::global(cx).read(cx).auth_state, crate::state::AuthState::LoggedIn);
         v_flex()
             .size_full()
@@ -42,7 +53,7 @@ impl Render for LoginPage {
             .gap(px(12.))
             .bg(lb.window)
             .child(div().text_size(px(22.)).text_color(lb.text).child("Sign in to GetNotic"))
-            .child(div().text_size(ty::BODY).text_color(lb.text_secondary).child(if logged_in { "Signed in to getnotic.com" } else { "Click Log in to show the QR code." }))
+            .child(div().text_size(ty::BODY).text_color(lb.text_secondary).child(if logged_in { "已连接本地服务" } else { "点击登录以显示二维码" }))
             .when_some(self.qr_image.as_ref(), |this, image| this.child(img(image.clone()).size(px(240.))))
             .when_some(self.error.as_ref(), |this, error| this.child(div().text_color(lb.attention_text).child(error.clone())))
             .when(self.qr_image.is_none() && !logged_in, |this| this.child(
@@ -55,7 +66,7 @@ impl Render for LoginPage {
                         std::env::consts::OS,
                         std::env::consts::ARCH
                     );
-                    match getnotic_ai::getnotic_auth::create_qr(getnotic_ai::getnotic_auth::DEFAULT_BASE_URL, &device_info) {
+                    match getnotic_ai::getnotic_auth::create_qr(&getnotic_core::config::Config::global().base_url(), &device_info) {
                         Ok(qr) => match decode_qr(&qr.qr_code) {
                             Ok(image) => {
                                 this.session_id = Some(qr.session_id.clone());
@@ -66,14 +77,14 @@ impl Render for LoginPage {
                                 let page = cx.entity().clone();
                                 cx.spawn(async move |_this, cx| {
                                     let result = smol::unblock(move || getnotic_ai::getnotic_auth::wait_for_token(
-                                        getnotic_ai::getnotic_auth::DEFAULT_BASE_URL,
+                                        &getnotic_core::config::Config::global().base_url(),
                                         &getnotic_ai::getnotic_auth::QrSession { session_id, qr_code: String::new(), expires_at: 0 },
                                         Duration::from_secs(300),
                                         |_| {},
                                     )).await;
                                     match result {
-                                        Ok(token) => {
-                                            let _ = crate::bridge::complete_getnotic_login(&token);
+                                        Ok(login) => {
+                                            let _ = crate::bridge::complete_getnotic_login(&login.token, &login.user_id);
                                             cx.update(|cx| {
                                                 data.update(cx, |data, cx| data.mark_logged_in(cx));
                                                 let _ = crate::bridge::start(&data, cx);

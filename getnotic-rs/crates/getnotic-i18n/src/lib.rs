@@ -15,49 +15,34 @@ pub struct Language {
     pub rtl: bool,
 }
 
-static CURRENT: AtomicUsize = AtomicUsize::new(0);
+/// Index into `LANGUAGES`; 1 is Simplified Chinese, the default.
+static CURRENT: AtomicUsize = AtomicUsize::new(1);
 static FOLLOW_SYSTEM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
-/// Same matching rules as AppLanguage.swift, including script/region aliases.
-/// Explicit `ar-EG` is Egyptian Arabic; a system `ar-EG` is standard Arabic.
+/// The interface is Simplified Chinese or English only; Chinese is the
+/// default. "system" picks English only when the system's first language
+/// the app knows is English, and Chinese for every other language.
 pub fn resolve(preference: &str, preferred: &[impl AsRef<str>]) -> &'static Language {
-    if preference != "system"
-        && let Some(language) = LANGUAGES.iter().find(|l| l.code == preference)
-    {
-        return language;
-    }
     if preference != "system" {
-        return &LANGUAGES[0];
+        return find(if preference == "en" { "en" } else { CHINESE });
     }
+    // The system's first language decides: English only when it is English.
     for language in preferred {
-        let normalized = language
-            .as_ref()
-            .split(['.', '@'])
-            .next()
-            .unwrap_or("")
-            .replace('_', "-")
-            .to_lowercase();
-        let parts: Vec<_> = normalized.split('-').collect();
-        let code = match parts[0] {
-            "zh" => {
-                if parts.contains(&"hant")
-                    || (!parts.contains(&"hans")
-                        && parts.iter().any(|p| ["tw", "hk", "mo"].contains(p)))
-                {
-                    "zh-Hant"
-                } else {
-                    "zh-Hans"
-                }
-            }
-            "sr" | "cnr" => "sr-Latn",
-            "arz" => "ar-EG",
-            code => code,
-        };
-        if let Some(language) = LANGUAGES.iter().find(|l| l.code == code) {
-            return language;
+        let normalized = language.as_ref().trim().replace('_', "-").to_lowercase();
+        match normalized.split(['-', '.', '@']).next().unwrap_or("") {
+            "c" | "posix" | "" => continue,
+            "en" => return find("en"),
+            _ => return find(CHINESE),
         }
     }
-    &LANGUAGES[0]
+    find(CHINESE)
+}
+
+/// The default interface language.
+pub const CHINESE: &str = "zh-Hans";
+
+fn find(code: &str) -> &'static Language {
+    LANGUAGES.iter().find(|l| l.code == code).unwrap_or(&LANGUAGES[0])
 }
 
 /// GNU message locale precedence. C/POSIX explicitly selects English, even
@@ -164,40 +149,15 @@ pub fn date_locale_for(code: &str) -> chrono::Locale {
     let name = match code {
         "en" => "en_US",
         "zh-Hans" => "zh_CN",
-        "zh-Hant" => "zh_TW",
-        "hi" => "hi_IN",
-        "es" => "es_ES",
-        "ar" => "ar_SA",
-        "fr" => "fr_FR",
-        "bn" => "bn_BD",
-        "pt" => "pt_BR",
-        "id" => "id_ID",
-        "ur" => "ur_PK",
-        "ru" => "ru_RU",
-        "de" => "de_DE",
-        "ja" => "ja_JP",
-        "pcm" => "en_NG",
-        "ar-EG" => "ar_EG",
-        "mr" => "mr_IN",
-        "vi" => "vi_VN",
-        "te" => "te_IN",
-        "sw" => "sw_KE",
-        "ha" => "ha_NG",
-        "ko" => "ko_KR",
-        "it" => "it_IT",
-        "sr-Latn" => "sr_RS@latin",
         name => name,
     };
-    name.parse().unwrap_or(chrono::Locale::en_US)
+    name.parse().unwrap_or(chrono::Locale::zh_CN)
 }
 
+/// Dates follow the interface language (Chinese or English), so a German
+/// system does not mix German month names into a Chinese interface.
 pub fn date_locale() -> chrono::Locale {
-    if FOLLOW_SYSTEM.load(Ordering::Relaxed)
-        && let Some(system) = sys_locale::get_locale()
-        && let Ok(locale) = system.replace('-', "_").parse()
-    {
-        return locale;
-    }
+    let _ = FOLLOW_SYSTEM.load(Ordering::Relaxed);
     date_locale_for(current().code)
 }
 
@@ -349,6 +309,13 @@ pub fn number_in(locale: chrono::Locale, n: usize) -> String {
 mod tests {
     use super::*;
 
+    /// Chinese once read "0 最小值" (minimum) and "5米" (meters) for durations.
+    #[test]
+    fn chinese_durations_use_minutes() {
+        assert_eq!(catalogs::lookup("zh-Hans", "{minutes} min"), Some("{minutes} 分钟"));
+        assert_eq!(catalogs::lookup("zh-Hans", "{minutes}m"), Some("{minutes}分钟"));
+    }
+
     #[test]
     fn every_catalog_table_is_sorted_for_binary_search() {
         assert_eq!(catalogs::TABLES.len(), LANGUAGES.len());
@@ -366,29 +333,27 @@ mod tests {
     }
 
     #[test]
-    fn matches_the_mac_language_and_region_rules() {
+    fn only_chinese_and_english_and_chinese_is_the_default() {
+        let codes: Vec<_> = LANGUAGES.iter().map(|l| l.code).collect();
+        assert_eq!(codes, ["en", "zh-Hans"]);
+        assert_eq!(current().code, "zh-Hans");
         for (system, expected) in [
-            ("zh_TW.UTF-8", "zh-Hant"),
-            ("zh-HK", "zh-Hant"),
-            ("zh-Hans-TW", "zh-Hans"),
-            ("zh-Hant-CN", "zh-Hant"),
-            ("sr-Cyrl-RS", "sr-Latn"),
-            ("cnr-ME", "sr-Latn"),
-            ("ar-EG", "ar"),
-            ("arz", "ar-EG"),
-            ("pt-PT", "pt"),
-            ("it-IT", "it"),
-            ("pcm-NG", "pcm"),
-            ("ur-PK", "ur"),
-            ("hr-HR", "en"),
-            ("bs-BA", "en"),
+            ("en-US", "en"),
+            ("en_GB.UTF-8", "en"),
+            ("zh-CN", "zh-Hans"),
+            ("zh_TW.UTF-8", "zh-Hans"),
+            ("zh-Hant-HK", "zh-Hans"),
+            ("de-DE", "zh-Hans"),
+            ("ja-JP", "zh-Hans"),
         ] {
             assert_eq!(resolve("system", &[system]).code, expected, "{system}");
         }
-        assert_eq!(resolve("system", &["fi-FI", "de-DE"]).code, "de");
-        assert_eq!(resolve("ar-EG", &["en-US"]).code, "ar-EG");
-        assert_eq!(resolve("en", &["de-DE"]).code, "en");
-        assert_eq!(resolve("unknown", &["de-DE"]).code, "en");
+        assert_eq!(resolve("system", &["fr-FR", "en-US"]).code, "zh-Hans");
+        assert_eq!(resolve("system", &[] as &[&str]).code, "zh-Hans");
+        assert_eq!(resolve("en", &["zh-CN"]).code, "en");
+        assert_eq!(resolve("zh-Hans", &["en-US"]).code, "zh-Hans");
+        // Libraries saved by builds with more languages read Chinese.
+        assert_eq!(resolve("de", &["en-US"]).code, "zh-Hans");
     }
 
     #[test]
@@ -416,23 +381,14 @@ mod tests {
 
     #[test]
     fn embedded_catalogs_translate_and_fall_back_safely() {
-        assert_eq!(LANGUAGES.len(), 24);
-        assert_eq!(translate("de", "Settings"), "Einstellungen");
         assert_eq!(translate("zh-Hans", "App language"), "界面语言");
         assert_eq!(translate("en", "Settings"), "Settings");
         assert_eq!(translate("unknown", "Settings"), "Settings");
         assert_eq!(
-            translate("de", "an unknown diagnostic"),
+            translate("zh-Hans", "an unknown diagnostic"),
             "an unknown diagnostic"
         );
-        assert_eq!(
-            LANGUAGES
-                .iter()
-                .filter(|l| l.rtl)
-                .map(|l| l.code)
-                .collect::<Vec<_>>(),
-            ["ar", "ur", "ar-EG"]
-        );
+        assert!(LANGUAGES.iter().all(|l| !l.rtl));
     }
 
     #[test]
@@ -453,10 +409,6 @@ mod tests {
         let number = |code: &str, n| number_in(date_locale_for(code), n);
         assert_eq!(number("en", 999), "999");
         assert_eq!(number("en", 1_234_567), "1,234,567");
-        assert_eq!(number("de", 12_345), "12.345");
-        assert_eq!(number("fr", 12_345), "12\u{202f}345");
-        assert_eq!(number("bn", 1_234_567), "12,34,567");
-        assert_eq!(number("ar", 12_345), "12345");
     }
 
     #[test]
@@ -467,44 +419,15 @@ mod tests {
     }
 
     #[test]
-    fn dates_and_times_use_localized_names_and_order() {
-        let date = chrono::NaiveDate::from_ymd_opt(2026, 10, 19).unwrap();
-        assert_eq!(
-            date.format_localized("%A", date_locale_for("de"))
-                .to_string(),
-            "Montag"
-        );
-        assert_ne!(
-            date.format_localized("%x", date_locale_for("de"))
-                .to_string(),
-            date.format_localized("%x", date_locale_for("en"))
-                .to_string()
-        );
+    fn dates_use_the_interface_language() {
+        assert_eq!(date_locale_for("en"), chrono::Locale::en_US);
+        assert_eq!(date_locale_for("zh-Hans"), chrono::Locale::zh_CN);
+        assert_eq!(date_locale_for("de"), chrono::Locale::zh_CN);
         assert_eq!(date_pattern("%Y-%m-%d"), "%Y-%m-%d");
-        assert_eq!(
-            first_weekday_in(chrono::Locale::de_DE),
-            chrono::Weekday::Mon
-        );
         assert_eq!(
             first_weekday_in(chrono::Locale::en_US),
             chrono::Weekday::Sun
         );
-        assert_eq!(
-            first_weekday_in(chrono::Locale::ar_EG),
-            chrono::Weekday::Sat
-        );
         assert_eq!(date_pattern_in("%-I:%M %p", chrono::Locale::en_GB), "%H:%M");
-        assert_eq!(
-            date_pattern_in("%-I:%M %p", chrono::Locale::en_US),
-            "%-I:%M %p"
-        );
-        for language in LANGUAGES.iter().filter(|l| l.code != "en") {
-            assert_ne!(
-                date_locale_for(language.code),
-                chrono::Locale::en_US,
-                "{} has no date locale",
-                language.code
-            );
-        }
     }
 }

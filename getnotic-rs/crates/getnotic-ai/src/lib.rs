@@ -23,6 +23,8 @@ pub mod follow_up;
 pub mod getnotic_realtime;
 pub mod getnotic_auth;
 pub mod getnotic_api;
+pub mod getnotic_transcript;
+pub mod getnotic_summary;
 mod http;
 pub mod json;
 pub mod language;

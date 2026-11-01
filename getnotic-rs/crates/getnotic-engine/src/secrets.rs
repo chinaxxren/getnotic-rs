@@ -62,38 +62,56 @@ pub fn openai_api_key() -> Option<String> {
     read_provider_secret(ProviderSecret::OpenAi)
 }
 
-pub fn save_getnotic_token(token: &str) -> Result<()> {
-    let path = getnotic_token_file();
-    if token.trim().is_empty() {
-        match std::fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(err).context("removing the GetNotic token"),
-        }
-    } else {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).context("creating the GetNotic data directory")?;
-        }
-        let temp = path.with_extension("tmp");
-        std::fs::write(&temp, token.trim()).context("saving the GetNotic token")?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600))?;
-        }
-        std::fs::rename(&temp, &path).context("installing the GetNotic token")
+fn getnotic_user_id_file() -> std::path::PathBuf {
+    getnotic_core::LibraryPaths::resolve(None)
+        .root()
+        .join("getnotic-user-id")
+}
+
+/// Saves the QR login: the bearer token and the account's user id, which the
+/// transcription WebSocket sends with it. A blank value removes both.
+pub fn save_getnotic_login(token: &str, user_id: &str) -> Result<()> {
+    if token.trim().is_empty() || user_id.trim().is_empty() {
+        remove_private(&getnotic_token_file(), "the GetNotic token")?;
+        return remove_private(&getnotic_user_id_file(), "the GetNotic user id");
     }
+    write_private(&getnotic_user_id_file(), user_id, "the GetNotic user id")?;
+    write_private(&getnotic_token_file(), token, "the GetNotic token")
 }
 
 pub fn getnotic_token() -> Option<String> {
-    let path = getnotic_token_file();
-    if let Ok(token) = std::fs::read_to_string(&path) {
-        let token = token.trim().to_string();
-        if !token.is_empty() {
-            return Some(token);
-        }
+    read_private(&getnotic_token_file())
+}
+
+pub fn getnotic_user_id() -> Option<String> {
+    read_private(&getnotic_user_id_file())
+}
+
+fn write_private(path: &std::path::Path, value: &str, what: &str) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).context("creating the GetNotic data directory")?;
     }
-    None
+    let temp = path.with_extension("tmp");
+    std::fs::write(&temp, value.trim()).with_context(|| format!("saving {what}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600))?;
+    }
+    std::fs::rename(&temp, path).with_context(|| format!("installing {what}"))
+}
+
+fn remove_private(path: &std::path::Path, what: &str) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err).with_context(|| format!("removing {what}")),
+    }
+}
+
+fn read_private(path: &std::path::Path) -> Option<String> {
+    let value = std::fs::read_to_string(path).ok()?.trim().to_string();
+    (!value.is_empty()).then_some(value)
 }
 
 /// The ChatGPT plan's session, registration and per-install id, under the

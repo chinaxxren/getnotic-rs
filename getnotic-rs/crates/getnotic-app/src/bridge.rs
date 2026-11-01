@@ -15,12 +15,15 @@ use crate::state::{
     FollowUpWriting, ModelStatus, ProcessingStage, RecordingState,
 };
 
+/// Signed in with both a token and a user id; logins saved before the user
+/// id was stored scan the QR code again.
 pub fn getnotic_logged_in() -> bool {
-    getnotic_engine::secrets::getnotic_token().is_some_and(|token| !token.trim().is_empty())
+    getnotic_engine::secrets::getnotic_token().is_some()
+        && getnotic_engine::secrets::getnotic_user_id().is_some()
 }
 
-pub fn complete_getnotic_login(token: &str) -> anyhow::Result<()> {
-    getnotic_engine::secrets::save_getnotic_token(token)
+pub fn complete_getnotic_login(token: &str, user_id: &str) -> anyhow::Result<()> {
+    getnotic_engine::secrets::save_getnotic_login(token, user_id)
 }
 
 pub struct EngineHandle(pub Arc<Engine>);
@@ -228,7 +231,6 @@ fn apply(data: &mut AppData, event: EngineEvent, cx: &mut Context<AppData>) {
         EngineEvent::Download(update) => {
             if update.finished {
                 data.downloads.remove(&update.id);
-                data.sample_models_changed(cx);
             } else if let Some(error) = update.error {
                 data.downloads.insert(
                     update.id,
@@ -260,7 +262,6 @@ fn apply(data: &mut AppData, event: EngineEvent, cx: &mut Context<AppData>) {
                 runtime_needs_check: status.runtime_needs_check,
                 runtime_storage: status.runtime_storage,
             };
-            data.sample_models_changed(cx);
         }
         EngineEvent::Digest { running } => data.digest_running = running,
         EngineEvent::ProjectNote {

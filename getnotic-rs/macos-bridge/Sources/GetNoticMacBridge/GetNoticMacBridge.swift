@@ -4,6 +4,7 @@ import CoreGraphics
 import ImageIO
 import ScreenCaptureKit
 import EventKit
+import Network
 
 @available(macOS 13.0, *)
 private final class AudioStreamOutput: NSObject, SCStreamOutput, SCStreamDelegate {
@@ -598,4 +599,32 @@ private func collectText(
         collectText(child, parts: &parts, seen: &seen, nodes: nodes + 1)
         if parts.joined().count >= 24_000 { return }
     }
+}
+
+// MARK: - Network reachability (NWPathMonitor)
+
+private final class NetworkWatch {
+    static let shared = NetworkWatch()
+    private let monitor = NWPathMonitor()
+    private let lock = NSLock()
+    private var status: Int32 = -1
+    private init() {
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard let self else { return }
+            self.lock.lock()
+            self.status = path.status == .satisfied ? 1 : 0
+            self.lock.unlock()
+        }
+        monitor.start(queue: DispatchQueue(label: "com.getnotic.network"))
+    }
+    func current() -> Int32 {
+        lock.lock(); defer { lock.unlock() }
+        return status
+    }
+}
+
+/// 1 online, 0 offline, -1 until the first path update arrives.
+@_cdecl("getnotic_macos_network_status")
+public func getnotic_macos_network_status() -> Int32 {
+    NetworkWatch.shared.current()
 }

@@ -15,6 +15,7 @@ use uuid::Uuid;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Section {
     Meetings,
+    LiveTranscription,
     People,
     Projects,
     Ask,
@@ -28,17 +29,6 @@ pub enum AuthState {
     LoggedIn,
 }
 
-impl Section {
-    pub fn title(self) -> &'static str {
-        match self {
-            Section::Meetings => getnotic_i18n::tr("Meetings"),
-            Section::People => getnotic_i18n::tr("People"),
-            Section::Projects => getnotic_i18n::tr("Projects"),
-            Section::Ask => getnotic_i18n::tr("Ask"),
-            Section::Settings => getnotic_i18n::tr("Settings"),
-        }
-    }
-}
 
 /// Tabs of the meeting workspace.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -143,6 +133,8 @@ pub struct MeetingFocus {
 
 pub struct AppData {
     pub auth_state: AuthState,
+    /// Bumped on logout so the login page drops a QR code from before.
+    pub login_generation: u64,
     pub library: Library,
     pub settings: Settings,
     /// Visible meetings, newest first.
@@ -153,6 +145,8 @@ pub struct AppData {
     pub section: Section,
     pub settings_category: SettingsCategory,
     pub meeting_focus: Option<MeetingFocus>,
+    /// Set by the sidebar's 会议记录: Meetings returns to its list.
+    pub meeting_list_requested: bool,
     pub ask_request: Option<AskRequest>,
     /// A person (`PersonProfile::id`) for People to select.
     pub person_focus: Option<String>,
@@ -195,8 +189,6 @@ pub struct AppData {
     pub calendar: getnotic_engine::CalendarSnapshot,
     /// Today's preparation for the next meeting (in memory only).
     pub meeting_preparation: Option<getnotic_engine::MeetingPreparation>,
-    /// "Try a sample meeting" waiting for its models (`sample.rs`).
-    pub sample_setup: Option<crate::sample::SampleSetup>,
 }
 
 /// A follow-up being rewritten with Think (`FollowUpDraftSheet`).
@@ -282,6 +274,21 @@ impl AppData {
         cx.notify();
     }
 
+    /// Settings → 登出: removes the saved GetNotic token and user id and shows
+    /// QR login again. Meetings stay in the local library.
+    pub fn log_out(&mut self, cx: &mut Context<Self>) {
+        if self.recording.is_active() {
+            return;
+        }
+        if let Err(err) = crate::bridge::complete_getnotic_login("", "") {
+            self.show_error(format!("无法登出：{err:#}"), cx);
+            return;
+        }
+        self.auth_state = AuthState::LoggedOut;
+        self.login_generation += 1;
+        cx.notify();
+    }
+
     pub fn global(cx: &App) -> Entity<AppData> {
         cx.global::<AppHandle>().0.clone()
     }
@@ -290,6 +297,7 @@ impl AppData {
         let (inference_label, remote_hosts) = inference_presentation(&settings);
         Self {
             auth_state: if crate::bridge::getnotic_logged_in() { AuthState::LoggedIn } else { AuthState::LoggedOut },
+            login_generation: 0,
             library,
             settings,
             meetings: Vec::new(),
@@ -298,6 +306,7 @@ impl AppData {
             section: Section::Meetings,
             settings_category: SettingsCategory::General,
             meeting_focus: None,
+            meeting_list_requested: false,
             ask_request: None,
             person_focus: None,
             project_focus: None,
@@ -322,7 +331,6 @@ impl AppData {
             importing: Vec::new(),
             calendar: Default::default(),
             meeting_preparation: None,
-            sample_setup: None,
         }
     }
 
@@ -564,6 +572,31 @@ impl AppData {
                         }
                     }
                     Err(err) => this.show_error(err.localized(), cx),
+                }
+                this.reload(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Saves a new title in the meeting's metadata, then reloads the library.
+    pub fn rename_meeting(&mut self, meeting_id: Uuid, title: String, cx: &mut Context<Self>) {
+        let title = title.trim().to_string();
+        let Some(mut meeting) = self.meeting(meeting_id).cloned() else {
+            return;
+        };
+        if title.is_empty() || meeting.title == title {
+            return;
+        }
+        meeting.title = title;
+        let library = self.library.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { library.save_meeting(&meeting) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(err) = result {
+                    this.show_error(format!("无法修改会议名称：{err:#}"), cx);
                 }
                 this.reload(cx);
             });

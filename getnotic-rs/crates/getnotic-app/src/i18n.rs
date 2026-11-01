@@ -61,8 +61,14 @@ pub fn placeholder<T: LocalizedPlaceholder>(
 
 pub fn language_picker(id: &'static str, cx: &App) -> impl gpui_kit::IntoElement {
     let data = crate::state::AppData::global(cx);
-    let preference = data.read(cx).settings.app_language.clone();
-    let mut codes = vec!["system"];
+    let stored_preference = data.read(cx).settings.app_language.clone();
+    // New installs and legacy empty values use Simplified Chinese by default.
+    let preference = if stored_preference.trim().is_empty() || stored_preference == "system" {
+        getnotic_i18n::CHINESE.to_string()
+    } else {
+        stored_preference
+    };
+    let mut codes = Vec::new();
     codes.extend(getnotic_i18n::LANGUAGES.iter().map(|l| l.code));
     let options = codes
         .iter()

@@ -98,12 +98,6 @@ pub fn render(
             )),
             None => lines.push("- Meetings: on, none recorded yet.".into()),
         }
-        if let Some(sample) = meetings.iter().find(|m| m.is_sample()) {
-            lines.push(format!(
-                "- The library also holds GetNotic's sample meeting, \"{}\": a made-up call with synthetic voices, not the user's work. Its results carry \"sample\": true.",
-                clean(&sample.title, 80)
-            ));
-        }
     } else {
         lines.push("- Meetings: off. The user can turn on Settings → Privacy & Data → \"Allow external agents to read your meeting library\".".into());
     }

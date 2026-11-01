@@ -159,6 +159,12 @@ pub struct LiveLine {
     /// From the microphone ("Me") rather than system audio.
     pub mine: bool,
     pub text: String,
+    /// The server's speaker label ("1", "2"); empty for the local preview.
+    pub speaker: String,
+    /// The translation of `text`, when the server sends one.
+    pub translation: String,
+    /// Still being recognized (the web client's incomplete segment).
+    pub live: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

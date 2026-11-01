@@ -51,8 +51,8 @@ impl Palette {
     pub fn light() -> Self {
         Self {
             dark: false,
-            window: rgb(0xFFFFFF).into(),
-            sidebar: rgb(0xF2F2F3).into(),
+            window: rgb(0xF5F5F7).into(),
+            sidebar: rgb(0xECECEE).into(),
             sidebar_selection: rgba(0x0000_0014).into(),
             title_bar: rgb(0xFFFFFF).into(),
             elevated: rgb(0xFFFFFF).into(),
@@ -65,10 +65,10 @@ impl Palette {
             group_stroke: rgba(0x0000_0012).into(),
             chip_fill: rgba(0x0000_000F).into(),
             hover: rgba(0x0000_000A).into(),
-            accent_fill: rgb(0x0C8275).into(),
-            accent_fill_hover: rgb(0x0A7166).into(),
-            accent_text: rgb(0x075F55).into(),
-            accent_wash: rgba(0x0C82_751F).into(),
+            accent_fill: rgb(0x007AFF).into(),
+            accent_fill_hover: rgb(0x006FE6).into(),
+            accent_text: rgb(0x007AFF).into(),
+            accent_wash: rgba(0x007A_FF1F).into(),
             attention: rgb(0xFF9500).into(),
             attention_text: rgb(0x984C00).into(),
             success: rgb(0x28CD41).into(),
@@ -76,7 +76,7 @@ impl Palette {
             recording: rgb(0xFF3B30).into(),
             recording_text: rgb(0xB60012).into(),
             speakers: [
-                rgb(0x075F55).into(),
+                rgb(0x007AFF).into(),
                 rgb(0x007AFF).into(),
                 rgb(0xAF52DE).into(),
                 rgb(0xFF2D55).into(),
@@ -187,10 +187,8 @@ pub mod ty {
     pub const COLUMN_TITLE: Pixels = px(16.);
     pub const SECTION: Pixels = px(14.);
     pub const BODY: Pixels = px(14.);
-    pub const READING: Pixels = px(15.);
     pub const SECONDARY: Pixels = px(13.);
     pub const CAPTION: Pixels = px(12.);
-    pub const SIDEBAR_SECTION: Pixels = px(12.);
     pub const SMALL: Pixels = px(11.);
 }
 
@@ -198,7 +196,7 @@ pub mod ty {
 pub mod metric {
     use gpui_kit::{Pixels, px};
 
-    pub const SIDEBAR_WIDTH: Pixels = px(224.);
+    pub const SIDEBAR_WIDTH: Pixels = px(240.);
     pub const CONTENT_COLUMN_WIDTH: Pixels = px(280.);
     pub const SETTINGS_CATEGORIES_WIDTH: Pixels = px(240.);
     pub const DETAIL_PADDING: Pixels = px(28.);
@@ -207,8 +205,7 @@ pub mod metric {
     pub const PANEL_PADDING: Pixels = px(14.);
     pub const GROUP_RADIUS: Pixels = px(10.);
     pub const ROW_RADIUS: Pixels = px(8.);
-    pub const SIDEBAR_ROW_HEIGHT: Pixels = px(32.);
-    pub const TOOLBAR_HEIGHT: Pixels = px(52.);
+    pub const TOOLBAR_HEIGHT: Pixels = px(56.);
     pub const READING_MAX_WIDTH: Pixels = px(720.);
     pub const CONTENT_MAX_WIDTH: Pixels = px(1360.);
     pub const COMPOSER_RADIUS: Pixels = px(18.);

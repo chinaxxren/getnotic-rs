@@ -296,7 +296,7 @@ impl Models {
             shared.set_background(BackgroundItem {
                 id: format!("download:{id_owned}"),
                 kind: BackgroundKind::Download,
-                title: format!("Downloading {name}"),
+                title: getnotic_i18n::format("Downloading {name}…", &[("name", name.to_string())]),
                 detail: format!("{:.0}%", fraction * 100.0),
                 progress: Some(fraction),
             });

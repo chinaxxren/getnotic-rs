@@ -38,6 +38,7 @@ unsafe extern "C" {
     fn getnotic_macos_menu_bar_start() -> bool;
     fn getnotic_macos_menu_bar_stop();
     fn getnotic_macos_menu_bar_recording(recording: bool);
+    fn getnotic_macos_network_status() -> i32;
     fn getnotic_macos_menu_bar_set_items(json: *const std::ffi::c_char);
     fn getnotic_macos_menu_bar_set_callback(
         callback: Option<extern "C" fn(*const std::ffi::c_char)>,
@@ -202,4 +203,14 @@ unsafe fn take_string(value: *mut std::ffi::c_char) -> Option<String> {
         .into_owned();
     unsafe { getnotic_macos_free_string(value) };
     Some(result)
+}
+
+/// `NWPathMonitor`: `Some(true)` online, `Some(false)` offline, `None` before
+/// the first path update.
+pub(crate) fn network_status() -> Option<bool> {
+    match unsafe { getnotic_macos_network_status() } {
+        1 => Some(true),
+        0 => Some(false),
+        _ => None,
+    }
 }

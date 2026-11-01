@@ -277,17 +277,11 @@ impl Library {
         Ok(updated)
     }
 
-    /// The user's own meetings, newest first: every visible meeting except the
-    /// sample. Digests, the day, people, projects and action lists use these.
+    /// The user's own meetings, newest first.
     pub fn list_own_meetings(&self) -> Result<Vec<Meeting>> {
         let mut meetings = self.list_meetings()?;
         meetings.retain(Meeting::is_own_work);
         Ok(meetings)
-    }
-
-    /// The sample meeting, when the library has one.
-    pub fn sample_meeting(&self) -> Result<Option<Meeting>> {
-        Ok(self.list_meetings()?.into_iter().find(Meeting::is_sample))
     }
 
     pub fn meeting(&self, id: Uuid) -> Result<Option<Meeting>> {
@@ -1104,6 +1098,21 @@ mod tests {
             state.invalidated_meetings.unwrap()[&ids::uuid_upper(&meeting.id)],
             2
         );
+    }
+
+    #[test]
+    fn renamed_title_survives_a_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(LibraryPaths::new(dir.path())).unwrap();
+        let mut meeting = library
+            .create_meeting("Design review", "Zoom", crate::time::now_seconds())
+            .unwrap();
+        meeting.title = "季度复盘".into();
+        library.save_meeting(&meeting).unwrap();
+        let reloaded = library.list_meetings().unwrap();
+        assert_eq!(reloaded.len(), 1);
+        assert_eq!(reloaded[0].id, meeting.id);
+        assert_eq!(reloaded[0].title, "季度复盘");
     }
 
     #[test]

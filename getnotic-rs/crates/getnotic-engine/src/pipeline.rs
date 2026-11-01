@@ -247,11 +247,23 @@ impl Inner {
         if meeting.is_live() {
             return Ok(Outcome::Done);
         }
+        // The GetNotic server transcribed this meeting and writes its summary
+        // and mind map asynchronously; the meeting page reads them from there,
+        // as the web client does. No local model runs for it.
+        if meeting.getnotic_meeting_id().is_some() {
+            return Ok(Outcome::Done);
+        }
         self.yield_to_capture();
         let settings = self.shared.settings();
 
         let has_transcript = library.transcript(&meeting)?.is_some();
-        if job.transcribe || !has_transcript {
+        // Audio is deleted after transcription unless "keep recorded audio"
+        // is on; a retry then keeps the transcript and only summarizes.
+        let has_audio = {
+            let audio = library.audio(&meeting);
+            audio.mic.is_some() || audio.system.is_some()
+        };
+        if (job.transcribe && (has_audio || !has_transcript)) || !has_transcript {
             let remote_selected = matches!(
                 settings.transcription_config.resolve(&settings.transcription_language),
                 getnotic_core::settings::TranscriptionProviderConfig::Remote { .. }
@@ -310,13 +322,14 @@ impl Inner {
                 self.shared.emit(EngineEvent::LibraryChanged);
                 if transcript.segments.is_empty() { return Ok(Outcome::Done); }
             }
-            let remote_config = if cloud_configured { None } else { crate::secrets::getnotic_token().map(|bearer_token| {
-                    let websocket_url = std::env::var("GETNOTIC_TRANSCRIPTION_WS_URL")
-                        .unwrap_or_else(|_| getnotic_ai::getnotic_realtime::DEFAULT_WEBSOCKET_URL.into());
+            let remote_config = if cloud_configured { None } else { crate::secrets::getnotic_token().zip(crate::secrets::getnotic_user_id()).map(|(bearer_token, user_id)| {
+                    let websocket_url = getnotic_core::config::Config::global().websocket_url();
                     getnotic_ai::getnotic_realtime::GetNoticConfig {
                         websocket_url,
                         bearer_token,
+                        user_id,
                         language: Some(settings.transcription_language.clone()).filter(|v| v != "auto" && !v.is_empty()),
+                        target_language: None,
                         sample_rate: 16_000,
                         channels: 1,
                         format: "pcm_s16le".into(),
@@ -358,7 +371,7 @@ impl Inner {
                     segments: result.segments.iter().map(|s| Segment {
                         start: s.start_ms as f64 / 1000.0,
                         end: s.end_ms as f64 / 1000.0,
-                        speaker: "unknown".into(),
+                        speaker: if s.speaker.is_empty() { "unknown".into() } else { s.speaker.clone() },
                         text: s.text.clone(),
                         confidence: s.confidence_millis.map(|v| v as f64 / 1000.0),
                         timing_precision: None,

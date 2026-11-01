@@ -73,6 +73,13 @@ pub fn notify_with_timeout(
         server_available(),
         "no notification service is running on this desktop"
     );
+    // Outside an app bundle (`cargo run`), mac-notification-sys looks for an
+    // app named "use_default" and macOS asks the user where it is.
+    #[cfg(target_os = "macos")]
+    anyhow::ensure!(
+        running_from_app_bundle(),
+        "notifications need GetNotic to run from its app bundle"
+    );
     // A stuck notification service must not hold up the caller.
     let (sent, received) = crossbeam_channel::bounded(1);
     std::thread::Builder::new()
@@ -120,6 +127,23 @@ const SHOW_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Whether something owns `org.freedesktop.Notifications` or D-Bus can start
 /// it. Without this check, posting waits for D-Bus activation to time out.
+/// True when the executable sits in `….app/Contents/MacOS/`. Only then does
+/// macOS know which app posts the notification.
+#[cfg(target_os = "macos")]
+fn running_from_app_bundle() -> bool {
+    std::env::current_exe().is_ok_and(|exe| is_app_bundle_executable(&exe))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn is_app_bundle_executable(exe: &std::path::Path) -> bool {
+    let Some(macos) = exe.parent() else { return false };
+    let Some(contents) = macos.parent() else { return false };
+    let Some(bundle) = contents.parent() else { return false };
+    macos.file_name().is_some_and(|n| n == "MacOS")
+        && contents.file_name().is_some_and(|n| n == "Contents")
+        && bundle.extension().is_some_and(|ext| ext == "app")
+}
+
 #[cfg(target_os = "linux")]
 fn server_available() -> bool {
     const NAME: &str = "org.freedesktop.Notifications";
@@ -202,6 +226,20 @@ fn start_menu_shortcut_exists() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_app_bundle_executables_post_notifications() {
+        use std::path::Path;
+        assert!(is_app_bundle_executable(Path::new(
+            "/Applications/GetNotic.app/Contents/MacOS/getnotic"
+        )));
+        // `cargo run` starts the bare binary, which made macOS ask
+        // "Where is use_default?".
+        assert!(!is_app_bundle_executable(Path::new(
+            "/Users/me/getnotic-rs/target/debug/getnotic"
+        )));
+        assert!(!is_app_bundle_executable(Path::new("getnotic")));
+    }
 
     #[test]
     fn unavailable_copy() {

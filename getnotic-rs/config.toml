@@ -1,0 +1,17 @@
+# GetNotic 项目配置，编译时打包进应用。修改后重新编译即可生效。
+#
+# 运行时覆盖（优先级从高到低）：
+#   1. 环境变量 GETNOTIC_SERVER_URL、GETNOTIC_TRANSCRIPTION_WS_URL
+#   2. 数据目录里的 config.toml（macOS：~/Library/Application Support/GetNotic/config.toml）
+#   3. 本文件
+#
+# 每类配置一个 [分节]；不认识的分节和字段会被忽略。
+
+[server]
+# 扫码登录和 API 使用的 HTTP 地址。
+base_url = "http://192.168.1.106:3000"
+#base_url = "http://192.168.3.186:3000"
+
+# 转录 WebSocket 地址。不写时由 base_url 推出：
+# http→ws、https→wss，再加上 /ws/transcription。
+# websocket_url = "ws://192.168.1.106:3000/ws/transcription"

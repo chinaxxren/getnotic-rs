@@ -3,7 +3,6 @@
 
 use crate::i18n::h_flex;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::Textarea;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
@@ -11,13 +10,13 @@ use gpui_kit::component::{Disableable as _, Icon, Sizable as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px, white,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px, white,
 };
 use getnotic_core::ActionStatus;
 
 use super::dialogs::{CorrectionSheet, NameSpeakerSheet};
 use super::model::{self, MeetingAction, MeetingDoc};
-use super::{MeetingsPage, NotesStatus, status_text};
+use super::MeetingsPage;
 use crate::state::{MeetingTab, ProcessingStage};
 use crate::theme::{LbThemeExt as _, metric, ty};
 use crate::ui::{self, Ico, action_row};
@@ -28,10 +27,6 @@ impl MeetingsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // "Try a sample meeting" holds the pane until its models are here or it is cancelled.
-        if self.data.read(cx).sample_setup.is_some() {
-            return crate::sample::render_setup(&self.data, cx);
-        }
         let Some(doc) = self
             .doc
             .clone()
@@ -69,135 +64,82 @@ impl MeetingsPage {
             };
         };
 
+        let _ = window;
+        let e = crate::ui::echo::echo(cx);
         let lb = cx.lb().clone();
-        let show_find = self.tab == MeetingTab::Transcript || self.find.open;
-        let content: AnyElement = match self.tab {
-            MeetingTab::Transcript => self.render_transcript(&doc, window, cx),
-            tab => {
-                let body = match tab {
-                    MeetingTab::Summary => self.render_summary(&doc, cx),
-                    MeetingTab::Notes => self.render_notes_tab(cx),
-                    _ => self.render_review(&doc, cx),
-                };
-                div()
-                    .id("meeting-scroll")
-                    .size_full()
-                    .overflow_y_scrollbar()
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .max_w(metric::CONTENT_MAX_WIDTH)
-                            .px(metric::DETAIL_PADDING)
-                            .pt(px(4.))
-                            .pb(metric::DETAIL_PADDING)
-                            .gap(metric::SECTION_SPACING)
-                            .children(self.render_status(&doc, cx))
-                            .child(body),
-                    )
-                    .into_any_element()
-            }
+        let show_find = self.find.open;
+        let on_transcript = self.tab != MeetingTab::Review && self.shown_tab() <= 2;
+        // EchoMind: 转录 / 翻译 / 转录和翻译 (0–2), 会议总结 (3), 思维导图 (4).
+        // Review Speakers still opens GetNotic's speaker review.
+        // 思维导图 fills the whole content area instead of scrolling with the page.
+        let mindmap_tab = self.tab != MeetingTab::Review && self.shown_tab() == 4;
+        let body: AnyElement = match (self.tab, self.shown_tab()) {
+            (MeetingTab::Review, _) => self.render_review(&doc, cx),
+            (_, mode @ 0..=2) => self.render_echo_transcript(&doc, mode, cx),
+            (_, 3) => self.render_echo_summary(&doc, cx),
+            _ => self.render_echo_mindmap(cx),
+        };
+        // Absolute inside the flex slot, so the scroll area fills what the
+        // player at the foot leaves instead of pushing it out of the window.
+        let content = if mindmap_tab {
+            div()
+                .id("meeting-mindmap")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .px(px(40.))
+                .py(px(24.))
+                .child(body)
+                .into_any_element()
+        } else {
+            div()
+            .id("meeting-scroll")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .overflow_y_scrollbar()
+            .child(
+                v_flex()
+                    .w_full()
+                    .px(px(40.))
+                    .pt(px(40.))
+                    .pb(px(56.))
+                    .gap(px(20.))
+                    .children(self.render_status(&doc, cx))
+                    .child(body),
+            )
+            .into_any_element()
         };
 
         v_flex()
             .size_full()
+            .bg(e.page_detail)
             .when(show_find, |this| {
                 this.child(self.render_find_bar(cx))
                     .child(div().h(px(1.)).w_full().bg(lb.separator))
             })
-            .child(
-                v_flex()
-                    .flex_none()
-                    .max_w(metric::CONTENT_MAX_WIDTH)
-                    .px(metric::DETAIL_PADDING)
-                    .pt(px(8.))
-                    .pb(px(14.))
-                    .gap(px(12.))
-                    .child(self.render_header(&doc, cx))
-                    .child(self.render_audio_bar(&doc, cx)),
-            )
-            .child(div().flex_1().min_h_0().child(content))
-            .into_any_element()
-    }
-
-    fn render_header(&self, doc: &MeetingDoc, cx: &mut Context<Self>) -> impl IntoElement {
-        let lb = cx.lb().clone();
-        let meeting = &doc.meeting;
-        let chip = |icon: Ico, text: String, color: gpui_kit::Hsla| {
-            h_flex()
-                .flex_none()
-                .gap(px(5.))
-                .items_center()
-                .text_size(ty::SECONDARY)
-                .text_color(color)
-                .child(ui::icon(icon, px(14.), color))
-                .child(text)
-        };
-        let mut chips = vec![
-            chip(
-                Ico::Calendar,
-                model::date_label(meeting.started_at),
-                lb.supporting,
-            )
-            .into_any_element(),
-            chip(Ico::Clock, model::duration_label(meeting), lb.supporting).into_any_element(),
-        ];
-        if meeting.is_sample() {
-            chips.push(
-                chip(
-                    Ico::Sparkles,
-                    getnotic_i18n::tr("Sample meeting").to_string(),
-                    lb.accent_text,
+            .child(div().flex_1().min_h_0().relative().child(content))
+            // EchoMind has no player; GetNotic keeps playback at the foot of
+            // the transcript tabs only.
+            .when(doc.has_audio && on_transcript, |this| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .w_full()
+                        .border_t_1()
+                        .border_color(e.border)
+                        .child(
+                            div()
+                                .w_full()
+                                .px(px(40.))
+                                .py(px(12.))
+                                .child(self.render_audio_bar(&doc, cx)),
+                        ),
                 )
-                .into_any_element(),
-            );
-        } else if !meeting.is_merged_meeting() {
-            chips
-                .push(chip(Ico::Video, meeting.app_name.clone(), lb.supporting).into_any_element());
-        }
-        // An imported file's audio came from neither this PC's microphone nor
-        // its system audio, so neither label applies.
-        if !meeting.is_imported() {
-            if meeting.has_system_track {
-                chips.push(
-                    chip(
-                        Ico::Volume2,
-                        getnotic_i18n::tr("Mic + system").into(),
-                        lb.supporting,
-                    )
-                    .into_any_element(),
-                );
-            } else {
-                chips.push(
-                    chip(Ico::TriangleAlert, getnotic_i18n::tr("Mic only").into(), lb.attention_text)
-                        .id("mic-only")
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(
-                                getnotic_i18n::tr("Only your microphone was recorded. Other participants are captured only if your mic picked them up."),
-                            )
-                            .build(window, cx)
-                        })
-                        .into_any_element(),
-                );
-            }
-        }
-        v_flex()
-            .gap(px(8.))
-            .child(
-                div()
-                    .text_size(ty::PAGE_TITLE)
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(lb.text)
-                    .line_clamp(2)
-                    .child(meeting.display_title()),
-            )
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_x(px(14.))
-                    .gap_y(px(6.))
-                    .items_center()
-                    .children(chips),
-            )
+            })
+            .into_any_element()
     }
 
     fn render_audio_bar(&self, doc: &MeetingDoc, cx: &mut Context<Self>) -> impl IntoElement {
@@ -365,17 +307,6 @@ impl MeetingsPage {
     ) -> Vec<AnyElement> {
         let lb = cx.lb().clone();
         let mut out = Vec::new();
-        if doc.meeting.is_sample() {
-            out.push(crate::sample::render_banner(
-                &self.data,
-                doc.meeting.id,
-                doc.transcript
-                    .as_ref()
-                    .is_some_and(|t| !t.segments.is_empty()),
-                doc.summary.is_some(),
-                cx,
-            ));
-        }
         if let Some(stage) = self.data.read(cx).processing.get(&doc.meeting.id).cloned() {
             let (icon, color) = match &stage {
                 ProcessingStage::Failed(_) => (Ico::TriangleAlert, lb.attention_text),
@@ -389,25 +320,36 @@ impl MeetingsPage {
                 }
                 _ => None,
             };
+            // EchoMind-style notice: a rounded card with the text on its own
+            // lines and the action below, so long messages wrap cleanly.
+            let e = crate::ui::echo::echo(cx);
             out.push(
-                h_flex()
+                v_flex()
+                    .w_full()
                     .gap(px(10.))
-                    .items_center()
+                    .px(px(14.))
+                    .py(px(12.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(e.border)
+                    .bg(e.card)
                     .child(
                         h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(6.))
+                            .w_full()
+                            .gap(px(8.))
                             .items_start()
-                            .text_size(ty::SECONDARY)
+                            .text_size(px(13.))
+                            .line_height(px(20.))
                             .text_color(color)
-                            .child(ui::icon(icon, px(14.), color))
+                            .child(div().pt(px(3.)).child(ui::icon(icon, px(14.), color)))
                             .child(div().flex_1().min_w_0().child(stage_label(&stage))),
                     )
                     .when_some(button, |this, (label, id)| {
                         this.child(
-                            Button::new(id).outline().small().label(label).on_click(
-                                cx.listener(|this, _, _, cx| this.process(true, true, cx)),
+                            h_flex().pl(px(22.)).child(
+                                Button::new(id).outline().small().label(label).on_click(
+                                    cx.listener(|this, _, _, cx| this.process(true, true, cx)),
+                                ),
                             ),
                         )
                     })
@@ -467,140 +409,6 @@ impl MeetingsPage {
             );
         }
         out
-    }
-
-    // -------------------------------------------------------------- summary
-
-    fn render_summary(&mut self, doc: &MeetingDoc, cx: &mut Context<Self>) -> AnyElement {
-        let lb = cx.lb().clone();
-        let mut sections: Vec<AnyElement> = Vec::new();
-        if !doc.recap.is_empty() {
-            let total = doc.recap.len();
-            let shown = if self.recap_expanded {
-                total
-            } else {
-                total.min(5)
-            };
-            let points = doc.recap.iter().take(shown).map(|point| {
-                div()
-                    .text_size(ty::BODY)
-                    .line_height(px(21.))
-                    .text_color(lb.text)
-                    .child(point.clone())
-                    .into_any_element()
-            });
-            let toggle = (total > 5).then(|| {
-                let label = if self.recap_expanded {
-                    getnotic_i18n::tr("Show Less").to_string()
-                } else {
-                    getnotic_i18n::format(
-                        "Show {0} More Points",
-                        &[("0", format!("{}", total - 5))],
-                    )
-                };
-                div()
-                    .id("recap-more")
-                    .text_size(ty::SECONDARY)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(lb.accent_text)
-                    .cursor_pointer()
-                    .hover(|s| s.underline())
-                    .child(label)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.recap_expanded = !this.recap_expanded;
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            });
-            sections.push(card(
-                getnotic_i18n::tr("Recap"),
-                v_flex().gap(px(10.)).children(points).children(toggle),
-                cx,
-            ));
-        }
-        sections.push(self.render_action_items(doc, cx));
-        let has_outcomes = doc.outcomes.as_ref().is_some_and(|o| {
-            !o.action_items.is_empty()
-                || !o.decision_records.is_empty()
-                || !o.open_questions.is_empty()
-        });
-        if has_outcomes {
-            let decisions: AnyElement = if doc.decisions.is_empty() {
-                empty_row(getnotic_i18n::tr("No cited decisions were extracted."), cx)
-            } else {
-                v_flex()
-                    .gap(px(12.))
-                    .children(doc.decisions.iter().enumerate().map(|(ix, decision)| {
-                        let citation = decision.citations.first().cloned();
-                        h_flex()
-                            .gap(px(10.))
-                            .items_start()
-                            .child(div().mt(px(2.)).child(ui::icon(
-                                Ico::CircleCheck,
-                                px(16.),
-                                lb.success_text,
-                            )))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(ty::BODY)
-                                    .line_height(px(20.))
-                                    .text_color(lb.text)
-                                    .child(doc.speakers_text(&decision.text)),
-                            )
-                            .when_some(citation, |this, citation| {
-                                let start = citation.start;
-                                let page = cx.entity().downgrade();
-                                this.child(action_row::evidence_pill(
-                                    ("decision-evidence", ix),
-                                    start,
-                                    Some(citation.excerpt.clone().into()),
-                                    move |_, cx| {
-                                        let _ = page
-                                            .update(cx, |this, cx| this.show_evidence(start, cx));
-                                    },
-                                    cx,
-                                ))
-                            })
-                            .into_any_element()
-                    }))
-                    .into_any_element()
-            };
-            sections.push(card(getnotic_i18n::tr("Decisions"), decisions, cx));
-            if !doc.questions.is_empty() {
-                let rows = doc.questions.iter().map(|question| {
-                    h_flex()
-                        .gap(px(10.))
-                        .items_start()
-                        .child(div().mt(px(2.)).child(ui::icon(
-                            Ico::CircleQuestionMark,
-                            px(16.),
-                            lb.attention_text,
-                        )))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(ty::BODY)
-                                .line_height(px(20.))
-                                .text_color(lb.text)
-                                .child(question.clone()),
-                        )
-                        .into_any_element()
-                });
-                sections.push(card(
-                    getnotic_i18n::tr("Open Questions"),
-                    v_flex().gap(px(10.)).children(rows),
-                    cx,
-                ));
-            }
-        }
-        sections.push(self.render_full_notes(doc, cx));
-        v_flex()
-            .gap(metric::SECTION_SPACING)
-            .children(sections)
-            .into_any_element()
     }
 
     pub(super) fn render_action_items(
@@ -776,156 +584,6 @@ impl MeetingsPage {
             window,
             cx,
         );
-    }
-
-    fn render_full_notes(&self, doc: &MeetingDoc, cx: &mut Context<Self>) -> AnyElement {
-        let lb = cx.lb().clone();
-        let expanded = self.full_notes_expanded;
-        let disclosure = h_flex()
-            .id("full-notes")
-            .gap(px(6.))
-            .items_center()
-            .cursor_pointer()
-            .text_size(ty::BODY)
-            .text_color(lb.text)
-            .child(ui::icon(
-                if expanded {
-                    Ico::ChevronDown
-                } else {
-                    Ico::ChevronRight
-                },
-                px(14.),
-                lb.text_secondary,
-            ))
-            .child(crate::ui::text::paragraph(getnotic_i18n::tr(
-                "Show Full Notes",
-            )))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.full_notes_expanded = !this.full_notes_expanded;
-                cx.notify();
-            }));
-        if !expanded {
-            return disclosure.into_any_element();
-        }
-        let notes = self.notes.saved.trim().to_string();
-        let body: AnyElement = if notes.is_empty() && !doc.has_summary() {
-            empty_row(getnotic_i18n::tr("No summary yet."), cx)
-        } else {
-            v_flex()
-                .max_w(metric::READING_MAX_WIDTH)
-                .gap(px(14.))
-                .when(!notes.is_empty(), |this| {
-                    this.child(
-                        v_flex()
-                            .gap(px(6.))
-                            .p(px(12.))
-                            .rounded(metric::GROUP_RADIUS)
-                            .bg(lb.chip_fill.opacity(0.6))
-                            .child(
-                                h_flex()
-                                    .gap(px(6.))
-                                    .items_center()
-                                    .text_size(ty::SECONDARY)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(lb.text_secondary)
-                                    .child(ui::icon(Ico::SquarePen, px(14.), lb.text_secondary))
-                                    .child(crate::ui::text::paragraph(getnotic_i18n::tr(
-                                        "Your notes",
-                                    ))),
-                            )
-                            .child(
-                                div()
-                                    .text_size(ty::BODY)
-                                    .text_color(lb.text)
-                                    .child(notes.clone()),
-                            ),
-                    )
-                })
-                .when_some(doc.summary_meta.clone(), |this, meta| {
-                    this.child(
-                        div()
-                            .text_size(ty::SECONDARY)
-                            .text_color(lb.text_secondary)
-                            .child(meta),
-                    )
-                })
-                .when(doc.has_summary(), |this| {
-                    this.child(
-                        div().text_size(ty::BODY).child(
-                            crate::ui::markdown_view::markdown(
-                                SharedString::from(format!("summary-{}", doc.meeting.id)),
-                                doc.summary_body.clone(),
-                            )
-                            .selectable(true),
-                        ),
-                    )
-                })
-                .into_any_element()
-        };
-        v_flex()
-            .gap(px(12.))
-            .child(disclosure)
-            .child(card(getnotic_i18n::tr("Summary"), body, cx))
-            .into_any_element()
-    }
-
-    // ---------------------------------------------------------------- notes
-
-    fn render_notes_tab(&self, cx: &mut Context<Self>) -> AnyElement {
-        let lb = cx.lb().clone();
-        let status = self.notes.status.clone();
-        v_flex()
-            .gap(px(12.))
-            .child(
-                h_flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(ty::SECTION)
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(lb.text)
-                            .child(crate::ui::text::paragraph(getnotic_i18n::tr("Your notes"))),
-                    )
-                    .child(
-                        div()
-                            .text_size(ty::SECONDARY)
-                            .text_color(lb.text_secondary)
-                            .child(status_text(&status)),
-                    ),
-            )
-            .child(
-                ui::grouped_surface(cx).p(px(6.)).child(
-                    Textarea::new(&self.notes.input)
-                        .large()
-                        .appearance(false)
-                        .h(px(460.)),
-                ),
-            )
-            .when_some(
-                match status {
-                    NotesStatus::Failed(message) => Some(message),
-                    _ => None,
-                },
-                |this, message| {
-                    this.child(
-                        div()
-                            .text_size(ty::SECONDARY)
-                            .text_color(lb.attention_text)
-                            .child(message),
-                    )
-                    .child(
-                        h_flex().child(
-                            Button::new("notes-retry")
-                                .outline()
-                                .small()
-                                .label(getnotic_i18n::tr("Retry saving"))
-                                .on_click(cx.listener(|this, _, _, cx| this.save_notes(false, cx))),
-                        ),
-                    )
-                },
-            )
-            .into_any_element()
     }
 
     // --------------------------------------------------------------- review
@@ -1157,13 +815,6 @@ impl MeetingsPage {
             window,
             cx,
         );
-    }
-}
-
-impl MeetingDoc {
-    /// Decision and question text with display speaker names.
-    fn speakers_text(&self, text: &str) -> String {
-        text.to_string()
     }
 }
 

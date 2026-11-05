@@ -15,7 +15,7 @@ pub const IMPORTED_APP_NAME: &str = "Imported file";
 /// in one can actually be read is only known once it is decoded.
 pub const IMPORTABLE_EXTENSIONS: &[&str] = &[
     "mp3", "m4a", "m4b", "aac", "mp4", "m4v", "mov", "wav", "wave", "aif", "aiff", "aifc", "caf",
-    "flac", "ogg", "oga", "mkv", "mka",
+    "flac", "ogg", "oga", "mpeg", "mpga", "mkv", "mka",
 ];
 
 pub fn is_importable(path: &Path) -> bool {
@@ -110,7 +110,14 @@ mod tests {
     #[test]
     fn only_audio_and_video_files_are_importable() {
         for name in [
-            "call.mp3", "call.M4A", "call.wav", "call.mp4", "call.mov", "call.ogg",
+            "call.mp3",
+            "call.M4A",
+            "call.wav",
+            "call.mp4",
+            "call.mov",
+            "call.ogg",
+            "call.mpeg",
+            "call.mpga",
         ] {
             assert!(is_importable(Path::new(name)), "{name}");
         }

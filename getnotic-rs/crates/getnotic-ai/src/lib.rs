@@ -20,11 +20,11 @@ pub mod download;
 pub mod embeddings;
 mod error;
 pub mod follow_up;
-pub mod getnotic_realtime;
-pub mod getnotic_auth;
 pub mod getnotic_api;
-pub mod getnotic_transcript;
+pub mod getnotic_auth;
+pub mod getnotic_realtime;
 pub mod getnotic_summary;
+pub mod getnotic_transcript;
 mod http;
 pub mod json;
 pub mod language;
@@ -46,6 +46,4 @@ pub use catalog::{ModelEntry, ModelKind, Preset};
 pub use download::{DownloadSpec, download, extract_archive};
 pub use error::{AiError, ai_error};
 pub use runtime::{Lease, LlamaBackend, LlamaServer, Role, RuntimeManager};
-pub use think::{
-    ChatRequest, Completion, EmbeddingClient, ThinkClient,
-};
+pub use think::{ChatRequest, Completion, EmbeddingClient, ThinkClient};

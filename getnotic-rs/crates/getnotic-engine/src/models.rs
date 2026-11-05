@@ -28,7 +28,9 @@ fn configured_speech_model(settings: &getnotic_core::Settings) -> Option<String>
         .transcription_config
         .resolve(&settings.transcription_language)
     {
-        getnotic_core::settings::TranscriptionProviderConfig::Local { model, .. } => Some(model.clone()),
+        getnotic_core::settings::TranscriptionProviderConfig::Local { model, .. } => {
+            Some(model.clone())
+        }
         getnotic_core::settings::TranscriptionProviderConfig::Remote { .. } => None,
     }
 }
@@ -75,7 +77,9 @@ impl Models {
     /// Ids the current settings need for meeting processing.
     pub fn meeting_requirements(&self, summarize: bool) -> Vec<String> {
         let settings = self.shared.settings();
-        let mut ids = configured_speech_model(&settings).into_iter().collect::<Vec<_>>();
+        let mut ids = configured_speech_model(&settings)
+            .into_iter()
+            .collect::<Vec<_>>();
         ids.extend(getnotic_speech::models::supporting_ids(
             settings.multi_speaker_diarization,
         ));
@@ -116,7 +120,9 @@ impl Models {
 
     pub fn transcription_requirements(&self) -> Vec<String> {
         let settings = self.shared.settings();
-        let mut ids = configured_speech_model(&settings).into_iter().collect::<Vec<_>>();
+        let mut ids = configured_speech_model(&settings)
+            .into_iter()
+            .collect::<Vec<_>>();
         ids.extend(getnotic_speech::models::supporting_ids(false));
         ids
     }

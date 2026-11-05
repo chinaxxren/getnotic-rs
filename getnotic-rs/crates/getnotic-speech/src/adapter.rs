@@ -3,9 +3,9 @@
 //! The recorder and pipeline should depend on these types rather than on a
 //! concrete Whisper, WebSocket, or vendor protocol.
 
-use std::path::Path;
 use std::collections::VecDeque;
 use std::future::Future;
+use std::path::Path;
 use std::pin::Pin;
 
 use anyhow::Result;
@@ -52,12 +52,17 @@ pub struct TranscriptTrail {
 
 impl TranscriptTrail {
     pub fn new(capacity: usize) -> Self {
-        Self { words: VecDeque::with_capacity(capacity), capacity }
+        Self {
+            words: VecDeque::with_capacity(capacity),
+            capacity,
+        }
     }
 
     pub fn push(&mut self, text: &str) {
         for word in text.split_whitespace() {
-            if self.words.len() == self.capacity { self.words.pop_front(); }
+            if self.words.len() == self.capacity {
+                self.words.pop_front();
+            }
             self.words.push_back(word.to_string());
         }
         self.collapse_repetition();
@@ -67,17 +72,23 @@ impl TranscriptTrail {
         (!self.words.is_empty()).then(|| self.words.iter().cloned().collect::<Vec<_>>().join(" "))
     }
 
-    pub fn clear(&mut self) { self.words.clear(); }
+    pub fn clear(&mut self) {
+        self.words.clear();
+    }
 
     fn collapse_repetition(&mut self) {
         for size in 1..=7 {
             let len = self.words.len();
-            if len < size * 2 { continue; }
+            if len < size * 2 {
+                continue;
+            }
             let repeated = (0..size).all(|i| {
                 self.words[len - size + i].eq_ignore_ascii_case(&self.words[len - size * 2 + i])
             });
             if repeated {
-                for _ in 0..size { self.words.pop_back(); }
+                for _ in 0..size {
+                    self.words.pop_back();
+                }
                 self.collapse_repetition();
                 break;
             }
@@ -86,7 +97,9 @@ impl TranscriptTrail {
 }
 
 impl Default for TranscriptTrail {
-    fn default() -> Self { Self::new(150) }
+    fn default() -> Self {
+        Self::new(150)
+    }
 }
 
 pub trait TranscriptionAdapter: Send + Sync {
@@ -127,7 +140,9 @@ impl LocalTranscriptionAdapter {
 }
 
 impl MeetingTranscriptionAdapter for LocalTranscriptionAdapter {
-    fn provider_id(&self) -> &'static str { "local" }
+    fn provider_id(&self) -> &'static str {
+        "local"
+    }
 
     fn transcribe_meeting(
         &self,
@@ -136,12 +151,15 @@ impl MeetingTranscriptionAdapter for LocalTranscriptionAdapter {
         options: &crate::TranscribeOptions,
         progress: &mut dyn FnMut(crate::TranscribeProgress),
     ) -> Result<getnotic_core::Transcript> {
-        self.transcriber.transcribe_meeting(mic, system, options, progress)
+        self.transcriber
+            .transcribe_meeting(mic, system, options, progress)
     }
 }
 
 impl MeetingTranscriptionAdapter for crate::Transcriber {
-    fn provider_id(&self) -> &'static str { "local" }
+    fn provider_id(&self) -> &'static str {
+        "local"
+    }
 
     fn transcribe_meeting(
         &self,
@@ -155,9 +173,15 @@ impl MeetingTranscriptionAdapter for crate::Transcriber {
 }
 
 impl TranscriptionAdapter for LocalTranscriptionAdapter {
-    fn provider_id(&self) -> &'static str { "local" }
-    fn supports_language(&self, _language: &str) -> bool { true }
-    fn supports_word_timestamps(&self) -> bool { true }
+    fn provider_id(&self) -> &'static str {
+        "local"
+    }
+    fn supports_language(&self, _language: &str) -> bool {
+        true
+    }
+    fn supports_word_timestamps(&self) -> bool {
+        true
+    }
 
     fn transcribe(
         &self,
@@ -168,20 +192,28 @@ impl TranscriptionAdapter for LocalTranscriptionAdapter {
         let language = request.language.map(str::to_string);
         let audio = audio.to_path_buf();
         Box::pin(async move {
-        let samples = getnotic_audio::read_mono_16k(&audio)?;
-        let segments = transcriber.transcribe_samples(samples.as_slice(), language.as_deref())?;
-        Ok(TranscriptionResult {
-            text: segments.iter().map(|segment| segment.text.as_str()).collect::<Vec<_>>().join(" "),
-            segments: segments.iter().map(|segment| TranscriptionSegment {
-                start_ms: (segment.start * 1000.0).max(0.0) as u64,
-                end_ms: (segment.end * 1000.0).max(0.0) as u64,
-                text: segment.text.clone(),
-                confidence_millis: None,
-                speaker: String::new(),
-            }).collect(),
-            words: Vec::new(),
-            detected_language: language,
-        })
+            let samples = getnotic_audio::read_mono_16k(&audio)?;
+            let segments =
+                transcriber.transcribe_samples(samples.as_slice(), language.as_deref())?;
+            Ok(TranscriptionResult {
+                text: segments
+                    .iter()
+                    .map(|segment| segment.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                segments: segments
+                    .iter()
+                    .map(|segment| TranscriptionSegment {
+                        start_ms: (segment.start * 1000.0).max(0.0) as u64,
+                        end_ms: (segment.end * 1000.0).max(0.0) as u64,
+                        text: segment.text.clone(),
+                        confidence_millis: None,
+                        speaker: String::new(),
+                    })
+                    .collect(),
+                words: Vec::new(),
+                detected_language: language,
+            })
         })
     }
 }
@@ -193,22 +225,28 @@ mod tests {
     struct Fake;
 
     impl TranscriptionAdapter for Fake {
-        fn provider_id(&self) -> &'static str { "fake" }
+        fn provider_id(&self) -> &'static str {
+            "fake"
+        }
         fn supports_language(&self, language: &str) -> bool {
             language == "auto" || language == "en"
         }
-        fn supports_word_timestamps(&self) -> bool { true }
+        fn supports_word_timestamps(&self) -> bool {
+            true
+        }
         fn transcribe(
             &self,
             request: TranscriptionRequest<'_>,
             _audio: &Path,
         ) -> Pin<Box<dyn Future<Output = Result<TranscriptionResult>> + Send + '_>> {
             let text = request.prior_context.unwrap_or_default().to_string();
-            Box::pin(async move { Ok(TranscriptionResult {
-                text,
-                segments: Vec::new(),
-                ..Default::default()
-            }) })
+            Box::pin(async move {
+                Ok(TranscriptionResult {
+                    text,
+                    segments: Vec::new(),
+                    ..Default::default()
+                })
+            })
         }
     }
 

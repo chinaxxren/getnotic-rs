@@ -1,13 +1,24 @@
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
-use gpui_kit::*;
+use gpui_kit::base::v_flex;
 use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
 
+use crate::theme::LbThemeExt as _;
 use crate::ui::flow::edges;
 use crate::ui::flow::store::FlowState;
 use crate::ui::flow::types::*;
 
 type NodeRendererFn = Box<dyn Fn(&FlowNode, &mut Window, &mut App) -> AnyElement>;
+
+fn visible_nodes_measured(nodes: &[FlowNode]) -> bool {
+    nodes
+        .iter()
+        .filter(|node| !node.hidden)
+        .all(|node| node.measured_width.is_some() && node.measured_height.is_some())
+}
 
 /// The top-level flow graph component.
 ///
@@ -32,16 +43,25 @@ pub struct FlowGraph {
     grid_color: u32,
     /// Background pattern style.
     bg_pattern: BackgroundPattern,
+    /// Whether the graph surface should let its parent background show through.
+    transparent_background: bool,
+    /// Whether to paint the background pattern.
+    show_background_pattern: bool,
+    show_zoom_controls: bool,
+    graph_size: Rc<Cell<(f32, f32)>>,
     /// Node wrapper background color.
     node_bg_color: u32,
     /// Node wrapper border color.
     node_border_color: u32,
-    /// Whether we've done the initial measurement pass.
-    measured: bool,
+    /// Fit once against the actual graph bounds after layout.
+    fit_padding: Option<f32>,
+    fit_done: Rc<Cell<bool>>,
+    last_layout_generation: u64,
 }
 
 impl FlowGraph {
     pub fn new(state: Entity<FlowState>, cx: &mut Context<Self>) -> Self {
+        let layout_generation = state.read(cx).layout_generation;
         Self {
             state,
             focus_handle: cx.focus_handle(),
@@ -55,9 +75,15 @@ impl FlowGraph {
             bg_color: 0xf8f8f8,
             grid_color: 0xd4d4d4,
             bg_pattern: BackgroundPattern::Dots,
+            transparent_background: false,
+            show_background_pattern: true,
+            show_zoom_controls: false,
+            graph_size: Rc::new(Cell::new((0.0, 0.0))),
             node_bg_color: 0xffffff,
             node_border_color: 0xe2e2e2,
-            measured: false,
+            fit_padding: None,
+            fit_done: Rc::new(Cell::new(false)),
+            last_layout_generation: layout_generation,
         }
     }
 
@@ -82,10 +108,7 @@ impl FlowGraph {
     }
 
     /// Set the on_connect callback.
-    pub fn on_connect(
-        mut self,
-        callback: impl Fn(&Connection, &mut FlowState) + 'static,
-    ) -> Self {
+    pub fn on_connect(mut self, callback: impl Fn(&Connection, &mut FlowState) + 'static) -> Self {
         self.on_connect = Some(Box::new(callback));
         self
     }
@@ -105,6 +128,12 @@ impl FlowGraph {
 
     pub fn no_handles(mut self) -> Self {
         self.show_handles = false;
+        self
+    }
+
+    /// Fit the graph once after its container has a real size.
+    pub fn fit_view_on_mount(mut self, padding: f32) -> Self {
+        self.fit_padding = Some(padding);
         self
     }
 
@@ -138,6 +167,24 @@ impl FlowGraph {
         self
     }
 
+    /// Let the parent surface provide the graph background.
+    pub fn transparent_background(mut self) -> Self {
+        self.transparent_background = true;
+        self
+    }
+
+    /// Do not paint a graph background pattern.
+    pub fn no_background_pattern(mut self) -> Self {
+        self.show_background_pattern = false;
+        self
+    }
+
+    /// Show zoom in, zoom out, and fit controls in the graph corner.
+    pub fn show_zoom_controls(mut self) -> Self {
+        self.show_zoom_controls = true;
+        self
+    }
+
     /// Set custom connection validation.
     pub fn validate_connection(
         mut self,
@@ -154,7 +201,8 @@ impl FlowGraph {
         viewport: &Viewport,
         is_connecting: bool,
         snap_node_id: Option<&NodeId>,
-        _entity_id: EntityId,
+        scale_dimensions_with_zoom: bool,
+        entity_id: EntityId,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
@@ -192,29 +240,44 @@ impl FlowGraph {
         // Build handle dot elements (skip if not connecting to reduce overhead)
         // GetNotic: a read-only graph (the mind map) draws no handle dots.
         let handle_elements = if self.show_handles && !node.handles.is_empty() {
-            Self::render_handles(&node.handles, &node.id, &state, is_connecting, snap_node_id, node_bg, node_border)
+            Self::render_handles(
+                &node.handles,
+                &node.id,
+                &state,
+                is_connecting,
+                snap_node_id,
+                node_bg,
+                node_border,
+            )
         } else {
             Vec::new()
         };
 
         // Per-node measurement canvas: captures actual wrapper size.
-        // Writes dimensions silently — the graph-level re-render is triggered once.
         let measure_state = self.state.clone();
         let measure_node_id = node.id.clone();
         let prev_w = node.measured_width;
         let prev_h = node.measured_height;
+        let measurement_scale = if scale_dimensions_with_zoom {
+            viewport.zoom
+        } else {
+            1.0
+        };
         let measure_canvas = canvas(
             |_bounds, _window, _cx| {},
-            move |bounds, _: (), _window, cx| {
-                let w = bounds.size.width;
-                let h = bounds.size.height;
+            move |bounds, _: (), window, cx| {
+                let w = px(bounds.size.width.as_f32() / measurement_scale);
+                let h = px(bounds.size.height.as_f32() / measurement_scale);
                 if prev_w != Some(w) || prev_h != Some(h) {
-                    measure_state.update(cx, |state, _| {
+                    measure_state.update(cx, |state, cx| {
                         if let Some(node) = state.get_node_mut(&measure_node_id) {
                             node.measured_width = Some(w);
                             node.measured_height = Some(h);
                         }
+                        cx.notify();
                     });
+                    cx.notify(entity_id);
+                    window.request_animation_frame();
                 }
             },
         )
@@ -350,7 +413,11 @@ impl FlowGraph {
                     // Valid potential target — subtle blue
                     (gpui_kit::rgb(0x93c5fd), gpui_kit::rgb(0x3b82f6), 1.0)
                 } else {
-                    (gpui_kit::rgb(default_bg), gpui_kit::rgb(default_border), 1.0)
+                    (
+                        gpui_kit::rgb(default_bg),
+                        gpui_kit::rgb(default_border),
+                        1.0,
+                    )
                 };
                 let dot_size = handle_size * size_mult;
 
@@ -432,11 +499,9 @@ impl FlowGraph {
 
                                     if state.is_valid_connection(&connection) {
                                         state.push_undo();
-                                        let edge_id: SharedString = format!(
-                                            "e{}-{}",
-                                            connection.source, connection.target
-                                        )
-                                        .into();
+                                        let edge_id: SharedString =
+                                            format!("e{}-{}", connection.source, connection.target)
+                                                .into();
                                         state.add_edge_from_connection(&connection, edge_id);
                                     }
                                 }
@@ -516,18 +581,25 @@ impl FlowGraph {
         match pattern {
             BackgroundPattern::Dots => {
                 let dot_size = px(1.5 * viewport.zoom.min(1.0));
+                let half = dot_size / 2.;
+                let mut dots = PathBuilder::fill();
                 let mut x = start_x;
                 while x < bw {
                     let mut y = start_y;
                     while y < bh {
-                        let dot_bounds = Bounds::new(
-                            Point::new(ox + px(x) - dot_size / 2.0, oy + px(y) - dot_size / 2.0),
-                            Size { width: dot_size, height: dot_size },
-                        );
-                        window.paint_quad(gpui_kit::fill(dot_bounds, color));
+                        let left = ox + px(x) - half;
+                        let top = oy + px(y) - half;
+                        dots.move_to(Point::new(left, top));
+                        dots.line_to(Point::new(left + dot_size, top));
+                        dots.line_to(Point::new(left + dot_size, top + dot_size));
+                        dots.line_to(Point::new(left, top + dot_size));
+                        dots.close();
                         y += spacing;
                     }
                     x += spacing;
+                }
+                if let Ok(path) = dots.build() {
+                    window.paint_path(path, color);
                 }
             }
             BackgroundPattern::Lines => {
@@ -536,7 +608,10 @@ impl FlowGraph {
                 while x < bw {
                     let line = Bounds::new(
                         Point::new(ox + px(x), oy),
-                        Size { width: line_w, height: bounds.size.height },
+                        Size {
+                            width: line_w,
+                            height: bounds.size.height,
+                        },
                     );
                     window.paint_quad(gpui_kit::fill(line, color));
                     x += spacing;
@@ -549,7 +624,10 @@ impl FlowGraph {
                 while x < bw {
                     let line = Bounds::new(
                         Point::new(ox + px(x), oy),
-                        Size { width: line_w, height: bounds.size.height },
+                        Size {
+                            width: line_w,
+                            height: bounds.size.height,
+                        },
                     );
                     window.paint_quad(gpui_kit::fill(line, color));
                     x += spacing;
@@ -559,7 +637,10 @@ impl FlowGraph {
                 while y < bh {
                     let line = Bounds::new(
                         Point::new(ox, oy + px(y)),
-                        Size { width: bounds.size.width, height: line_w },
+                        Size {
+                            width: bounds.size.width,
+                            height: line_w,
+                        },
                     );
                     window.paint_quad(gpui_kit::fill(line, color));
                     y += spacing;
@@ -593,16 +674,40 @@ impl FlowGraph {
         // Blue border
         let border_color: Background = gpui_kit::rgb(0x3b82f6).into();
         // Top
-        let top = Bounds::new(Point::new(px(x), px(y)), Size { width: px(w), height: px(1.0) });
+        let top = Bounds::new(
+            Point::new(px(x), px(y)),
+            Size {
+                width: px(w),
+                height: px(1.0),
+            },
+        );
         window.paint_quad(fill(top, border_color.clone()));
         // Bottom
-        let bottom = Bounds::new(Point::new(px(x), px(y + h - 1.0)), Size { width: px(w), height: px(1.0) });
+        let bottom = Bounds::new(
+            Point::new(px(x), px(y + h - 1.0)),
+            Size {
+                width: px(w),
+                height: px(1.0),
+            },
+        );
         window.paint_quad(fill(bottom, border_color.clone()));
         // Left
-        let left = Bounds::new(Point::new(px(x), px(y)), Size { width: px(1.0), height: px(h) });
+        let left = Bounds::new(
+            Point::new(px(x), px(y)),
+            Size {
+                width: px(1.0),
+                height: px(h),
+            },
+        );
         window.paint_quad(fill(left, border_color.clone()));
         // Right
-        let right = Bounds::new(Point::new(px(x + w - 1.0), px(y)), Size { width: px(1.0), height: px(h) });
+        let right = Bounds::new(
+            Point::new(px(x + w - 1.0), px(y)),
+            Size {
+                width: px(1.0),
+                height: px(h),
+            },
+        );
         window.paint_quad(fill(right, border_color));
     }
 
@@ -640,11 +745,17 @@ impl Render for FlowGraph {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // On second render, edges will have correct node measurements
         // from the first render's measurement canvases.
-        if !self.measured {
-            self.measured = true;
-            cx.notify(); // triggers one immediate re-render
+        let layout_generation = self.state.read(cx).layout_generation;
+        if layout_generation != self.last_layout_generation {
+            self.last_layout_generation = layout_generation;
+            self.fit_done.set(false);
         }
-
+        let fit_ready = if self.fit_padding.is_none() {
+            true
+        } else {
+            visible_nodes_measured(&self.state.read(cx).nodes)
+        };
+        let fit_pending = self.fit_padding.is_some() && !self.fit_done.get();
         let entity_id = cx.entity_id();
         let window_size = window.viewport_size();
         let win_w = window_size.width.as_f32();
@@ -652,7 +763,17 @@ impl Render for FlowGraph {
         let cull_margin = 200.0;
 
         // Read state, extract what we need, then release the borrow
-        let (viewport, is_panning, is_connecting, snap_node_id, connecting_draft, selection_box, visible_nodes, edge_label_elements) = {
+        let (
+            viewport,
+            is_panning,
+            is_connecting,
+            snap_node_id,
+            connecting_draft,
+            selection_box,
+            scale_dimensions_with_zoom,
+            visible_nodes,
+            edge_label_elements,
+        ) = {
             let state = self.state.read(cx);
             let viewport = state.viewport;
             let is_panning = state.pan_drag.is_some();
@@ -664,6 +785,7 @@ impl Render for FlowGraph {
                 .map(|t| t.node_id.clone());
             let connecting_draft = state.connecting.clone();
             let selection_box = state.selection_box;
+            let scale_dimensions_with_zoom = state.node_dimensions_scale_with_zoom;
 
             // Build visible node indices
             let mut visible_indices: Vec<usize> = Vec::new();
@@ -672,10 +794,18 @@ impl Render for FlowGraph {
                     continue;
                 }
                 let (sx, sy) = viewport.flow_to_screen(node.position);
-                let nw = node.measured_width.map(|p| p.as_f32()).unwrap_or(150.0);
-                let nh = node.measured_height.map(|p| p.as_f32()).unwrap_or(50.0);
-                if sx + nw < -cull_margin || sx > win_w + cull_margin
-                    || sy + nh < -cull_margin || sy > win_h + cull_margin
+                let scale = if scale_dimensions_with_zoom {
+                    viewport.zoom
+                } else {
+                    1.0
+                };
+                let nw = node.measured_width.map(|p| p.as_f32()).unwrap_or(150.0) * scale;
+                let nh = node.measured_height.map(|p| p.as_f32()).unwrap_or(50.0) * scale;
+                if !fit_pending
+                    && (sx + nw < -cull_margin
+                        || sx > win_w + cull_margin
+                        || sy + nh < -cull_margin
+                        || sy > win_h + cull_margin)
                 {
                     continue;
                 }
@@ -713,20 +843,46 @@ impl Render for FlowGraph {
                 }
             }
 
-            (viewport, is_panning, is_connecting, snap_node_id, connecting_draft, selection_box, visible_nodes, edge_label_elements)
+            (
+                viewport,
+                is_panning,
+                is_connecting,
+                snap_node_id,
+                connecting_draft,
+                selection_box,
+                scale_dimensions_with_zoom,
+                visible_nodes,
+                edge_label_elements,
+            )
         }; // state borrow ends here
 
         // Render only visible nodes
         let mut node_elements: Vec<AnyElement> = Vec::with_capacity(visible_nodes.len());
         for node in &visible_nodes {
-            node_elements.push(self.render_node(node, &viewport, is_connecting, snap_node_id.as_ref(), entity_id, window, cx));
+            node_elements.push(self.render_node(
+                node,
+                &viewport,
+                is_connecting,
+                snap_node_id.as_ref(),
+                scale_dimensions_with_zoom,
+                entity_id,
+                window,
+                cx,
+            ));
         }
 
         let state_for_canvas = self.state.clone();
         let viewport_for_canvas = viewport;
+        let fit_padding = self.fit_padding;
+        let fit_done = self.fit_done.clone();
         let bg_color = self.bg_color;
         let grid_color = self.grid_color;
         let bg_pattern = self.bg_pattern;
+        let transparent_background = self.transparent_background;
+        let show_background_pattern = self.show_background_pattern;
+        let show_zoom_controls = self.show_zoom_controls;
+        let graph_size = self.graph_size.clone();
+        let graph_size_for_canvas = graph_size.clone();
         let state_for_scroll = self.state.clone();
         let state_for_mouse_down = self.state.clone();
         let state_for_mouse_move = self.state.clone();
@@ -734,13 +890,15 @@ impl Render for FlowGraph {
         let state_for_key = self.state.clone();
         let state_for_pinch = self.state.clone();
 
-        div()
+        let graph = div()
             .id("flow-graph")
             .track_focus(&self.focus_handle)
             .size_full()
             .overflow_hidden()
             .relative()
-            .bg(gpui_kit::rgb(bg_color))
+            .when(!transparent_background, |this| {
+                this.bg(gpui_kit::rgb(bg_color))
+            })
             .cursor(if is_panning {
                 CursorStyle::ClosedHand
             } else if is_connecting {
@@ -753,7 +911,37 @@ impl Render for FlowGraph {
                 canvas(
                     |_bounds, _window, _cx| {},
                     move |bounds, _: (), window, cx| {
-                        Self::paint_grid(&bounds, &viewport_for_canvas, grid_color, bg_pattern, window);
+                        graph_size_for_canvas
+                            .set((bounds.size.width.as_f32(), bounds.size.height.as_f32()));
+                        let was_ready = fit_padding.is_none() || fit_done.get();
+                        if !was_ready {
+                            if fit_ready {
+                                if let Some(padding) = fit_padding {
+                                    let width = bounds.size.width.as_f32();
+                                    let height = bounds.size.height.as_f32();
+                                    if width > 0.0 && height > 0.0 {
+                                        fit_done.set(true);
+                                        state_for_canvas.update(cx, |state, cx| {
+                                            state.fit_view(padding, width, height);
+                                            cx.notify();
+                                        });
+                                        cx.notify(entity_id);
+                                    }
+                                }
+                            }
+                            // Layout and measurement happen across frames. Keep requesting a
+                            // frame until the real container and node dimensions are available.
+                            window.request_animation_frame();
+                        }
+                        if show_background_pattern {
+                            Self::paint_grid(
+                                &bounds,
+                                &viewport_for_canvas,
+                                grid_color,
+                                bg_pattern,
+                                window,
+                            );
+                        }
                         let state = state_for_canvas.read(cx);
                         edges::paint_edges(state, bounds.origin, window);
 
@@ -773,6 +961,58 @@ impl Render for FlowGraph {
             )
             // Node layer
             .children(node_elements)
+            .when(show_zoom_controls, |graph| {
+                let state_in = self.state.clone();
+                let state_out = self.state.clone();
+                let state_fit = self.state.clone();
+                let graph_size_in = graph_size.clone();
+                let graph_size_out = graph_size.clone();
+                let graph_size_fit = graph_size.clone();
+                let controls_bg = cx.lb().elevated;
+                let controls_border = cx.lb().separator;
+                let controls_text = cx.lb().text;
+                let entity_id = cx.entity_id();
+                graph.child(
+                    v_flex()
+                        .absolute()
+                        .right(px(16.))
+                        .bottom(px(16.))
+                        .gap(px(4.))
+                        .p(px(4.))
+                        .rounded(px(10.))
+                        .bg(controls_bg)
+                        .border_1()
+                        .border_color(controls_border)
+                        .child(zoom_button("+", controls_text, {
+                            move |cx| {
+                                let (width, height) = graph_size_in.get();
+                                state_in.update(cx, |state, _| state.zoom_in(width, height));
+                                cx.notify(entity_id);
+                            }
+                        }))
+                        .child(zoom_button("−", controls_text, {
+                            move |cx| {
+                                let (width, height) = graph_size_out.get();
+                                state_out.update(cx, |state, _| state.zoom_out(width, height));
+                                cx.notify(entity_id);
+                            }
+                        }))
+                        .child(zoom_button("↢", controls_text, {
+                            let padding = self.fit_padding.unwrap_or(40.);
+                            let fit_done = self.fit_done.clone();
+                            move |cx| {
+                                let (width, height) = graph_size_fit.get();
+                                if width <= 0.0 || height <= 0.0 {
+                                    return;
+                                }
+                                state_fit
+                                    .update(cx, |state, _| state.fit_view(padding, width, height));
+                                fit_done.set(true);
+                                cx.notify(entity_id);
+                            }
+                        })),
+                )
+            })
             // Edge labels
             .children(edge_label_elements)
             // Mouse down on empty space → start panning, deselect, or edge selection
@@ -839,7 +1079,8 @@ impl Render for FlowGraph {
                     });
                     cx.notify(entity_id);
                 }
-            })
+            });
+        graph
             // Global mouse move → handle dragging, panning, or connecting
             .on_mouse_move({
                 let entity_id = entity_id;
@@ -1006,7 +1247,10 @@ impl Render for FlowGraph {
                     let graph_focused = focus.is_focused(window);
 
                     // Undo: Cmd+Z (always allowed)
-                    if key == "z" && event.keystroke.modifiers.platform && !event.keystroke.modifiers.shift {
+                    if key == "z"
+                        && event.keystroke.modifiers.platform
+                        && !event.keystroke.modifiers.shift
+                    {
                         state_for_key.update(cx, |state, _| {
                             state.undo();
                         });
@@ -1014,7 +1258,10 @@ impl Render for FlowGraph {
                         return;
                     }
                     // Redo: Cmd+Shift+Z
-                    if key == "z" && event.keystroke.modifiers.platform && event.keystroke.modifiers.shift {
+                    if key == "z"
+                        && event.keystroke.modifiers.platform
+                        && event.keystroke.modifiers.shift
+                    {
                         state_for_key.update(cx, |state, _| {
                             state.redo();
                         });
@@ -1075,10 +1322,8 @@ impl Render for FlowGraph {
                                 (old_zoom + zoom_delta).clamp(state.min_zoom, state.max_zoom);
                             let mx = mouse_pos.x.as_f32();
                             let my = mouse_pos.y.as_f32();
-                            state.viewport.x =
-                                mx - (mx - state.viewport.x) * (new_zoom / old_zoom);
-                            state.viewport.y =
-                                my - (my - state.viewport.y) * (new_zoom / old_zoom);
+                            state.viewport.x = mx - (mx - state.viewport.x) * (new_zoom / old_zoom);
+                            state.viewport.y = my - (my - state.viewport.y) * (new_zoom / old_zoom);
                             state.viewport.zoom = new_zoom;
                         });
                     } else {
@@ -1103,14 +1348,53 @@ impl Render for FlowGraph {
                             (old_zoom * (1.0 + zoom_delta)).clamp(state.min_zoom, state.max_zoom);
                         let mx = mouse_pos.x.as_f32();
                         let my = mouse_pos.y.as_f32();
-                        state.viewport.x =
-                            mx - (mx - state.viewport.x) * (new_zoom / old_zoom);
-                        state.viewport.y =
-                            my - (my - state.viewport.y) * (new_zoom / old_zoom);
+                        state.viewport.x = mx - (mx - state.viewport.x) * (new_zoom / old_zoom);
+                        state.viewport.y = my - (my - state.viewport.y) * (new_zoom / old_zoom);
                         state.viewport.zoom = new_zoom;
                     });
                     cx.notify(entity_id);
                 }
             })
+    }
+}
+
+fn zoom_button(
+    label: &'static str,
+    text_color: Hsla,
+    on_press: impl Fn(&mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(SharedString::from(label))
+        .w(px(30.))
+        .h(px(30.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .cursor(CursorStyle::PointingHand)
+        .text_size(px(16.))
+        .text_color(text_color)
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            cx.stop_propagation();
+            on_press(cx);
+        })
+        .child(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::visible_nodes_measured;
+    use crate::ui::flow::types::FlowNode;
+
+    #[test]
+    fn fitting_waits_for_visible_node_measurements() {
+        assert!(!visible_nodes_measured(&[FlowNode::new("a", 0., 0.)]));
+        assert!(visible_nodes_measured(&[
+            FlowNode::new("a", 0., 0.).size(80., 32.)
+        ]));
+
+        let mut hidden = FlowNode::new("hidden", 0., 0.);
+        hidden.hidden = true;
+        assert!(visible_nodes_measured(&[hidden]));
     }
 }

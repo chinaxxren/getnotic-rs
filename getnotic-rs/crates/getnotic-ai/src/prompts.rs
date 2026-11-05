@@ -273,7 +273,6 @@ Do not quote or restate candidate metadata.";
 
 // ------------------------------------------------------------------ other
 
-
 /// The Models view's "Check connection".
 pub const CONNECTIVITY_TEST_SYSTEM: &str =
     "You are a connectivity test. Reply with one short sentence.";

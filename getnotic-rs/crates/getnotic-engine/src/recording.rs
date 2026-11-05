@@ -11,12 +11,12 @@ use parking_lot::Mutex;
 use chrono::{DateTime, Utc};
 use getnotic_audio::{Recorder, RecorderOptions};
 use getnotic_core::calendar::{self as calendar_policy, CalendarEvent};
-use getnotic_core::{Library, Meeting, Settings};
 use getnotic_core::model::{AttributionSource, ChunkMetadata, Segment, Transcript};
+use getnotic_core::{Library, Meeting, Settings};
 use uuid::Uuid;
 
-use crate::pipeline::Pipeline;
 use crate::getnotic_realtime::{GetNoticRealtimeEvent, GetNoticRealtimeTranscriber};
+use crate::pipeline::Pipeline;
 use crate::{EngineEvent, LiveLine, LivePreview, LivePreviewState, RecordingUpdate, Shared};
 
 pub struct Recording {
@@ -40,6 +40,8 @@ struct Active {
     realtime_segments: Arc<Mutex<Vec<getnotic_ai::getnotic_realtime::Transcription>>>,
     realtime_turns: Arc<Mutex<Vec<crate::live_segments::LiveSegment>>>,
     realtime_server_meeting: Arc<Mutex<Option<String>>>,
+    realtime_paused: Arc<AtomicBool>,
+    realtime_preview: Arc<Mutex<LivePreview>>,
 }
 
 /// What a recording is for (`MeetingDetectionContext`).
@@ -126,10 +128,7 @@ impl Recording {
                 log::warn!("could not save the calendar details of the recording: {err:#}");
             }
         }
-        let realtime_preview = Arc::new(Mutex::new(LivePreview {
-            state: LivePreviewState::Running,
-            ..LivePreview::default()
-        }));
+        let realtime_preview = Arc::new(Mutex::new(LivePreview::default()));
         let realtime_segments = Arc::new(Mutex::new(Vec::new()));
         // Speaker turns built as the web client builds them
         // (`segmentState.ts`); the preview shows one line per turn and the
@@ -137,6 +136,7 @@ impl Recording {
         let realtime_turns = Arc::new(Mutex::new(Vec::<crate::live_segments::LiveSegment>::new()));
         // The server's meeting id, so the detail page can load its transcript.
         let realtime_server_meeting = Arc::new(Mutex::new(None::<String>));
+        let realtime_paused = Arc::new(AtomicBool::new(false));
         // 选择模型 → 官方 streams to the GetNotic server; 本地 / 远程 never do.
         // Without a network (the system says so), skip the server and say why.
         let online = getnotic_platform::network::maybe_online();
@@ -152,6 +152,7 @@ impl Recording {
             let segments = realtime_segments.clone();
             let turns = realtime_turns.clone();
             let server_meeting = realtime_server_meeting.clone();
+            let paused = realtime_paused.clone();
             let event_sink = self.shared.clone();
             let config = getnotic_ai::getnotic_realtime::GetNoticConfig {
                 websocket_url: getnotic_core::config::Config::global().websocket_url(),
@@ -173,6 +174,44 @@ impl Recording {
             // (`sessionStartedAtMs = Date.now()`, `formatRelativeTimeLabel`).
             let started_ms = chrono::Utc::now().timestamp_millis() as f64;
             match GetNoticRealtimeTranscriber::start(config, meeting.id.as_u128() as u64, move |event| {
+                match event {
+                    GetNoticRealtimeEvent::Started => {
+                        if paused.load(Ordering::Acquire) {
+                            log::error!("official live transcript protocol error: received started while resuming; expected resumed");
+                            return;
+                        }
+                        paused.store(false, Ordering::Release);
+                        let mut state = preview.lock();
+                        state.state = LivePreviewState::Running;
+                        state.status = None;
+                        log::info!("official live transcript state=Running after server start confirmation");
+                        event_sink.emit(EngineEvent::LivePreview(state.clone()));
+                        return;
+                    }
+                    GetNoticRealtimeEvent::Resumed => {
+                        paused.store(false, Ordering::Release);
+                        let mut state = preview.lock();
+                        state.state = LivePreviewState::Running;
+                        state.status = None;
+                        log::info!("official live transcript state=Running after server resume confirmation");
+                        event_sink.emit(EngineEvent::LivePreview(state.clone()));
+                        return;
+                    }
+                    GetNoticRealtimeEvent::ServerMeeting(id) => {
+                        log::info!("official live transcript server meeting id received");
+                        *server_meeting.lock() = Some(id);
+                        return;
+                    }
+                    GetNoticRealtimeEvent::Error(message) => {
+                        log::error!("official live transcript failed: {message}");
+                        let mut state = preview.lock();
+                        state.state = LivePreviewState::Failed(message);
+                        event_sink.emit(EngineEvent::LivePreview(state.clone()));
+                        return;
+                    }
+                    _ if paused.load(Ordering::Acquire) => return,
+                    _ => {}
+                }
                 let mut state = preview.lock();
                 match event {
                     GetNoticRealtimeEvent::Interim(mut transcription)
@@ -217,13 +256,7 @@ impl Recording {
                             })
                             .collect();
                     }
-                    GetNoticRealtimeEvent::ServerMeeting(id) => {
-                        *server_meeting.lock() = Some(id);
-                        return;
-                    }
-                    GetNoticRealtimeEvent::Error(message) => {
-                        state.state = LivePreviewState::Failed(message);
-                    }
+                    GetNoticRealtimeEvent::Started | GetNoticRealtimeEvent::Resumed | GetNoticRealtimeEvent::ServerMeeting(_) | GetNoticRealtimeEvent::Error(_) => unreachable!(),
                 }
                 state.lines.truncate(400);
                 event_sink.emit(EngineEvent::LivePreview(state.clone()));
@@ -236,6 +269,7 @@ impl Recording {
             mic_device: Some(settings.microphone_device.clone()).filter(|d| !d.is_empty()),
             capture_system: settings.record_system_audio,
             realtime_tx: realtime.as_ref().map(|v| v.sender()),
+            pause_gate: realtime.as_ref().map(|_| realtime_paused.clone()),
         };
         let recorder = match Recorder::start(&library.meeting_dir(&meeting), options) {
             Ok(recorder) => recorder,
@@ -287,7 +321,19 @@ impl Recording {
             realtime_segments,
             realtime_turns,
             realtime_server_meeting,
+            realtime_paused,
+            realtime_preview,
         });
+        let official_preview = self.active.lock().as_ref().and_then(|active| {
+            active
+                .realtime
+                .as_ref()
+                .map(|_| active.realtime_preview.lock().clone())
+        });
+        if let Some(preview) = official_preview {
+            log::info!("official live transcript session started");
+            self.shared.emit(EngineEvent::LivePreview(preview));
+        }
         Ok(())
     }
 
@@ -303,6 +349,61 @@ impl Recording {
             *self.last_stopped_event.lock() = Some((event, Utc::now()));
         }
         self.finish(true);
+    }
+
+    pub fn pause(&self) -> bool {
+        if let Some(active) = self.active.lock().as_ref() {
+            log::info!(
+                "recording pause: meeting={} realtime_available={}",
+                active.meeting.short_id(),
+                active.realtime.is_some()
+            );
+            active.realtime_paused.store(true, Ordering::Release);
+            if let Some(realtime) = &active.realtime {
+                let mut preview = active.realtime_preview.lock();
+                preview.state = LivePreviewState::Paused;
+                preview.status = None;
+                preview.working = false;
+                self.shared.emit(EngineEvent::LivePreview(preview.clone()));
+                log::info!("recording pause: UI state published as Paused");
+                active.recorder.pause();
+                realtime.pause();
+                log::info!("recording pause: recorder gate closed and realtime pause queued");
+                return true;
+            }
+            active.recorder.pause();
+            return false;
+        }
+        false
+    }
+
+    pub fn resume(&self) -> bool {
+        if let Some(active) = self.active.lock().as_ref() {
+            log::info!(
+                "recording resume: meeting={} realtime_available={}",
+                active.meeting.short_id(),
+                active.realtime.is_some()
+            );
+            if let Some(realtime) = &active.realtime {
+                if !active.realtime_paused.load(Ordering::Acquire) {
+                    log::info!("recording resume: ignored because official session is not paused");
+                    return true;
+                }
+                realtime.resume();
+                return true;
+            }
+            active.realtime_paused.store(false, Ordering::Release);
+            active.recorder.resume();
+            return false;
+        }
+        false
+    }
+
+    pub fn uses_official_realtime(&self) -> bool {
+        self.active
+            .lock()
+            .as_ref()
+            .is_some_and(|active| active.realtime.is_some())
     }
 
     /// The recording was started by the detector (or a calendar handoff).
@@ -371,6 +472,11 @@ impl Recording {
             if let Err(err) = realtime.stop() {
                 log::warn!("GetNotic real-time transcription stop failed: {err:#}");
             }
+            let mut preview = active.realtime_preview.lock();
+            preview.state = LivePreviewState::Off;
+            preview.status = None;
+            preview.working = false;
+            self.shared.emit(EngineEvent::LivePreview(preview.clone()));
         }
         let mut meeting = active.meeting;
         let library = &self.shared.library;
@@ -388,6 +494,12 @@ impl Recording {
         if let Some(id) = active.realtime_server_meeting.lock().clone() {
             meeting.set_getnotic_meeting_id(&id);
         }
+        log::info!(
+            "recording finalized local={} official_meeting={} realtime_segments={}",
+            meeting.short_id(),
+            meeting.getnotic_meeting_id().is_some(),
+            realtime_segments.len()
+        );
         if let Err(err) = library.save_meeting(&meeting) {
             self.shared
                 .error(format!("Could not save the recording details: {err:#}"));
@@ -405,29 +517,40 @@ impl Recording {
         // replace it and drop its translations, so only the summary is queued.
         let mut realtime_saved = false;
         if !realtime_segments.is_empty() {
-            let chunks = realtime_segments.iter().enumerate().map(|(index, segment)| ChunkMetadata {
-                id: format!("realtime-{index}"),
-                source: AttributionSource::Unknown,
-                start_ms: (segment.start_time.max(0.0) * 1000.0) as u64,
-                end_ms: (segment.end_time.max(segment.start_time).max(0.0) * 1000.0) as u64,
-                provider: segment.provider.clone(),
-                model: segment.model.clone(),
-                detected_language: segment.detected_language.clone(),
-                attempts: 1,
-                last_error: None,
-            }).collect();
+            let chunks = realtime_segments
+                .iter()
+                .enumerate()
+                .map(|(index, segment)| ChunkMetadata {
+                    id: format!("realtime-{index}"),
+                    source: AttributionSource::Unknown,
+                    start_ms: (segment.start_time.max(0.0) * 1000.0) as u64,
+                    end_ms: (segment.end_time.max(segment.start_time).max(0.0) * 1000.0) as u64,
+                    provider: segment.provider.clone(),
+                    model: segment.model.clone(),
+                    detected_language: segment.detected_language.clone(),
+                    attempts: 1,
+                    last_error: None,
+                })
+                .collect();
             let transcript = Transcript {
                 engine: "getnotic-realtime".into(),
                 chunks,
-                segments: realtime_segments.into_iter().map(|segment| Segment {
-                    start: segment.start_time,
-                    end: segment.end_time.max(segment.start_time),
-                    speaker: if segment.speaker.trim().is_empty() { "unknown".into() } else { segment.speaker },
-                    text: segment.text,
-                    confidence: (segment.confidence > 0.0).then_some(segment.confidence),
-                    timing_precision: None,
-                    attribution: None,
-                }).collect(),
+                segments: realtime_segments
+                    .into_iter()
+                    .map(|segment| Segment {
+                        start: segment.start_time,
+                        end: segment.end_time.max(segment.start_time),
+                        speaker: if segment.speaker.trim().is_empty() {
+                            "unknown".into()
+                        } else {
+                            segment.speaker
+                        },
+                        text: segment.text,
+                        confidence: (segment.confidence > 0.0).then_some(segment.confidence),
+                        timing_precision: None,
+                        attribution: None,
+                    })
+                    .collect(),
                 translations,
                 ..Default::default()
             };
@@ -448,18 +571,11 @@ impl Recording {
         let transcribe = settings.auto_transcribe && !realtime_saved;
         if transcribe || settings.auto_summarize {
             if process_now {
-                self.pipeline.enqueue(
-                    meeting.id,
-                    transcribe,
-                    settings.auto_summarize,
-                    false,
-                );
-            } else if let Err(err) = library.enqueue_job(
-                meeting.id,
-                transcribe,
-                settings.auto_summarize,
-                false,
-            ) {
+                self.pipeline
+                    .enqueue(meeting.id, transcribe, settings.auto_summarize, false);
+            } else if let Err(err) =
+                library.enqueue_job(meeting.id, transcribe, settings.auto_summarize, false)
+            {
                 log::warn!("could not queue the recording for the next launch: {err:#}");
             }
         }

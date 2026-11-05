@@ -2,6 +2,7 @@
 //! boundary, answer sources, the input box and the inference status.
 
 use crate::i18n::h_flex;
+use getnotic_core::settings::SummarizerBackend;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::calendar::Calendar;
 use gpui_kit::component::input::Textarea;
@@ -14,7 +15,6 @@ use gpui_kit::{
     IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     Window, div, linear_color_stop, linear_gradient, px,
 };
-use getnotic_core::settings::SummarizerBackend;
 
 use super::AskPage;
 use super::scope::{DateScope, Source};

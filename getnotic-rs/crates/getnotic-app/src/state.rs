@@ -5,11 +5,11 @@
 //! the methods below, so the engine wiring stays in one place.
 
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString};
 use getnotic_core::{ActionStatus, Library, Meeting, Settings};
+use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString};
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -28,7 +28,6 @@ pub enum AuthState {
     LoggedOut,
     LoggedIn,
 }
-
 
 /// Tabs of the meeting workspace.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -57,6 +56,7 @@ pub enum RecordingState {
     Recording {
         meeting: Meeting,
         started: Instant,
+        elapsed_seconds: f64,
         /// False when system audio could not be captured.
         has_system_audio: bool,
         mic_level: f32,
@@ -110,6 +110,7 @@ pub struct BackgroundItem {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Toast {
+    pub id: Uuid,
     pub message: SharedString,
     pub is_error: bool,
 }
@@ -156,6 +157,10 @@ pub struct AppData {
     pub processing: HashMap<Uuid, ProcessingStage>,
     /// File names waiting to be imported, the one in progress first.
     pub importing: Vec<SharedString>,
+    /// Server import task and direct-upload percentage shown in the import sheet.
+    pub import_task: Option<getnotic_ai::getnotic_summary::MeetingImportTask>,
+    pub import_progress: Option<f32>,
+    pub import_post_processing: bool,
     pub background: Vec<BackgroundItem>,
     pub toast: Option<Toast>,
     pub day_memory_paused: bool,
@@ -296,7 +301,11 @@ impl AppData {
     pub fn new(library: Library, settings: Settings) -> Self {
         let (inference_label, remote_hosts) = inference_presentation(&settings);
         Self {
-            auth_state: if crate::bridge::getnotic_logged_in() { AuthState::LoggedIn } else { AuthState::LoggedOut },
+            auth_state: if crate::bridge::getnotic_logged_in() {
+                AuthState::LoggedIn
+            } else {
+                AuthState::LoggedOut
+            },
             login_generation: 0,
             library,
             settings,
@@ -312,6 +321,9 @@ impl AppData {
             project_focus: None,
             recording: RecordingState::Idle,
             processing: HashMap::new(),
+            import_task: None,
+            import_progress: None,
+            import_post_processing: false,
             background: Vec::new(),
             toast: None,
             day_memory_paused: false,
@@ -460,7 +472,7 @@ impl AppData {
         .detach();
     }
 
-    /// Processing that blocks merging, undoing a merge or new boundaries:
+    /// Processing that blocks merging or undoing a merge:
     /// anything but a failed run.
     pub fn is_processing(&self, meeting_id: Uuid) -> bool {
         self.processing
@@ -468,11 +480,9 @@ impl AppData {
             .is_some_and(|stage| !matches!(stage, ProcessingStage::Failed(_)))
     }
 
-    /// Imports files as meetings one at a time, then queues each for
-    /// transcription and, when on, notes (`AppState.importRecordings`).
-    /// Failures are reported together once the batch ends.
+    /// Uploads files through the same GetNotic task API as the Web client.
     pub fn import_recordings(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
-        let files: Vec<_> = paths.into_iter().filter(|p| p.is_file()).collect();
+        let files: Vec<_> = paths.into_iter().filter(|p| p.is_file()).take(1).collect();
         if files.is_empty() {
             return;
         }
@@ -484,60 +494,96 @@ impl AppData {
                 .into()
         };
         self.importing.extend(files.iter().map(|p| name(p)));
+        self.import_task = None;
+        self.import_progress = Some(0.);
+        self.import_post_processing = false;
         cx.notify();
-        let library = self.library.clone();
         cx.spawn(async move |this, cx| {
-            let mut failures = Vec::new();
             for path in files {
                 let label = name(&path);
-                let library = library.clone();
+                let waiting = label.clone();
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(at) = this.importing.iter().position(|item| item == &waiting) {
+                        this.importing.swap(0, at);
+                    }
+                    cx.notify();
+                });
                 let source = path.clone();
-                let result = cx
-                    .background_spawn(async move {
-                        getnotic_engine::library_ops::import_recording(
-                            &library,
-                            &source,
-                            chrono::Utc::now(),
-                        )
-                    })
-                    .await;
                 let extension = path
                     .extension()
                     .map(|e| e.to_string_lossy().to_lowercase())
                     .unwrap_or_default();
-                let _ = this.update(cx, |this, cx| {
-                    if let Some(at) = this.importing.iter().position(|n| *n == label) {
-                        this.importing.remove(at);
-                    }
-                    match result {
-                        Ok(meeting) => {
-                            log::info!(
-                                "recording imported meeting={} extension={extension}",
-                                meeting.id
-                            );
-                            let summarize = this.settings.auto_summarize;
-                            this.request(
-                                AppEvent::ProcessMeeting {
-                                    meeting_id: meeting.id,
-                                    transcribe: true,
-                                    summarize,
-                                },
-                                cx,
-                            );
-                            this.reload(cx);
-                            this.open_meeting(meeting.id, MeetingTab::Summary, None, cx);
+                let content_type = match extension.as_str() {
+                    "mp3" | "mpga" | "mpeg" => "audio/mpeg",
+                    "wav" => "audio/wav",
+                    "m4a" | "mp4" | "m4v" => "audio/mp4",
+                    "ogg" => "audio/ogg",
+                    "flac" => "audio/flac",
+                    "mov" => "video/quicktime",
+                    "mkv" => "video/x-matroska",
+                    "aiff" | "aif" => "audio/aiff",
+                    "caf" => "audio/x-caf",
+                    _ => "application/octet-stream",
+                };
+                let Some(token) = getnotic_engine::secrets::getnotic_token() else {
+                    let _ = this.update(cx, |this, cx| {
+                        this.importing.clear();
+                        this.import_progress = None;
+                        this.show_error(
+                            getnotic_i18n::tr("Please sign in to import a recording."),
+                            cx,
+                        );
+                    });
+                    return;
+                };
+                let base = getnotic_core::config::Config::global().base_url();
+                let (progress_tx, progress_rx) = async_channel::unbounded();
+                let progress_this = this.clone();
+                cx.spawn(async move |cx| {
+                    while let Ok(progress) = progress_rx.recv().await {
+                        if progress_this
+                            .update(cx, |this, cx| {
+                                if this.import_task.is_none() && !this.importing.is_empty() {
+                                    this.import_progress = Some(progress);
+                                    cx.notify();
+                                }
+                            })
+                            .is_err()
+                        {
+                            break;
                         }
-                        Err(failure) => {
-                            // The message names the file; keep file names out of the log.
-                            log::warn!("recording import failed extension={extension}");
-                            failures.push(failure.localized(&label));
+                    }
+                })
+                .detach();
+                let result = cx
+                    .background_spawn(async move {
+                        getnotic_ai::getnotic_summary::SummaryClient::new(&base, &token)
+                            .upload_import_file(&source, content_type, |progress| {
+                                let _ = progress_tx.send_blocking(progress);
+                            })
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    match result {
+                        Ok(task) => {
+                            log::info!(
+                                "recording upload submitted task={} status={} stage={} extension={extension}",
+                                task.task_id,
+                                task.status,
+                                task.current_stage,
+                            );
+                            this.import_task = Some(task);
+                            this.import_progress = None;
+                        }
+                        Err(error) => {
+                            log::warn!("recording upload failed extension={extension}: {error:#}");
+                            this.importing.retain(|file| file != &label);
+                            this.import_progress = None;
+                            this.show_error(error.to_string(), cx);
                         }
                     }
                     cx.notify();
                 });
-            }
-            if !failures.is_empty() {
-                let _ = this.update(cx, |this, cx| this.show_error(failures.join("\n"), cx));
             }
         })
         .detach();
@@ -689,19 +735,32 @@ impl AppData {
     // ---------------------------------------------------------------- toasts
 
     pub fn show_message(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.toast = Some(Toast {
-            message: message.into(),
-            is_error: false,
-        });
-        cx.notify();
+        self.show_toast(message.into(), false, cx);
     }
 
     pub fn show_error(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.show_toast(message.into(), true, cx);
+    }
+
+    fn show_toast(&mut self, message: SharedString, is_error: bool, cx: &mut Context<Self>) {
+        let id = Uuid::new_v4();
         self.toast = Some(Toast {
-            message: message.into(),
-            is_error: true,
+            id,
+            message,
+            is_error,
         });
         cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            smol::Timer::after(Duration::from_secs(3)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.toast.as_ref().is_some_and(|toast| toast.id == id) {
+                    this.toast = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn dismiss_toast(&mut self, cx: &mut Context<Self>) {

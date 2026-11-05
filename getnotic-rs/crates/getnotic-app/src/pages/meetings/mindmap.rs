@@ -12,11 +12,11 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use getnotic_ai::getnotic_summary::MindmapNode;
 use gpui_kit::{
     App, AppContext as _, Entity, FontWeight, IntoElement, ParentElement as _, Styled as _, div,
     px, rgb,
 };
-use getnotic_ai::getnotic_summary::MindmapNode;
 
 use crate::i18n::h_flex;
 use crate::theme::LbThemeExt as _;
@@ -35,9 +35,8 @@ const BADGE_WIDTH: f32 = 34.;
 /// The example's branch colors (orange, blue, green), then two more.
 const BRANCH: [u32; 5] = [0xE8A87C, 0x7EB8DA, 0x82C991, 0xC39BD3, 0xF0C674];
 
+#[derive(Clone, Copy)]
 struct Palette {
-    bg: u32,
-    grid: u32,
     card: u32,
     card_border: u32,
     leaf: u32,
@@ -49,23 +48,19 @@ struct Palette {
 fn palette(dark: bool) -> Palette {
     if dark {
         Palette {
-            bg: 0x1A1A2E,
-            grid: 0x2A2A3E,
-            card: 0x25253A,
-            card_border: 0x3A3A50,
-            leaf: 0x30304A,
-            text: 0xF0F0F0,
-            text_dim: 0xB0B0B0,
+            card: 0xFFFFFF,
+            card_border: 0xD9D9DE,
+            leaf: 0xFFFFFF,
+            text: 0x000000,
+            text_dim: 0x000000,
         }
     } else {
         Palette {
-            bg: 0xFAFAFA,
-            grid: 0xE5E5E7,
-            card: 0xFFFFFF,
-            card_border: 0xD9D9DE,
-            leaf: 0xF3F4F6,
-            text: 0x111827,
-            text_dim: 0x4B5563,
+            card: 0x000000,
+            card_border: 0x333333,
+            leaf: 0x000000,
+            text: 0xFFFFFF,
+            text_dim: 0xFFFFFF,
         }
     }
 }
@@ -128,8 +123,7 @@ pub(crate) fn build(root: &MindmapNode, cx: &mut App) -> Entity<FlowGraph> {
         let mut state = FlowState::new(nodes, edges);
         state.min_zoom = 0.25;
         state.max_zoom = 2.0;
-        // About the tab's size; the user can pan and zoom from there.
-        state.fit_view(40., 1200., 760.);
+        state.node_dimensions_scale_with_zoom = true;
         state
     });
     let zoom_state = state.clone();
@@ -137,13 +131,15 @@ pub(crate) fn build(root: &MindmapNode, cx: &mut App) -> Entity<FlowGraph> {
     cx.new(move |cx| {
         FlowGraph::new(state, cx)
             .no_node_chrome()
-            .bg_color(colors.bg)
-            .grid_color(colors.grid)
-            .node_bg_color(colors.text)
-            .node_border_color(colors.text)
+            .fit_view_on_mount(40.)
+            .transparent_background()
+            .no_background_pattern()
+            .show_zoom_controls()
+            .node_bg_color(colors.card)
+            .node_border_color(colors.card_border)
             .default_renderer(move |node, _, cx| {
                 let zoom = zoom_state.read(cx).viewport.zoom;
-                render_node(node, zoom, &palette(dark))
+                render_node(node, zoom, &colors)
             })
             .on_node_click(move |id, state| {
                 let id = id.to_string();
@@ -157,7 +153,7 @@ pub(crate) fn build(root: &MindmapNode, cx: &mut App) -> Entity<FlowGraph> {
                         folded.insert(id);
                     }
                 }
-                // Re-lay out the visible tree; the viewport stays where it is.
+                // Re-layout; fit_view_on_mount refits after this set of nodes is measured.
                 let (nodes, edges) = layout(&tree, &folded.borrow());
                 state.set_nodes(nodes);
                 state.set_edges(edges);
@@ -169,7 +165,11 @@ pub(crate) fn build(root: &MindmapNode, cx: &mut App) -> Entity<FlowGraph> {
 fn has_children(root: &MindmapNode, id: &str) -> bool {
     let mut node = root;
     for part in id.split('.').skip(1) {
-        match part.parse::<usize>().ok().and_then(|ix| node.children.get(ix)) {
+        match part
+            .parse::<usize>()
+            .ok()
+            .and_then(|ix| node.children.get(ix))
+        {
             Some(child) => node = child,
             None => return false,
         }
@@ -192,7 +192,13 @@ fn layout(root: &MindmapNode, folded: &HashSet<String>) -> (Vec<FlowNode>, Vec<F
     let mut nodes = Vec::new();
     let mut edges = Vec::new();
     let mut next_y = 0f32;
-    let mut out = Out { columns: &columns, folded, next_y: &mut next_y, nodes: &mut nodes, edges: &mut edges };
+    let mut out = Out {
+        columns: &columns,
+        folded,
+        next_y: &mut next_y,
+        nodes: &mut nodes,
+        edges: &mut edges,
+    };
     place(root, 0, "n", None, None, &mut out);
     (nodes, edges)
 }
@@ -213,7 +219,9 @@ fn render_node(node: &FlowNode, zoom: f32, colors: &Palette) -> gpui_kit::AnyEle
         Kind::Leaf => (colors.leaf, colors.text_dim, FontWeight::NORMAL, 6.),
     };
     h_flex()
-        .max_w(px((MAX_WIDTH + if hidden.is_some() { BADGE_WIDTH } else { 0. }) * zoom))
+        .max_w(px((MAX_WIDTH
+            + if hidden.is_some() { BADGE_WIDTH } else { 0. })
+            * zoom))
         .gap(px(6. * zoom))
         .items_center()
         .px(px(pad_x * zoom))
@@ -246,7 +254,10 @@ fn render_node(node: &FlowNode, zoom: f32, colors: &Palette) -> gpui_kit::AnyEle
 /// em wide, Latin letters about half.
 fn node_size(text: &str, kind: Kind, badge: bool) -> (f32, f32) {
     let (size, pad_x, pad_y, line) = kind.metrics();
-    let ems: f32 = text.chars().map(|c| if (c as u32) >= 0x2E80 { 1.0 } else { 0.55 }).sum();
+    let ems: f32 = text
+        .chars()
+        .map(|c| if (c as u32) >= 0x2E80 { 1.0 } else { 0.55 })
+        .sum();
     let text_width = ems * size;
     let inner = MAX_WIDTH - pad_x * 2.;
     let lines = (text_width / inner).ceil().max(1.);
@@ -256,7 +267,13 @@ fn node_size(text: &str, kind: Kind, badge: bool) -> (f32, f32) {
 }
 
 /// The widest visible node at each depth, so each column clears the previous one.
-fn column_widths(node: &MindmapNode, depth: usize, id: &str, folded: &HashSet<String>, widths: &mut Vec<f32>) {
+fn column_widths(
+    node: &MindmapNode,
+    depth: usize,
+    id: &str,
+    folded: &HashSet<String>,
+    widths: &mut Vec<f32>,
+) {
     let skip = node.text.trim().is_empty() && depth == 0 && id == "n";
     if !skip {
         if widths.len() <= depth {
@@ -271,7 +288,13 @@ fn column_widths(node: &MindmapNode, depth: usize, id: &str, folded: &HashSet<St
     }
     for (ix, child) in node.children.iter().enumerate() {
         let child_id = format!("{id}.{ix}");
-        column_widths(child, if skip { 0 } else { depth + 1 }, &child_id, folded, widths);
+        column_widths(
+            child,
+            if skip { 0 } else { depth + 1 },
+            &child_id,
+            folded,
+            widths,
+        );
     }
 }
 
@@ -307,7 +330,7 @@ fn place(
     }
     let closed = out.folded.contains(id) && !node.children.is_empty();
     let kind = Kind::of(depth, !node.children.is_empty());
-    let (width, height) = node_size(node.text.trim(), kind, closed);
+    let (_, height) = node_size(node.text.trim(), kind, closed);
     let index = out.nodes.len();
     out.nodes.push(FlowNode::new(id.to_string(), 0., 0.));
     let center = if node.children.is_empty() || closed {
@@ -322,7 +345,14 @@ fn place(
             .map(|(ix, child)| {
                 // First-level children start the branches and their colors.
                 let child_branch = if depth == 0 { Some(ix) } else { branch };
-                place(child, depth + 1, &format!("{id}.{ix}"), Some(id), child_branch, out)
+                place(
+                    child,
+                    depth + 1,
+                    &format!("{id}.{ix}"),
+                    Some(id),
+                    child_branch,
+                    out,
+                )
             })
             .collect();
         // Keep a tall parent from overlapping the next sibling group.
@@ -346,7 +376,6 @@ fn place(
     out.nodes[index] = FlowNode::new(id.to_string(), x, center - height / 2.)
         .label(node.text.trim().to_string())
         .node_type(node_type)
-        .size(width, height)
         .handles(handles);
     out.nodes[index].draggable = false;
     if let Some(parent) = parent {
@@ -371,11 +400,17 @@ mod tests {
     use super::*;
 
     fn tree() -> MindmapNode {
-        let leaf = |t: &str| MindmapNode { text: t.into(), children: vec![] };
+        let leaf = |t: &str| MindmapNode {
+            text: t.into(),
+            children: vec![],
+        };
         MindmapNode {
             text: "root".into(),
             children: vec![
-                MindmapNode { text: "a".into(), children: vec![leaf("a1"), leaf("a2")] },
+                MindmapNode {
+                    text: "a".into(),
+                    children: vec![leaf("a1"), leaf("a2")],
+                },
                 leaf("b"),
             ],
         }
@@ -397,5 +432,15 @@ mod tests {
         let a = nodes.iter().find(|n| n.id.as_ref() == "n.0").unwrap();
         assert_eq!(a.node_type.as_deref(), Some("branch+2"));
         assert!(a.handles.iter().all(|h| h.position == HandlePosition::Left));
+    }
+
+    #[test]
+    fn layout_estimates_do_not_mark_nodes_as_measured() {
+        let (nodes, _) = layout(&tree(), &HashSet::new());
+        assert!(
+            nodes
+                .iter()
+                .all(|node| { node.measured_width.is_none() && node.measured_height.is_none() })
+        );
     }
 }

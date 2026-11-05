@@ -113,10 +113,18 @@ impl LiveTranscriber {
         let session = {
             let mut state = self.inner.state.lock();
             if state.folder.is_none() || state.preview.state == LivePreviewState::Running {
+                log::warn!(
+                    "live preview start ignored: folder_present={} state={:?}",
+                    state.folder.is_some(),
+                    state.preview.state
+                );
                 return;
             }
             let models = &self.inner.models;
-            if !models.missing(&models.transcription_requirements()).is_empty() {
+            if !models
+                .missing(&models.transcription_requirements())
+                .is_empty()
+            {
                 state.preview.state = LivePreviewState::Failed(
                     "Download the transcription model in Settings → Models to preview the transcript."
                         .into(),
@@ -134,6 +142,9 @@ impl LiveTranscriber {
             self.inner.publish(&state);
             session
         };
+        log::info!(
+            "live preview state=Running generation={session} from_beginning={from_beginning}"
+        );
         let inner = self.inner.clone();
         let spawned = std::thread::Builder::new()
             .name("getnotic-live-transcript".into())
@@ -150,13 +161,21 @@ impl LiveTranscriber {
 
     pub fn pause(&self) {
         let mut state = self.inner.state.lock();
-        if state.preview.state != LivePreviewState::Running {
+        if matches!(
+            state.preview.state,
+            LivePreviewState::Off | LivePreviewState::Paused
+        ) {
+            log::warn!(
+                "live preview pause ignored: state={:?}",
+                state.preview.state
+            );
             return;
         }
         self.inner.generation.fetch_add(1, Ordering::SeqCst);
         state.preview.state = LivePreviewState::Paused;
         state.preview.status = None;
         state.preview.working = false;
+        log::info!("live preview state=Paused");
         self.inner.publish(&state);
     }
 
@@ -302,23 +321,29 @@ impl Inner {
         }
         let language =
             Some(settings.transcription_language.clone()).filter(|l| l != "auto" && !l.is_empty());
-        let model = match settings.transcription_config.resolve(&settings.transcription_language) {
-            getnotic_core::settings::TranscriptionProviderConfig::Local { model, .. } => model.clone(),
+        let model = match settings
+            .transcription_config
+            .resolve(&settings.transcription_language)
+        {
+            getnotic_core::settings::TranscriptionProviderConfig::Local { model, .. } => {
+                model.clone()
+            }
             getnotic_core::settings::TranscriptionProviderConfig::Remote { .. } => {
                 self.update(session, |state| {
                     state.preview.working = false;
-                    state.preview.status = Some("Remote transcription is unavailable for local preview.".into());
+                    state.preview.status =
+                        Some("Remote transcription is unavailable for local preview.".into());
                     self.publish(state);
                 });
                 return false;
             }
         };
-        let result =
-            self.shared
-                .speech
-                .with(&self.shared, &model, |transcriber| {
-                    transcriber.transcribe_samples(samples, language.as_deref())
-                });
+        let result = self
+            .shared
+            .speech
+            .with(&self.shared, &model, |transcriber| {
+                transcriber.transcribe_samples(samples, language.as_deref())
+            });
         match result {
             Ok(segments) => {
                 let fresh: Vec<LiveLine> = segments

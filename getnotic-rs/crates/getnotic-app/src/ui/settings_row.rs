@@ -191,13 +191,13 @@ pub fn segmented(
             let is_selected = index == selected;
             div()
                 .id(("segment", index))
-                .h(px(24.))
+                .h(metric::SEGMENT_HEIGHT)
                 .px(px(10.))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(px(6.))
-                .text_size(ty::SECONDARY)
+                .text_size(ty::CONTROL)
                 .text_color(lb.text)
                 .whitespace_nowrap()
                 .when(is_selected, |this| {

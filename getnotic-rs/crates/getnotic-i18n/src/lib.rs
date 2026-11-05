@@ -42,7 +42,10 @@ pub fn resolve(preference: &str, preferred: &[impl AsRef<str>]) -> &'static Lang
 pub const CHINESE: &str = "zh-Hans";
 
 fn find(code: &str) -> &'static Language {
-    LANGUAGES.iter().find(|l| l.code == code).unwrap_or(&LANGUAGES[0])
+    LANGUAGES
+        .iter()
+        .find(|l| l.code == code)
+        .unwrap_or(&LANGUAGES[0])
 }
 
 /// GNU message locale precedence. C/POSIX explicitly selects English, even
@@ -312,8 +315,14 @@ mod tests {
     /// Chinese once read "0 最小值" (minimum) and "5米" (meters) for durations.
     #[test]
     fn chinese_durations_use_minutes() {
-        assert_eq!(catalogs::lookup("zh-Hans", "{minutes} min"), Some("{minutes} 分钟"));
-        assert_eq!(catalogs::lookup("zh-Hans", "{minutes}m"), Some("{minutes}分钟"));
+        assert_eq!(
+            catalogs::lookup("zh-Hans", "{minutes} min"),
+            Some("{minutes} 分钟")
+        );
+        assert_eq!(
+            catalogs::lookup("zh-Hans", "{minutes}m"),
+            Some("{minutes}分钟")
+        );
     }
 
     #[test]
@@ -389,6 +398,46 @@ mod tests {
             "an unknown diagnostic"
         );
         assert!(LANGUAGES.iter().all(|l| !l.rtl));
+    }
+
+    #[test]
+    fn meeting_import_dialog_strings_have_chinese_translations() {
+        for key in [
+            "Based on your uploads",
+            "Automatically generate sentence-aligned translations, summaries, and mind maps.",
+            "Click to upload or drop files",
+            "Supported formats: FLAC, MP3, MPEG, MPGA, M4A, OGG, WAV, AIFF, CAF, MP4, MOV, M4V, MKV",
+            "Upload audio",
+            "Upload video",
+            "Paste link",
+            "Import video",
+            "Paste a video link. Notic will transcribe, translate, and summarize it.",
+            "Paste video link",
+            "Only one URL at a time;",
+            "Only publicly accessible URLs are supported;",
+            "Copyright-protected videos aren't supported;",
+            "If import fails, contact us via our official WeChat account.",
+            "Confirm",
+            "Selected files: {0}",
+            "Fetching source",
+            "Extracting audio",
+            "Uploading audio",
+            "Transcribing",
+            "Translating",
+            "Saving transcript",
+            "Checking import quota",
+            "Settling import quota",
+            "Submitting post-processing",
+            "Import complete",
+            "Generating summary",
+            "Please sign in to import a video link.",
+            "The server returned an invalid import task.",
+            "Submitting import task…",
+            "Import task {0} is processing.",
+        ] {
+            assert_eq!(translate("en", key), key);
+            assert_ne!(translate("zh-Hans", key), key, "missing Chinese: {key}");
+        }
     }
 
     #[test]

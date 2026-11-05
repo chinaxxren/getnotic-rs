@@ -4,6 +4,7 @@
 
 use crate::i18n::h_flex;
 use chrono::{Local, Utc};
+use getnotic_core::{ProjectCuration, ProjectProfile, TrackedProject};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
@@ -11,10 +12,9 @@ use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _, 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
+    IntoElement, MouseButton, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
-use getnotic_core::{ProjectCuration, ProjectProfile, TrackedProject};
 use uuid::Uuid;
 
 use crate::pages::Page;
@@ -317,6 +317,12 @@ impl ProjectsPage {
         };
         self.data
             .update(cx, |data, cx| data.open_meeting(id, tab, at, cx));
+    }
+
+    fn open_meeting_notes(&self, id: Uuid, cx: &mut App) {
+        self.data.update(cx, |data, cx| {
+            data.open_meeting(id, MeetingTab::Notes, None, cx)
+        });
     }
 
     fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -906,6 +912,7 @@ impl ProjectsPage {
                 .take(20)
                 .map(|meeting| {
                     let page = page.clone();
+                    let notes_page = page.clone();
                     let id = meeting.id;
                     let mention = project
                         .mentions
@@ -938,7 +945,22 @@ impl ProjectsPage {
                                             .line_clamp(2)
                                             .child(mention.text),
                                     )
-                                }),
+                                })
+                                .child(
+                                    profile::link(
+                                        SharedString::from(format!("project-meeting-notes-{id}")),
+                                        getnotic_i18n::tr("My notes"),
+                                        move |_, cx| {
+                                            notes_page.update(cx, |page, cx| {
+                                                page.open_meeting_notes(id, cx)
+                                            });
+                                        },
+                                        cx,
+                                    )
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    }),
+                                ),
                         )
                         .child(
                             div()

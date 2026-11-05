@@ -759,6 +759,22 @@ mod tests {
     }
 
     #[test]
+    fn reads_web_mpeg_audio_extensions() {
+        let fixture =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/tone-mpeg-audio.mp3");
+        let temp = tempfile::tempdir().unwrap();
+        for extension in ["mpeg", "mpga"] {
+            let path = temp.path().join(format!("tone.{extension}"));
+            std::fs::copy(&fixture, &path).unwrap();
+            let mut reader = TrackReader::open(&path).unwrap();
+            assert_eq!(reader.sample_rate(), 16_000);
+            let samples = read_all(&mut reader);
+            assert!(samples.len() >= 7_000, "only {} samples", samples.len());
+            assert!(samples.iter().any(|sample| sample.abs() > 0.01));
+        }
+    }
+
+    #[test]
     fn whole_tracks_and_lengths_read_through_any_format() {
         let Some(path) = macos_track() else { return };
         assert_eq!(crate::read_mono_16k(&path).unwrap().len(), 2_240_000);

@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, Local, Utc};
-use gpui_kit::SharedString;
 use getnotic_core::{
     ActionReference, ActionStatus, Decision, Library, Meeting, MeetingOutcomes,
     OutcomeSourceCitation, Transcript,
 };
+use gpui_kit::SharedString;
 
 /// A meeting's files and their display projection.
 pub struct MeetingDoc {

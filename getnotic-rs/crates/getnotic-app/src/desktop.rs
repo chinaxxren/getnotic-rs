@@ -169,10 +169,12 @@ fn tray_update(cx: &App) -> Option<TrayUpdate> {
 fn tray_state(data: &AppData, update: Option<TrayUpdate>) -> TrayMenuState {
     let (recording, timer, subtitle) = match &data.recording {
         RecordingState::Recording {
-            meeting, started, ..
+            meeting,
+            elapsed_seconds,
+            ..
         } => (
             true,
-            Some(getnotic_core::time::timer(started.elapsed().as_secs_f64())),
+            Some(getnotic_core::time::timer(*elapsed_seconds)),
             meeting.display_title(),
         ),
         _ => (false, None, mode_status(&data.settings).to_string()),

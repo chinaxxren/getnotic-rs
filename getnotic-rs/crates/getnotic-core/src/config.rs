@@ -126,7 +126,11 @@ fn env(name: &str) -> Option<String> {
 }
 
 fn non_empty(value: &Option<String>) -> Option<String> {
-    value.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(str::to_string)
+    value
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
 }
 
 #[cfg(test)]
@@ -135,8 +139,12 @@ mod tests {
 
     #[test]
     fn websocket_url_follows_the_base_url() {
-        let config = Config::parse("[server]\nbase_url = \"https://notes.example.com/\"\n").unwrap();
-        assert_eq!(config.server.base_url.as_deref(), Some("https://notes.example.com/"));
+        let config =
+            Config::parse("[server]\nbase_url = \"https://notes.example.com/\"\n").unwrap();
+        assert_eq!(
+            config.server.base_url.as_deref(),
+            Some("https://notes.example.com/")
+        );
         assert_eq!(
             websocket_from_base("https://notes.example.com/"),
             "wss://notes.example.com/ws/transcription"
@@ -159,13 +167,16 @@ mod tests {
 
     #[test]
     fn project_config_parses_and_names_a_server() {
-        let config = Config::parse(PROJECT_CONFIG).expect("getnotic-rs/config.toml must be valid TOML");
+        let config =
+            Config::parse(PROJECT_CONFIG).expect("getnotic-rs/config.toml must be valid TOML");
         assert!(non_empty(&config.server.base_url).is_some());
     }
 
     #[test]
     fn library_file_overrides_only_the_keys_it_sets() {
-        let project = Config::parse("[server]\nbase_url = \"http://a\"\nwebsocket_url = \"ws://a/ws\"\n").unwrap();
+        let project =
+            Config::parse("[server]\nbase_url = \"http://a\"\nwebsocket_url = \"ws://a/ws\"\n")
+                .unwrap();
         let local = Config::parse("[server]\nbase_url = \"http://b\"\n").unwrap();
         let merged = project.merged(local);
         assert_eq!(merged.server.base_url.as_deref(), Some("http://b"));

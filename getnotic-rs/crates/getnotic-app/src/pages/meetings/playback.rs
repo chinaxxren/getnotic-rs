@@ -5,8 +5,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::{AppContext as _, Context};
 use getnotic_audio::Player;
+use gpui_kit::{AppContext as _, Context};
 
 use super::MeetingsPage;
 

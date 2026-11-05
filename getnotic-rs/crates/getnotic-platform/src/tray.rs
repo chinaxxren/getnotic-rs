@@ -95,8 +95,8 @@ pub mod item_ids {
 /// Copy last dictation once there is one, Ask, Open GetNotic, Settings…, Pause/Resume day memory, Capture Screen
 /// Now while screen context is on, the update on offer, Quit GetNotic.
 pub fn standard_items(state: &TrayMenuState) -> Vec<TrayItem> {
-    use item_ids::*;
     use getnotic_i18n::tr;
+    use item_ids::*;
     let status = match (&state.timer, state.recording) {
         (Some(timer), true) => {
             getnotic_i18n::format("Recording · {timer}", &[("timer", timer.clone())])

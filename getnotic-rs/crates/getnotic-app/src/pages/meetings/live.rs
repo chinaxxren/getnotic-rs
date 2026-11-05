@@ -29,16 +29,17 @@ impl MeetingsPage {
         let data = self.data.read(cx);
         let RecordingState::Recording {
             meeting,
-            started,
             has_system_audio,
             mic_level,
             system_level,
+            elapsed_seconds,
+            ..
         } = &data.recording
         else {
             return div().into_any_element();
         };
         let meeting = meeting.clone();
-        let elapsed = started.elapsed().as_secs_f64();
+        let elapsed = *elapsed_seconds;
         let (has_system, mic, system) = (*has_system_audio, *mic_level, *system_level);
         let phase = (elapsed * 4.).floor() as usize;
 

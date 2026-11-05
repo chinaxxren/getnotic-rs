@@ -1,7 +1,6 @@
 //! Library changes people make from Meetings: importing recordings, merging
-//! meetings and undoing a merge, and changing a meeting's boundaries
-//! (`AppState.importRecordings`, `mergeMeetings`, `undoMerge`,
-//! `setMeetingBoundaries`). The app runs them on a background task, then
+//! meetings and undoing a merge (`AppState.importRecordings`, `mergeMeetings`,
+//! `undoMerge`). The app runs them on a background task, then
 //! queues processing with `Command::ProcessMeeting`.
 
 use std::fs;
@@ -10,7 +9,7 @@ use std::path::Path;
 use anyhow::Result;
 use chrono::{DateTime, Duration, Utc};
 use getnotic_core::merge::{self, MergeError, MergeResult, Slice, UndoError};
-use getnotic_core::{ContentRange, Library, Meeting};
+use getnotic_core::{Library, Meeting};
 
 /// Why a file couldn't become a meeting (`MeetingImportService.ImportError`).
 #[derive(Debug)]
@@ -79,12 +78,12 @@ fn import_file(
         let file = fs::metadata(source).ok();
         let date = |time: Option<std::time::SystemTime>| time.map(DateTime::<Utc>::from);
         let started_at = getnotic_core::import::recording_start(
-                date(audio.recorded_at),
-                date(file.as_ref().and_then(|m| m.created().ok())),
-                date(file.as_ref().and_then(|m| m.modified().ok())),
-                audio.duration,
-                now,
-            );
+            date(audio.recorded_at),
+            date(file.as_ref().and_then(|m| m.created().ok())),
+            date(file.as_ref().and_then(|m| m.modified().ok())),
+            audio.duration,
+            now,
+        );
         let started_at = DateTime::from_timestamp(started_at.timestamp(), 0).unwrap_or(started_at);
         let title = getnotic_core::import::title(source);
         let relative = library
@@ -148,17 +147,6 @@ pub fn undo_merge(library: &Library, merged: &Meeting) -> Result<Vec<Meeting>, U
         }
     }
     Ok(restored)
-}
-
-/// Saves the reviewed range and re-indexes what is left of the transcript.
-pub fn set_meeting_boundaries(
-    library: &Library,
-    meeting: &Meeting,
-    range: ContentRange,
-) -> Result<Meeting> {
-    let updated = library.set_meeting_boundaries(meeting, range)?;
-    library.reindex_meeting(&updated)?;
-    Ok(updated)
 }
 
 #[cfg(test)]
@@ -381,26 +369,15 @@ mod tests {
             library.save_meeting(&meeting).unwrap();
             sources.push(meeting);
         }
-        // Keep only 0.5–2.5 s of the first part.
-        sources[0] = library
-            .set_meeting_boundaries(
-                &sources[0],
-                ContentRange {
-                    start: 0.5,
-                    end: 2.5,
-                },
-            )
-            .unwrap();
-
         let result = merge_meetings(&library, &sources, "  Whole   call ").unwrap();
         let merged = &result.meeting;
         assert_eq!(merged.title, "Whole call");
         assert_eq!(merged.app_name, "Merged meetings");
-        assert_eq!(merged.recorded_duration, Some(4.0));
+        assert_eq!(merged.recorded_duration, Some(5.0));
         assert!(!merged.has_system_track);
         let audio = library.audio(merged);
         let mic = getnotic_audio::duration_seconds(audio.mic.as_ref().unwrap()).unwrap();
-        assert!((mic - 4.0).abs() < 0.01, "{mic}");
+        assert!((mic - 5.0).abs() < 0.01, "{mic}");
         assert!(audio.system.is_none());
         let visible: Vec<_> = library
             .list_meetings()

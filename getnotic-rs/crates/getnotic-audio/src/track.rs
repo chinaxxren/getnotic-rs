@@ -158,15 +158,31 @@ pub(crate) struct ChunkSink {
     tx: Sender<TrackMessage>,
     state: Arc<TrackState>,
     realtime_tx: Option<Sender<(Vec<f32>, u32)>>,
+    paused: Arc<AtomicBool>,
 }
 
 impl ChunkSink {
-    pub fn new(tx: Sender<TrackMessage>, state: Arc<TrackState>) -> Self {
-        Self { tx, state, realtime_tx: None }
+    pub fn new(tx: Sender<TrackMessage>, state: Arc<TrackState>, paused: Arc<AtomicBool>) -> Self {
+        Self {
+            tx,
+            state,
+            realtime_tx: None,
+            paused,
+        }
     }
 
-    fn with_realtime(tx: Sender<TrackMessage>, state: Arc<TrackState>, realtime_tx: Sender<(Vec<f32>, u32)>) -> Self {
-        Self { tx, state, realtime_tx: Some(realtime_tx) }
+    fn with_realtime(
+        tx: Sender<TrackMessage>,
+        state: Arc<TrackState>,
+        realtime_tx: Sender<(Vec<f32>, u32)>,
+        paused: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            tx,
+            state,
+            realtime_tx: Some(realtime_tx),
+            paused,
+        }
     }
 
     pub fn state(&self) -> &Arc<TrackState> {
@@ -182,7 +198,7 @@ impl ChunkSink {
     /// `latency` is how long ago the buffer's first frame was captured, when
     /// the backend knows it; the buffer is then placed by capture time.
     pub fn push_captured(&self, samples: Vec<f32>, rate: u32, latency: Option<Duration>) {
-        if samples.is_empty() || rate == 0 {
+        if samples.is_empty() || rate == 0 || self.paused.load(Ordering::Relaxed) {
             return;
         }
         if let Some(tx) = &self.realtime_tx {
@@ -345,12 +361,12 @@ impl TrackWriter {
         })
     }
 
-    pub fn sink(&self) -> ChunkSink {
-        ChunkSink::new(self.tx.clone(), Arc::clone(&self.state))
+    pub fn sink(&self, paused: Arc<AtomicBool>) -> ChunkSink {
+        ChunkSink::new(self.tx.clone(), Arc::clone(&self.state), paused)
     }
 
-    pub fn realtime_sink(&self, tx: Sender<(Vec<f32>, u32)>) -> ChunkSink {
-        ChunkSink::with_realtime(self.tx.clone(), Arc::clone(&self.state), tx)
+    pub fn realtime_sink(&self, tx: Sender<(Vec<f32>, u32)>, paused: Arc<AtomicBool>) -> ChunkSink {
+        ChunkSink::with_realtime(self.tx.clone(), Arc::clone(&self.state), tx, paused)
     }
 
     /// Pads to `end`, closes the file and returns its length in frames.

@@ -8,6 +8,11 @@
 //! the llama.cpp binaries.
 
 use crate::i18n::h_flex;
+use getnotic_core::Settings;
+use getnotic_core::settings::{
+    GenerationBudget, RemoteTranscriptionProvider, SubscriptionPlan, SummarizerBackend,
+    TranscriptionProviderConfig,
+};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -17,11 +22,6 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FontWeight, InteractiveElement as _,
     IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Window, div, px,
-};
-use getnotic_core::Settings;
-use getnotic_core::settings::{
-    GenerationBudget, SubscriptionPlan, SummarizerBackend,
-    RemoteTranscriptionProvider, TranscriptionProviderConfig,
 };
 
 use super::{Section, SettingsPage};
@@ -51,7 +51,9 @@ fn configured_speech_label(settings: &Settings) -> String {
         .resolve(&settings.transcription_language)
     {
         TranscriptionProviderConfig::Local { model, .. } => model_name(model),
-        TranscriptionProviderConfig::Remote { model, base_url, .. } => {
+        TranscriptionProviderConfig::Remote {
+            model, base_url, ..
+        } => {
             if model.is_empty() {
                 base_url.clone()
             } else {
@@ -104,7 +106,9 @@ pub fn model_bytes(id: &str, settings: &Settings) -> u64 {
 
 /// Model ids the current settings use on this PC.
 pub fn models_in_use(settings: &Settings) -> Vec<String> {
-    let mut ids = configured_speech_model(settings).into_iter().collect::<Vec<_>>();
+    let mut ids = configured_speech_model(settings)
+        .into_iter()
+        .collect::<Vec<_>>();
     ids.extend(getnotic_speech::models::supporting_ids(
         settings.multi_speaker_diarization,
     ));
@@ -415,28 +419,41 @@ impl SettingsPage {
             .dropdown_menu(move |mut menu, _, _| {
                 for (index, label) in labels.iter().enumerate() {
                     let target = target.clone();
-                    menu = menu.item(PopupMenuItem::new(*label).checked(index == selected).on_click(move |_, _, cx| {
-                        target.update(cx, |page, cx| {
-                            let chosen = match index {
-                                1 => ModelsPage::Local,
-                                2 => ModelsPage::Remote,
-                                _ => ModelsPage::Official,
-                            };
-                            page.models.page = chosen;
-                            // Remembered: recordings follow this choice.
-                            page.data.update(cx, |data, cx| {
-                                data.update_settings(|s| s.model_source = chosen.source(), cx)
-                            });
-                            cx.notify();
-                        });
-                    }));
+                    menu = menu.item(
+                        PopupMenuItem::new(*label)
+                            .checked(index == selected)
+                            .on_click(move |_, _, cx| {
+                                target.update(cx, |page, cx| {
+                                    let chosen = match index {
+                                        1 => ModelsPage::Local,
+                                        2 => ModelsPage::Remote,
+                                        _ => ModelsPage::Official,
+                                    };
+                                    page.models.page = chosen;
+                                    // Remembered: recordings follow this choice.
+                                    page.data.update(cx, |data, cx| {
+                                        data.update_settings(
+                                            |s| s.model_source = chosen.source(),
+                                            cx,
+                                        )
+                                    });
+                                    cx.notify();
+                                });
+                            }),
+                    );
                 }
                 menu
             });
         h_flex()
             .items_center()
             .gap(px(10.))
-            .child(div().text_size(ty::BODY).font_weight(FontWeight::MEDIUM).text_color(cx.lb().text).child("选择模型"))
+            .child(
+                div()
+                    .text_size(ty::BODY)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(cx.lb().text)
+                    .child("选择模型"),
+            )
             .child(tabs)
             .into_any_element()
     }
@@ -445,9 +462,13 @@ impl SettingsPage {
         let lb = cx.lb().clone();
         let logged_in = crate::bridge::getnotic_logged_in();
         let status = if logged_in {
-            getnotic_i18n::tr("Connected. Meeting audio is streamed as 120 ms PCM chunks when recording.")
+            getnotic_i18n::tr(
+                "Connected. Meeting audio is streamed as 120 ms PCM chunks when recording.",
+            )
         } else {
-            getnotic_i18n::tr("Sign in with the GetNotic QR code before using real-time transcription.")
+            getnotic_i18n::tr(
+                "Sign in with the GetNotic QR code before using real-time transcription.",
+            )
         };
         let section = Section::new(getnotic_i18n::tr("GetNotic real-time transcription")).row(
             "settings.getnotic-status",
@@ -457,17 +478,34 @@ impl SettingsPage {
                     .gap(px(10.))
                     .items_center()
                     .child(ui::icon(
-                        if logged_in { Ico::CircleCheck } else { Ico::ShieldCheck },
+                        if logged_in {
+                            Ico::CircleCheck
+                        } else {
+                            Ico::ShieldCheck
+                        },
                         px(18.),
-                        if logged_in { lb.success_text } else { lb.text_secondary },
+                        if logged_in {
+                            lb.success_text
+                        } else {
+                            lb.text_secondary
+                        },
                     ))
                     .child(
                         v_flex()
                             .gap(px(3.))
                             .child(div().text_size(ty::BODY).text_color(lb.text).child(
-                                if logged_in { getnotic_i18n::tr("GetNotic account connected") } else { getnotic_i18n::tr("GetNotic account not connected") },
+                                if logged_in {
+                                    getnotic_i18n::tr("GetNotic account connected")
+                                } else {
+                                    getnotic_i18n::tr("GetNotic account not connected")
+                                },
                             ))
-                            .child(div().text_size(ty::SECONDARY).text_color(lb.text_secondary).child(status)),
+                            .child(
+                                div()
+                                    .text_size(ty::SECONDARY)
+                                    .text_color(lb.text_secondary)
+                                    .child(status),
+                            ),
                     ),
                 false,
                 cx,
@@ -518,7 +556,9 @@ impl SettingsPage {
         };
         // What each role downloads: Transcribe with voice detection (and speaker
         // separation when on); built-in Think with the llama.cpp runtime.
-        let mut speech_needs = configured_speech_model(&settings).into_iter().collect::<Vec<_>>();
+        let mut speech_needs = configured_speech_model(&settings)
+            .into_iter()
+            .collect::<Vec<_>>();
         speech_needs.extend(getnotic_speech::models::supporting_ids(
             settings.multi_speaker_diarization,
         ));
@@ -541,8 +581,13 @@ impl SettingsPage {
                 RoleRow {
                     id: "settings.transcriptionModel",
                     model: configured_speech_label(&settings),
-                    remote: match settings.transcription_config.resolve(&settings.transcription_language) {
-                        TranscriptionProviderConfig::Remote { base_url, .. } => Some(base_url.clone()),
+                    remote: match settings
+                        .transcription_config
+                        .resolve(&settings.transcription_language)
+                    {
+                        TranscriptionProviderConfig::Remote { base_url, .. } => {
+                            Some(base_url.clone())
+                        }
                         TranscriptionProviderConfig::Local { .. } => None,
                     },
                     ready: status.transcription_ready,
@@ -1032,23 +1077,23 @@ impl SettingsPage {
         let options: Vec<ModelChoice> = match choices {
             RoleChoices::Speech => {
                 let items: Vec<ModelChoice> = getnotic_speech::models::transcription_models()
-                .iter()
-                .map(|m| {
-                    let id = m.id;
-                    (
-                        SharedString::from(format!(
-                            "{} · {}",
-                            m.display_name,
-                            size_label(m.archive.size)
-                        )),
-                        configured_speech_model(&settings).as_deref() == Some(id),
-                        Box::new(move |s: &mut Settings| set_local_speech_model(s, id))
-                            as Box<dyn Fn(&mut Settings)>,
-                    )
-                })
-                .collect();
+                    .iter()
+                    .map(|m| {
+                        let id = m.id;
+                        (
+                            SharedString::from(format!(
+                                "{} · {}",
+                                m.display_name,
+                                size_label(m.archive.size)
+                            )),
+                            configured_speech_model(&settings).as_deref() == Some(id),
+                            Box::new(move |s: &mut Settings| set_local_speech_model(s, id))
+                                as Box<dyn Fn(&mut Settings)>,
+                        )
+                    })
+                    .collect();
                 items
-            },
+            }
             RoleChoices::Think => {
                 let mut items: Vec<ModelChoice> = getnotic_ai::catalog::think_entries()
                     .map(|m| {
@@ -1072,7 +1117,9 @@ impl SettingsPage {
                     items.push((
                         getnotic_i18n::tr("Ollama server").into(),
                         settings.summarizer_backend == SummarizerBackend::Ollama,
-                        Box::new(|s: &mut Settings| s.summarizer_backend = SummarizerBackend::Ollama),
+                        Box::new(|s: &mut Settings| {
+                            s.summarizer_backend = SummarizerBackend::Ollama
+                        }),
                     ));
                     items.push((
                         getnotic_i18n::tr("OpenAI-compatible server").into(),
@@ -1107,7 +1154,9 @@ impl SettingsPage {
                             .checked(*checked)
                             .on_click(move |_, _, cx| {
                                 if let Some((_, _, apply)) = options.get(index) {
-                                    data.update(cx, |data, cx| data.update_settings(|s| apply(s), cx));
+                                    data.update(cx, |data, cx| {
+                                        data.update_settings(|s| apply(s), cx)
+                                    });
                                 }
                             }),
                     );
@@ -1171,7 +1220,10 @@ impl SettingsPage {
                                         .on_click(move |_, _, cx| {
                                             data.update(cx, |data, cx| {
                                                 for id in &ids {
-                                                    data.request(AppEvent::DownloadModel(id.clone()), cx);
+                                                    data.request(
+                                                        AppEvent::DownloadModel(id.clone()),
+                                                        cx,
+                                                    );
                                                 }
                                             });
                                         })
@@ -1188,7 +1240,7 @@ impl SettingsPage {
                                     .children(cancel)
                                     .children(download),
                             )
-                        })
+                        }),
                 )
                 .child(change),
             self.is_focused(row.id),
@@ -1227,8 +1279,17 @@ impl SettingsPage {
                         }),
                 ),
             )
-            .child(div().text_size(ty::SECTION).font_weight(FontWeight::BOLD).text_color(lb.text).child(crate::ui::text::paragraph("模型设置")))
-            .child(settings_row::help("先配置实时转录，再配置文本处理模型和其他连接。", cx));
+            .child(
+                div()
+                    .text_size(ty::SECTION)
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(lb.text)
+                    .child(crate::ui::text::paragraph("模型设置")),
+            )
+            .child(settings_row::help(
+                "先配置实时转录，再配置文本处理模型和其他连接。",
+                cx,
+            ));
 
         let tab_page = page.clone();
         const TABS: [SummarizerBackend; 4] = [
@@ -1239,12 +1300,7 @@ impl SettingsPage {
         ];
         let tabs = settings_row::segmented(
             "settings-connection",
-            &[
-                "兼容 OpenAI",
-                "Ollama",
-                "ChatGPT 订阅",
-                "Claude 订阅",
-            ],
+            &["兼容 OpenAI", "Ollama", "ChatGPT 订阅", "Claude 订阅"],
             TABS.iter().position(|tab| *tab == connection).unwrap_or(0),
             move |index, _, cx| {
                 tab_page.update(cx, |page, cx| {
@@ -1304,7 +1360,10 @@ impl SettingsPage {
         };
         let mut form = v_flex().w_full().gap(px(14.)).child(tabs).child(used_row);
         let transcription_data = self.data.clone();
-        let transcription_provider = match settings.transcription_config.resolve(&settings.transcription_language) {
+        let transcription_provider = match settings
+            .transcription_config
+            .resolve(&settings.transcription_language)
+        {
             TranscriptionProviderConfig::Remote { provider, .. } => *provider,
             _ => RemoteTranscriptionProvider::Generic,
         };
@@ -1323,42 +1382,109 @@ impl SettingsPage {
                             RemoteTranscriptionProvider::Generic => 0,
                         },
                         move |index, _, cx| {
-                            let provider = if index == 0 { RemoteTranscriptionProvider::Deepgram } else { RemoteTranscriptionProvider::Groq };
+                            let provider = if index == 0 {
+                                RemoteTranscriptionProvider::Deepgram
+                            } else {
+                                RemoteTranscriptionProvider::Groq
+                            };
                             transcription_data.update(cx, |data, cx| {
-                                data.update_settings(|s| {
-                                    let (base_url, model) = match provider {
-                                        RemoteTranscriptionProvider::Deepgram => ("https://api.deepgram.com", "nova-3"),
-                                        RemoteTranscriptionProvider::Groq => ("https://api.groq.com/openai/v1", "whisper-large-v3"),
-                                        RemoteTranscriptionProvider::Generic => ("", ""),
-                                    };
-                                    s.transcription_config.default = TranscriptionProviderConfig::Remote { provider, model: model.into(), base_url: base_url.into() };
-                                }, cx)
+                                data.update_settings(
+                                    |s| {
+                                        let (base_url, model) = match provider {
+                                            RemoteTranscriptionProvider::Deepgram => {
+                                                ("https://api.deepgram.com", "nova-3")
+                                            }
+                                            RemoteTranscriptionProvider::Groq => (
+                                                "https://api.groq.com/openai/v1",
+                                                "whisper-large-v3",
+                                            ),
+                                            RemoteTranscriptionProvider::Generic => ("", ""),
+                                        };
+                                        s.transcription_config.default =
+                                            TranscriptionProviderConfig::Remote {
+                                                provider,
+                                                model: model.into(),
+                                                base_url: base_url.into(),
+                                            };
+                                    },
+                                    cx,
+                                )
                             });
                         },
                         cx,
                     ))
-                    .child(div().text_size(ty::BODY).text_color(lb.text).child("服务器地址"))
+                    .child(
+                        div()
+                            .text_size(ty::BODY)
+                            .text_color(lb.text)
+                            .child("服务器地址"),
+                    )
                     .child(Input::new(&self.models.transcription_url))
-                    .child(div().text_size(ty::BODY).text_color(lb.text).child("模型标识"))
+                    .child(
+                        div()
+                            .text_size(ty::BODY)
+                            .text_color(lb.text)
+                            .child("模型标识"),
+                    )
                     .child(Input::new(&self.models.transcription_model))
-                    .child(h_flex().gap(px(8.)).child(div().flex_1().child(Input::new(&self.models.api_key).mask_toggle())).child({
-                        let key_data = self.data.clone();
-                        let key_input = self.models.api_key.clone();
-                        let transcription_url = self.models.transcription_url.clone();
-                        let transcription_model = self.models.transcription_model.clone();
-                        Button::new("settings-save-transcription").outline().small().label("保存转录配置").on_click(move |_, window, cx| {
-                            let key = key_input.read(cx).value().trim().to_string();
-                            if key.is_empty() { return; }
-                            let provider = match transcription_provider { RemoteTranscriptionProvider::Deepgram => getnotic_engine::secrets::ProviderSecret::Deepgram, RemoteTranscriptionProvider::Groq => getnotic_engine::secrets::ProviderSecret::Groq, RemoteTranscriptionProvider::Generic => return };
-                            let base_url = transcription_url.read(cx).value().trim().to_string();
-                            let model = transcription_model.read(cx).value().trim().to_string();
-                            key_data.update(cx, |data, cx| {
-                                data.update_settings(|s| s.transcription_config.default = TranscriptionProviderConfig::Remote { provider: transcription_provider, model, base_url }, cx);
-                                data.request(AppEvent::SaveProviderApiKey(provider, key), cx);
-                            });
-                            key_input.update(cx, |input, cx| input.set_value("", window, cx));
-                        })
-                    })),
+                    .child(
+                        h_flex()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(Input::new(&self.models.api_key).mask_toggle()),
+                            )
+                            .child({
+                                let key_data = self.data.clone();
+                                let key_input = self.models.api_key.clone();
+                                let transcription_url = self.models.transcription_url.clone();
+                                let transcription_model = self.models.transcription_model.clone();
+                                Button::new("settings-save-transcription")
+                                    .outline()
+                                    .small()
+                                    .label("保存转录配置")
+                                    .on_click(move |_, window, cx| {
+                                        let key = key_input.read(cx).value().trim().to_string();
+                                        if key.is_empty() {
+                                            return;
+                                        }
+                                        let provider = match transcription_provider {
+                                            RemoteTranscriptionProvider::Deepgram => {
+                                                getnotic_engine::secrets::ProviderSecret::Deepgram
+                                            }
+                                            RemoteTranscriptionProvider::Groq => {
+                                                getnotic_engine::secrets::ProviderSecret::Groq
+                                            }
+                                            RemoteTranscriptionProvider::Generic => return,
+                                        };
+                                        let base_url =
+                                            transcription_url.read(cx).value().trim().to_string();
+                                        let model =
+                                            transcription_model.read(cx).value().trim().to_string();
+                                        key_data.update(cx, |data, cx| {
+                                            data.update_settings(
+                                                |s| {
+                                                    s.transcription_config.default =
+                                                        TranscriptionProviderConfig::Remote {
+                                                            provider: transcription_provider,
+                                                            model,
+                                                            base_url,
+                                                        }
+                                                },
+                                                cx,
+                                            );
+                                            data.request(
+                                                AppEvent::SaveProviderApiKey(provider, key),
+                                                cx,
+                                            );
+                                        });
+                                        key_input.update(cx, |input, cx| {
+                                            input.set_value("", window, cx)
+                                        });
+                                    })
+                            }),
+                    ),
                 self.is_focused("settings.remoteTranscription"),
                 cx,
             ),

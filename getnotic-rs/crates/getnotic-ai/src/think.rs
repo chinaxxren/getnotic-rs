@@ -2411,7 +2411,6 @@ mod tests {
             .unwrap()
             .with_api_key(Some("k".into()));
         assert_eq!(policy(&client), OpenRouterDataPolicy::AccountPolicy);
-
     }
 
     #[test]

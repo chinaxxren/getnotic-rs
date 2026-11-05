@@ -1,41 +1,77 @@
 //! Meetings: detection, processing, summaries and speakers. Per-meeting note
 //! export is not implemented on Linux and Windows, so its rows are not shown.
 
+use getnotic_core::settings::{AutoRecordMode, NoteTemplate};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::{Context, SharedString};
-use getnotic_core::settings::{AutoRecordMode, NoteTemplate};
 
 use super::{Section, SettingsPage};
 use crate::state::SettingsCategory;
 use crate::ui::settings_row;
 
-/// `LanguageCode.summaryPresets` with their display names.
-pub const SUMMARY_LANGUAGES: [(&str, &str); 24] = [
+/// Soniox-supported summary language codes and display names.
+pub const SUMMARY_LANGUAGES: [(&str, &str); 60] = [
     ("en", "English"),
-    ("zh", "Simplified Chinese (Mandarin)"),
-    ("zh-Hant", "Traditional Chinese (Mandarin)"),
-    ("yue", "Cantonese"),
+    ("es", "Spanish"),
+    ("zh", "Chinese"),
     ("ja", "Japanese"),
     ("ko", "Korean"),
-    ("es", "Spanish"),
     ("fr", "French"),
     ("de", "German"),
-    ("pt", "Portuguese (Brazil)"),
-    ("pt-PT", "Portuguese (Portugal)"),
-    ("ru", "Russian"),
     ("ar", "Arabic"),
-    ("hi", "Hindi"),
-    ("it", "Italian"),
-    ("nl", "Dutch"),
-    ("tr", "Turkish"),
-    ("pl", "Polish"),
-    ("sv", "Swedish"),
-    ("da", "Danish"),
-    ("no", "Norwegian (Bokmål)"),
-    ("nn", "Norwegian (Nynorsk)"),
-    ("th", "Thai"),
+    ("ms", "Malay"),
+    ("id", "Indonesian"),
     ("vi", "Vietnamese"),
+    ("ru", "Russian"),
+    ("hi", "Hindi"),
+    ("af", "Afrikaans"),
+    ("sq", "Albanian"),
+    ("az", "Azerbaijani"),
+    ("eu", "Basque"),
+    ("be", "Belarusian"),
+    ("bn", "Bengali"),
+    ("bs", "Bosnian"),
+    ("bg", "Bulgarian"),
+    ("ca", "Catalan"),
+    ("hr", "Croatian"),
+    ("cs", "Czech"),
+    ("da", "Danish"),
+    ("nl", "Dutch"),
+    ("et", "Estonian"),
+    ("fi", "Finnish"),
+    ("gl", "Galician"),
+    ("el", "Greek"),
+    ("gu", "Gujarati"),
+    ("he", "Hebrew"),
+    ("hu", "Hungarian"),
+    ("it", "Italian"),
+    ("kn", "Kannada"),
+    ("kk", "Kazakh"),
+    ("lv", "Latvian"),
+    ("lt", "Lithuanian"),
+    ("mk", "Macedonian"),
+    ("ml", "Malayalam"),
+    ("mr", "Marathi"),
+    ("no", "Norwegian"),
+    ("fa", "Persian"),
+    ("pl", "Polish"),
+    ("pt", "Portuguese"),
+    ("pa", "Punjabi"),
+    ("ro", "Romanian"),
+    ("sr", "Serbian"),
+    ("sk", "Slovak"),
+    ("sl", "Slovenian"),
+    ("sw", "Swahili"),
+    ("sv", "Swedish"),
+    ("tl", "Tagalog"),
+    ("ta", "Tamil"),
+    ("te", "Telugu"),
+    ("th", "Thai"),
+    ("tr", "Turkish"),
+    ("uk", "Ukrainian"),
+    ("ur", "Urdu"),
+    ("cy", "Welsh"),
 ];
 
 pub fn summary_language_label(value: &str) -> String {

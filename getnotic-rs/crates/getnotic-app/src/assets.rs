@@ -21,10 +21,10 @@ gpui_kit::assets::icon_assets!(pub ExtraIcons, [
     // Agent Mode
     Archive, ArchiveRestore, CirclePlus, Download, GitBranch, Hand, ListPlus, LockOpen, Paperclip,
     PinOff,
-    // Meeting import, merge and boundaries
-    Group, Import, Scissors, Undo2,
+    // Meeting import and merge
+    Group, Import, Undo2,
     // EchoMind sidebar, live transcription and meeting pages
-    Languages, ListFilter, MessageSquare, PenLine,
+    CloudUpload, Languages, ListFilter, MessageSquare, PenLine,
 ]);
 
 /// Serves GetNotic's own files first, then the extra icons, then GPUI Kit's defaults.

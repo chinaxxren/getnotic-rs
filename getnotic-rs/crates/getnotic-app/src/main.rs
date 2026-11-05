@@ -6,8 +6,8 @@
 )]
 
 mod assets;
-mod bridge;
 mod auth;
+mod bridge;
 mod component_i18n;
 mod desktop;
 mod i18n;
@@ -19,12 +19,12 @@ mod ui;
 mod updates;
 mod windows;
 
+use getnotic_core::{Library, LibraryPaths, Settings};
 use gpui_kit::component::TitleBar;
 use gpui_kit::{
     App, AppContext as _, Bounds, Entity, KeyBinding, Size, Window, WindowBounds, WindowKind,
     WindowOptions, actions, px, size,
 };
-use getnotic_core::{Library, LibraryPaths, Settings};
 
 use crate::state::{AppData, AppEvent, AppHandle, Section};
 use getnotic_platform::{InstanceError, IpcCommand};
@@ -325,30 +325,26 @@ fn bind_actions(cx: &mut App) {
 }
 
 pub(crate) fn open_main_window(data: Entity<AppData>, cx: &mut App) {
-    let mut window_size = size(px(1280.), px(820.));
-    if let Some(display) = cx.primary_display() {
-        let display_size = display.bounds().size;
-        window_size.width = window_size.width.min(display_size.width * 0.92);
-        window_size.height = window_size.height.min(display_size.height * 0.92);
-    }
+    let display_size = cx.primary_display().map(|display| display.bounds().size);
+    let (window_size, min_window_size) = window_sizes(display_size);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
             window_size,
             cx,
         ))),
-        window_min_size: Some(Size {
-            width: px(960.),
-            height: px(640.),
-        }),
+        window_min_size: Some(min_window_size),
         kind: WindowKind::Normal,
         // Keep local debug runs isolated from the installed app. Both builds
         // otherwise share the same macOS application identity and window.
-        app_id: Some(if cfg!(debug_assertions) {
-            "com.getnotic.GetNotic.Dev"
-        } else {
-            "com.getnotic.GetNotic"
-        }.into()),
+        app_id: Some(
+            if cfg!(debug_assertions) {
+                "com.getnotic.GetNotic.Dev"
+            } else {
+                "com.getnotic.GetNotic"
+            }
+            .into(),
+        ),
         #[cfg(target_os = "linux")]
         window_decorations: Some(gpui_kit::WindowDecorations::Client),
         ..TitleBar::window_options()
@@ -389,6 +385,41 @@ pub(crate) fn open_main_window(data: Entity<AppData>, cx: &mut App) {
             log::error!("could not open the main window: {err:#}");
             cx.quit();
         }
+    }
+}
+
+fn window_sizes(
+    display_size: Option<Size<gpui_kit::Pixels>>,
+) -> (Size<gpui_kit::Pixels>, Size<gpui_kit::Pixels>) {
+    let mut window = size(px(1280.), px(820.));
+    let mut minimum = size(px(960.), px(640.));
+    if let Some(display) = display_size {
+        let available = size(
+            px(f32::from(display.width) * 0.92),
+            px(f32::from(display.height) * 0.92),
+        );
+        window.width = window.width.min(available.width);
+        window.height = window.height.min(available.height);
+        minimum.width = minimum.width.min(available.width);
+        minimum.height = minimum.height.min(available.height);
+    }
+    window.width = window.width.max(minimum.width);
+    window.height = window.height.max(minimum.height);
+    (window, minimum)
+}
+
+#[cfg(test)]
+mod window_size_tests {
+    use super::*;
+
+    #[test]
+    fn minimum_never_exceeds_the_display_constraint() {
+        let display = size(px(800.), px(600.));
+        let (window, minimum) = window_sizes(Some(display));
+        assert!(window.width <= display.width * 0.92);
+        assert!(window.height <= display.height * 0.92);
+        assert!(minimum.width <= window.width);
+        assert!(minimum.height <= window.height);
     }
 }
 
@@ -439,14 +470,22 @@ fn handle_event(data: &Entity<AppData>, event: &AppEvent, window: &mut Window, c
             let key = key.clone();
             let data = data.clone();
             cx.spawn(async move |cx| {
-                let result = cx.background_spawn(async move {
-                    getnotic_engine::secrets::save_provider_secret(provider, &key)
-                }).await;
+                let result = cx
+                    .background_spawn(async move {
+                        getnotic_engine::secrets::save_provider_secret(provider, &key)
+                    })
+                    .await;
                 data.update(cx, |data, cx| match result {
-                    Ok(()) => data.show_message(getnotic_i18n::tr("API 密钥已保存到系统钥匙串。"), cx),
-                    Err(err) => data.show_error(getnotic_i18n::format("API 密钥保存失败：{0}", &[("0", err.to_string())]), cx),
+                    Ok(()) => {
+                        data.show_message(getnotic_i18n::tr("API 密钥已保存到系统钥匙串。"), cx)
+                    }
+                    Err(err) => data.show_error(
+                        getnotic_i18n::format("API 密钥保存失败：{0}", &[("0", err.to_string())]),
+                        cx,
+                    ),
                 });
-            }).detach();
+            })
+            .detach();
         }
         other => {
             if !bridge::handle_request(other, cx) {

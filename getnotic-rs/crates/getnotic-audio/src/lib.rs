@@ -12,8 +12,8 @@ mod decode;
 mod import;
 mod mic_capture;
 mod player;
-mod recorder;
 mod realtime;
+mod recorder;
 mod resample;
 mod splice;
 mod stretch;
@@ -27,11 +27,11 @@ pub use decode::{CompressedReader, TrackReader, audio_track_ids, mp4_creation_ti
 pub use import::{ImportError, ImportedAudio, MIN_IMPORT_SECONDS, import_audio};
 pub use mic_capture::MicCapture;
 pub use player::{MAX_SPEED, MIN_SPEED, Player};
+pub use realtime::{PcmChunker, REALTIME_CHUNK_FRAMES, REALTIME_CHUNK_MS, REALTIME_SAMPLE_RATE};
 pub use recorder::{
     Levels, MIC_FILE, Recorder, RecorderOptions, RecordingResult, SYSTEM_FILE, TrackHealth,
     TrackStatus,
 };
-pub use realtime::{PcmChunker, REALTIME_CHUNK_FRAMES, REALTIME_CHUNK_MS, REALTIME_SAMPLE_RATE};
 pub use resample::{Resampler, resample};
 pub use splice::{SplicePart, splice_tracks};
 pub use track::{normalized_level, rms};

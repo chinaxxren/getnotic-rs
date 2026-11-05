@@ -4,11 +4,11 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use gpui_kit::{App, Context, Entity, Global, SharedString};
 use getnotic_engine::{
-    AskUpdate, BackgroundKind as EngineBackgroundKind, Command,
-    Engine, EngineEvent, FollowUpUpdate, RecordingUpdate, Stage,
+    AskUpdate, BackgroundKind as EngineBackgroundKind, Command, Engine, EngineEvent,
+    FollowUpUpdate, RecordingUpdate, Stage,
 };
+use gpui_kit::{App, Context, Entity, Global, SharedString};
 
 use crate::state::{
     AppData, AppEvent, AskStream, BackgroundItem, BackgroundKind, DownloadProgress,
@@ -41,7 +41,10 @@ pub fn start(data: &Entity<AppData>, cx: &mut App) -> anyhow::Result<()> {
     if cx.try_global::<EngineHandle>().is_some() {
         return Ok(());
     }
-    anyhow::ensure!(getnotic_logged_in(), "QR login required before starting GetNotic");
+    anyhow::ensure!(
+        getnotic_logged_in(),
+        "QR login required before starting GetNotic"
+    );
     let (library, settings) = {
         let data = data.read(cx);
         (data.library.clone(), data.settings.clone())
@@ -127,6 +130,7 @@ fn apply(data: &mut AppData, event: EngineEvent, cx: &mut Context<AppData>) {
                 data.recording = RecordingState::Recording {
                     meeting,
                     started: Instant::now(),
+                    elapsed_seconds: 0.0,
                     has_system_audio,
                     mic_level: 0.0,
                     system_level: 0.0,
@@ -146,25 +150,29 @@ fn apply(data: &mut AppData, event: EngineEvent, cx: &mut Context<AppData>) {
                 system,
                 mic_status,
                 system_status,
-                ..
+                elapsed_seconds,
             } => {
                 if let RecordingState::Recording {
                     mic_level,
                     system_level,
+                    elapsed_seconds: elapsed,
                     ..
                 } = &mut data.recording
                 {
                     *mic_level = mic;
                     *system_level = system;
+                    *elapsed = elapsed_seconds;
                 }
                 data.recording_statuses = Some((mic_status.into(), system_status.into()));
             }
             RecordingUpdate::Stopped { warnings, .. } => {
                 if let RecordingState::Recording {
-                    meeting, started, ..
+                    meeting,
+                    elapsed_seconds,
+                    ..
                 } = &data.recording
                 {
-                    let minutes = (started.elapsed().as_secs_f64() / 60.0).round().max(1.0) as u64;
+                    let minutes = (elapsed_seconds / 60.0).round().max(1.0) as u64;
                     crate::desktop::notify_recording_saved(meeting.display_title(), minutes);
                 }
                 data.recording = RecordingState::Idle;
@@ -181,7 +189,8 @@ fn apply(data: &mut AppData, event: EngineEvent, cx: &mut Context<AppData>) {
         },
         EngineEvent::Processing { meeting_id, stage } => match stage {
             Some(stage) => {
-                data.processing.insert(meeting_id, convert_stage(stage));
+                let stage = convert_stage(stage);
+                data.processing.insert(meeting_id, stage);
             }
             None => {
                 data.processing.remove(&meeting_id);
@@ -300,7 +309,16 @@ fn apply(data: &mut AppData, event: EngineEvent, cx: &mut Context<AppData>) {
         EngineEvent::MeetingDetected { app_name, title } => {
             cx.emit(AppEvent::MeetingDetected { app_name, title });
         }
-        EngineEvent::LivePreview(preview) => data.live_preview = preview,
+        EngineEvent::LivePreview(preview) => {
+            if data.live_preview.state != preview.state {
+                log::info!(
+                    "live preview UI state: {:?} -> {:?}",
+                    data.live_preview.state,
+                    preview.state
+                );
+            }
+            data.live_preview = preview;
+        }
         EngineEvent::Screen(status) => data.screen = status,
         EngineEvent::Calendar(snapshot) => data.calendar = snapshot,
         EngineEvent::MeetingPreparation(preparation) => {

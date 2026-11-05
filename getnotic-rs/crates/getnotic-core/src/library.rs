@@ -234,49 +234,6 @@ impl Library {
         Ok(restored)
     }
 
-    /// Keeps only `range` of a finished meeting (`AppState.setMeetingBoundaries`):
-    /// the transcript keeps the segments inside it, generated notes move aside
-    /// to `*.previous.*` until they are written again, and the raw audio stays
-    /// as recorded. The caller re-indexes and queues transcription and notes.
-    pub fn set_meeting_boundaries(
-        &self,
-        meeting: &Meeting,
-        range: ContentRange,
-    ) -> Result<Meeting> {
-        if self.is_read_only() {
-            bail!("the library is open read-only");
-        }
-        let duration = meeting.duration_seconds();
-        if meeting.is_live() || !range.is_valid() || range.end > duration + 0.001 {
-            bail!(BoundaryError);
-        }
-        let mut updated = meeting.clone();
-        updated.content_range = Some(range);
-        updated.content_range_source = Some(ContentRangeSource::UserReviewed);
-        let dir = self.meeting_dir(&updated);
-        let transcript = self.transcript(meeting)?;
-        // Withdraw what was built from the old range even when no segment survives.
-        crate::evidence::with_meeting_mutation(self.paths().root(), &[meeting], || {
-            invalidate_generated_notes(&dir)?;
-            if let Some(mut transcript) = transcript {
-                range.apply(&mut transcript);
-                write_json(&dir.join(TRANSCRIPT_FILE), &transcript)?;
-                write_atomic(
-                    &dir.join(TRANSCRIPT_MD_FILE),
-                    transcript.markdown().as_bytes(),
-                )?;
-            }
-            self.save_meeting(&updated)
-        })?;
-        let id = ids::uuid_upper(&updated.id);
-        self.with_db(|db| {
-            db.execute("DELETE FROM embeddings WHERE meeting_id = ?1", [&id])?;
-            db.execute("DELETE FROM embedded_meetings WHERE meeting_id = ?1", [&id])?;
-            Ok(())
-        })?;
-        Ok(updated)
-    }
-
     /// The user's own meetings, newest first.
     pub fn list_own_meetings(&self) -> Result<Vec<Meeting>> {
         let mut meetings = self.list_meetings()?;
@@ -692,11 +649,6 @@ impl Library {
 // ------------------------------------------------------------------ helpers
 
 /// SHA-256 hex, as `ContentFingerprint.digest`.
-/// Asked for a range outside the recording.
-#[derive(Debug, thiserror::Error)]
-#[error("Choose a start and end within the recorded audio, with the end after the start.")]
-pub struct BoundaryError;
-
 /// Present while generated notes predate the transcript (`MeetingAttributionArtifacts`).
 pub const REFRESH_MARKER: &str = "attribution-refresh-needed.json";
 
@@ -928,8 +880,6 @@ mod tests {
             "calendarProvider": "eventkit",
             "calendarTitle": "Pricing review",
             "captureIntent": {"appBundleID": "us.zoom.xos", "systemAudioRequested": true},
-            "contentRange": {"end": 851.5, "start": 12.25},
-            "contentRangeSource": "userReviewed",
             "endedAt": "2026-10-17T05:01:56Z",
             "hasSystemTrack": true,
             "id": "22222222-2222-4222-8222-222222222222",
@@ -949,7 +899,6 @@ mod tests {
 
         let meeting = library.list_all_meetings().unwrap().pop().unwrap();
         assert!(meeting.is_imported());
-        assert_eq!(meeting.valid_content_range().unwrap().end, 851.5);
         library.save_meeting(&meeting).unwrap();
         let saved: serde_json::Value =
             serde_json::from_slice(&fs::read(folder.join(META_FILE)).unwrap()).unwrap();

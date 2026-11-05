@@ -1,13 +1,13 @@
 //! The meeting detail page in EchoMind's layout: the transcript, translation
 //! and bilingual modes, the Apple Notes style summary and the mind map.
 
+use getnotic_core::ActionStatus;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, div, px,
+    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, div, px,
 };
-use getnotic_core::ActionStatus;
 
 use getnotic_ai::getnotic_summary::MindmapNode;
 
@@ -21,6 +21,31 @@ use crate::ui::{self, Ico, echo};
 pub(super) const TAB_TRANSCRIPT: usize = 0;
 
 impl MeetingsPage {
+    /// Plain text and Markdown for the selected transcript or summary tab.
+    pub(super) fn selected_tab_content(&self) -> Option<(String, String)> {
+        let doc = self.doc.as_ref()?;
+        if self.tab == crate::state::MeetingTab::Review {
+            return None;
+        }
+
+        match self.shown_tab() {
+            mode @ 0..=2 => {
+                let turns = match &self.official.transcript {
+                    Load::Loading => return None,
+                    Load::Ready(items) if !items.is_empty() => server_turns(items),
+                    _ => local_turns(doc),
+                };
+                transcript_tab_content(&turns, mode)
+            }
+            3 => match &self.official.summary {
+                Load::Loading | Load::Empty | Load::Failed(_) => None,
+                Load::Ready(markdown) => Some(summary_content(markdown)),
+                Load::Off => local_summary_content(doc),
+            },
+            _ => None,
+        }
+    }
+
     /// 转录 / 翻译 / 转录和翻译: one block per speaker turn.
     pub(super) fn render_echo_transcript(
         &self,
@@ -45,6 +70,26 @@ impl MeetingsPage {
             return empty("暂无转录内容", cx);
         }
         let has_translations = turns.iter().any(|t| !t.4.is_empty());
+        // Keep each single-language tab limited to its own text. The web
+        // translated view also omits rows whose translation is not ready.
+        let turns = turns
+            .into_iter()
+            .filter(|turn| match mode {
+                0 => !turn.3.trim().is_empty(),
+                1 => !turn.4.trim().is_empty(),
+                _ => !turn.3.trim().is_empty() || !turn.4.trim().is_empty(),
+            })
+            .collect::<Vec<_>>();
+        if turns.is_empty() {
+            return empty(
+                if mode == 1 {
+                    "暂无译文"
+                } else {
+                    "暂无转录内容"
+                },
+                cx,
+            );
+        }
         let items: Vec<AnyElement> = turns
             .into_iter()
             .enumerate()
@@ -52,7 +97,7 @@ impl MeetingsPage {
                 // 翻译 shows the translation in place of the original when
                 // there is one; 转录和翻译 shows it below.
                 let (primary, secondary) = match mode {
-                    1 if !translated.is_empty() => (translated, None),
+                    1 => (translated, None),
                     2 if !translated.is_empty() => (text, Some(translated)),
                     _ => (text, None),
                 };
@@ -125,8 +170,8 @@ impl MeetingsPage {
                         .child(format!("{message}，暂时显示本机保存的转录。")),
                 )
             })
-            .when(mode != TAB_TRANSCRIPT && !has_translations, |this| {
-                // No translation for this meeting: say so instead of showing nothing.
+            .when(mode == 2 && !has_translations, |this| {
+                // Bilingual mode keeps the original visible when no translation exists.
                 this.child(
                     h_flex()
                         .gap(px(8.))
@@ -145,7 +190,11 @@ impl MeetingsPage {
     }
 
     /// 会议总结: 核心摘要, 决议事项 and 待办任务 with round checkboxes.
-    pub(super) fn render_echo_summary(&self, doc: &MeetingDoc, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_echo_summary(
+        &self,
+        doc: &MeetingDoc,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         // An official meeting shows the summary the server writes after the
         // recording (`useMeetingSummaryGenerate.ts`), never a local one.
         // 手动总结 opens from the ⋯ menu (`open_template_dialog`).
@@ -224,9 +273,11 @@ impl MeetingsPage {
                             .rounded_full()
                             .border_1()
                             .when(done, |this| {
-                                this.bg(orange)
-                                    .border_color(orange)
-                                    .child(ui::icon(Ico::Check, px(11.), echo::hex(0xFFFFFF)))
+                                this.bg(orange).border_color(orange).child(ui::icon(
+                                    Ico::Check,
+                                    px(11.),
+                                    echo::hex(0xFFFFFF),
+                                ))
                             })
                             .when(!done, |this| this.border_color(e.control_border)),
                     )
@@ -247,7 +298,11 @@ impl MeetingsPage {
                             .child(owner),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let status = if done { ActionStatus::Open } else { ActionStatus::Done };
+                        let status = if done {
+                            ActionStatus::Open
+                        } else {
+                            ActionStatus::Done
+                        };
                         this.set_action_status(id.clone(), status, cx);
                     }))
                     .into_any_element()
@@ -318,7 +373,10 @@ impl MeetingsPage {
                     .into_any_element(),
                 None => {
                     let e = echo::echo(cx);
-                    v_flex().gap(px(6.)).child(mindmap_node(root, 0, &e)).into_any_element()
+                    v_flex()
+                        .gap(px(6.))
+                        .child(mindmap_node(root, 0, &e))
+                        .into_any_element()
                 }
             },
             Load::Off | Load::Empty => empty("这场会议还没有思维导图", cx),
@@ -341,7 +399,11 @@ fn mindmap_node(node: &MindmapNode, depth: usize, e: &echo::Echo) -> AnyElement 
     let label = (!node.text.is_empty()).then(|| {
         div()
             .text_size(px(if depth == 0 { 16. } else { 14. }))
-            .font_weight(if depth <= 1 { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+            .font_weight(if depth <= 1 {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::NORMAL
+            })
             .text_color(if depth == 0 { e.text } else { e.transcript })
             .child(node.text.clone())
     });
@@ -354,8 +416,14 @@ fn mindmap_node(node: &MindmapNode, depth: usize, e: &echo::Echo) -> AnyElement 
                     .gap(px(6.))
                     .ml(px(if node.text.is_empty() { 0. } else { 12. }))
                     .pl(px(12.))
-                    .when(depth > 0, |this| this.border_l_2().border_color(color.opacity(0.5)))
-                    .children(node.children.iter().map(|child| mindmap_node(child, depth + 1, e))),
+                    .when(depth > 0, |this| {
+                        this.border_l_2().border_color(color.opacity(0.5))
+                    })
+                    .children(
+                        node.children
+                            .iter()
+                            .map(|child| mindmap_node(child, depth + 1, e)),
+                    ),
             )
         })
         .into_any_element()
@@ -366,32 +434,46 @@ fn markdown_view(markdown: &str, cx: &App) -> AnyElement {
     let e = echo::echo(cx);
     v_flex()
         .gap(px(10.))
-        .children(markdown.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).map(|line| {
-            let text = line.trim_start();
-            if let Some(rest) = text.strip_prefix('#') {
-                let level = 1 + rest.chars().take_while(|c| *c == '#').count();
-                div()
-                    .pt(px(if level <= 2 { 12. } else { 6. }))
-                    .text_size(px(if level == 1 { 18. } else if level == 2 { 15. } else { 14. }))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(e.text)
-                    .child(rest.trim_start_matches('#').trim().replace("**", ""))
-            } else if let Some(item) = text.strip_prefix("- ").or_else(|| text.strip_prefix("* ")) {
-                let indent = line.chars().take_while(|c| c.is_whitespace()).count() / 2;
-                div()
-                    .pl(px(12. + 16. * indent as f32))
-                    .text_size(px(14.))
-                    .line_height(px(22.))
-                    .text_color(e.transcript)
-                    .child(format!("• {}", item.replace("**", "")))
-            } else {
-                div()
-                    .text_size(px(14.))
-                    .line_height(px(23.))
-                    .text_color(e.transcript)
-                    .child(text.replace("**", ""))
-            }
-        }))
+        .children(
+            markdown
+                .lines()
+                .map(str::trim_end)
+                .filter(|l| !l.trim().is_empty())
+                .map(|line| {
+                    let text = line.trim_start();
+                    if let Some(rest) = text.strip_prefix('#') {
+                        let level = 1 + rest.chars().take_while(|c| *c == '#').count();
+                        div()
+                            .pt(px(if level <= 2 { 12. } else { 6. }))
+                            .text_size(px(if level == 1 {
+                                18.
+                            } else if level == 2 {
+                                15.
+                            } else {
+                                14.
+                            }))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(e.text)
+                            .child(rest.trim_start_matches('#').trim().replace("**", ""))
+                    } else if let Some(item) =
+                        text.strip_prefix("- ").or_else(|| text.strip_prefix("* "))
+                    {
+                        let indent = line.chars().take_while(|c| c.is_whitespace()).count() / 2;
+                        div()
+                            .pl(px(12. + 16. * indent as f32))
+                            .text_size(px(14.))
+                            .line_height(px(22.))
+                            .text_color(e.transcript)
+                            .child(format!("• {}", item.replace("**", "")))
+                    } else {
+                        div()
+                            .text_size(px(14.))
+                            .line_height(px(23.))
+                            .text_color(e.transcript)
+                            .child(text.replace("**", ""))
+                    }
+                }),
+        )
         .into_any_element()
 }
 
@@ -415,6 +497,125 @@ fn notice_owned(text: String, cx: &App) -> AnyElement {
 /// (start, speaker name, speaker color, text, translation) for one turn.
 type Turn = (f64, gpui_kit::SharedString, usize, String, String);
 
+fn transcript_tab_content(turns: &[Turn], mode: usize) -> Option<(String, String)> {
+    let title = match mode {
+        0 => localized_heading("转录", "Transcript"),
+        1 => localized_heading("翻译", "Translation"),
+        2 => localized_heading("转录和翻译", "Transcript and Translation"),
+        _ => return None,
+    };
+    let mut text = Vec::new();
+    let mut markdown = Vec::new();
+    for (start, speaker, _, original, translation) in turns {
+        let original = original.trim();
+        let translation = translation.trim();
+        let (primary, secondary) = match mode {
+            0 => (original, None),
+            1 => (translation, None),
+            _ => (original, (!translation.is_empty()).then_some(translation)),
+        };
+        if primary.is_empty() && secondary.is_none() {
+            continue;
+        }
+        let stamp = getnotic_core::time::stamp(*start);
+        if !primary.is_empty() || secondary.is_some() {
+            text.push(format!("[{stamp}] {speaker}: {primary}"));
+            markdown.push(format!("[{stamp}] **{speaker}**: {primary}"));
+        }
+        if let Some(secondary) = secondary {
+            text.push(format!("    {secondary}"));
+            markdown.push(format!("  > {secondary}"));
+        }
+    }
+    if text.is_empty() {
+        return None;
+    }
+    Some((
+        text.join("\n"),
+        format!("## {title}\n\n{}\n", markdown.join("\n\n")),
+    ))
+}
+
+fn summary_content(markdown: &str) -> (String, String) {
+    (markdown_text(markdown), markdown.trim().to_string())
+}
+
+fn local_summary_content(doc: &MeetingDoc) -> Option<(String, String)> {
+    if let Some(summary) = doc.summary.as_deref().filter(|s| !s.trim().is_empty()) {
+        return Some(summary_content(summary));
+    }
+
+    let mut markdown = String::new();
+    let mut brief = doc.recap.clone();
+    if brief.is_empty()
+        && let Some(first) = doc
+            .summary_body
+            .split("\n\n")
+            .map(str::trim)
+            .find(|p| !p.is_empty() && !p.starts_with('#'))
+    {
+        brief.push(first.to_string());
+    }
+    if !brief.is_empty() {
+        markdown.push_str(&format!(
+            "## {}\n\n{}\n\n",
+            localized_heading("核心摘要", "Executive Brief"),
+            brief.join("\n\n")
+        ));
+    }
+    if !doc.decisions.is_empty() {
+        markdown.push_str(&format!(
+            "## {}\n\n",
+            localized_heading("决议事项", "Key Decisions")
+        ));
+        for decision in &doc.decisions {
+            markdown.push_str(&format!("- {}\n", decision.text));
+        }
+        markdown.push('\n');
+    }
+    if !doc.actions.is_empty() {
+        markdown.push_str(&format!(
+            "## {}\n\n",
+            localized_heading("待办任务", "Action Checklist")
+        ));
+        for action in &doc.actions {
+            let done = if matches!(action.status, ActionStatus::Done) {
+                "x"
+            } else {
+                " "
+            };
+            let owner = action
+                .owner_label
+                .as_deref()
+                .or(action.owner.as_deref())
+                .filter(|owner| !owner.trim().is_empty());
+            if let Some(owner) = owner {
+                markdown.push_str(&format!("- [{done}] {} — {owner}\n", action.text));
+            } else {
+                markdown.push_str(&format!("- [{done}] {}\n", action.text));
+            }
+        }
+    }
+    (!markdown.is_empty()).then(|| summary_content(&markdown))
+}
+
+fn markdown_text(markdown: &str) -> String {
+    markdown
+        .lines()
+        .map(|line| {
+            let line = line.trim();
+            let line = line.trim_start_matches('#').trim();
+            let line = line.strip_prefix("> ").unwrap_or(line);
+            let line = line
+                .strip_prefix("- ")
+                .or_else(|| line.strip_prefix("* "))
+                .map_or_else(|| line.to_string(), |item| format!("• {item}"));
+            line.replace("**", "").replace('`', "")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Turns from the server transcript; speakers are colored in the order
 /// they first speak, like the web meeting page.
 fn server_turns(items: &[getnotic_ai::getnotic_transcript::TranscriptItem]) -> Vec<Turn> {
@@ -431,7 +632,13 @@ fn server_turns(items: &[getnotic_ai::getnotic_transcript::TranscriptItem]) -> V
                 }
             };
             let name = super::model::display_label(&item.speaker, false);
-            (item.start, name.into(), color, item.text.clone(), item.translation.clone())
+            (
+                item.start,
+                name.into(),
+                color,
+                item.text.clone(),
+                item.translation.clone(),
+            )
         })
         .collect()
 }
@@ -443,7 +650,13 @@ fn local_turns(doc: &MeetingDoc) -> Vec<Turn> {
     for row in &doc.rows {
         match turns.last_mut() {
             Some(last) if !row.begins_turn => join_text(&mut last.3, &row.text),
-            _ => turns.push((row.start, row.name.clone(), row.color, row.text.to_string(), String::new())),
+            _ => turns.push((
+                row.start,
+                row.name.clone(),
+                row.color,
+                row.text.to_string(),
+                String::new(),
+            )),
         }
     }
     let saved = doc
@@ -493,7 +706,32 @@ fn empty(text: &'static str, cx: &App) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::join_text;
+    use super::{Turn, join_text, summary_content, transcript_tab_content};
+
+    #[test]
+    fn exports_the_selected_transcript_language() {
+        let turns: Vec<Turn> = vec![(1., "Alice".into(), 0, "Hello".into(), "你好".into())];
+        assert_eq!(
+            transcript_tab_content(&turns, 0).unwrap().0,
+            "[00:00:01] Alice: Hello"
+        );
+        assert_eq!(
+            transcript_tab_content(&turns, 1).unwrap().0,
+            "[00:00:01] Alice: 你好"
+        );
+        assert_eq!(
+            transcript_tab_content(&turns, 2).unwrap().0,
+            "[00:00:01] Alice: Hello\n    你好"
+        );
+        assert!(transcript_tab_content(&turns, 4).is_none());
+    }
+
+    #[test]
+    fn copies_summary_as_plain_text_and_keeps_markdown_for_export() {
+        let (text, markdown) = summary_content("## Decision\n\n- **Ship** it");
+        assert_eq!(text, "Decision\n\n• Ship it");
+        assert_eq!(markdown, "## Decision\n\n- **Ship** it");
+    }
 
     #[test]
     fn joins_chinese_without_spaces_and_latin_with_one() {

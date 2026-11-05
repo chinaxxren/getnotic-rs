@@ -4,6 +4,7 @@ use chrono::{DateTime, Days, Local, Utc};
 use gpui_kit::component::button::{Button, ButtonVariant};
 
 use crate::i18n::h_flex;
+use getnotic_core::{ChatRole, Conversation};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, v_flex};
@@ -12,7 +13,6 @@ use gpui_kit::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use getnotic_core::{ChatRole, Conversation};
 
 use super::AskPage;
 use crate::theme::{LbThemeExt as _, metric, ty};

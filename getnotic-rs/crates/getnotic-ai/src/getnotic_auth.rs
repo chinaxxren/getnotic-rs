@@ -79,9 +79,12 @@ pub fn wait_for_token(
                 let user_id = status.user_id().ok_or_else(|| {
                     QrLoginError::Failed("server confirmed login without a user id".into())
                 })?;
-                let token = status.token.filter(|v| !v.trim().is_empty()).ok_or_else(|| {
-                    QrLoginError::Failed("server confirmed login without a token".into())
-                })?;
+                let token = status
+                    .token
+                    .filter(|v| !v.trim().is_empty())
+                    .ok_or_else(|| {
+                        QrLoginError::Failed("server confirmed login without a token".into())
+                    })?;
                 return Ok(QrLogin { token, user_id });
             }
             "expired" => return Err(QrLoginError::Expired),
@@ -112,9 +115,16 @@ pub fn create_qr(base_url: &str, device_info: &str) -> Result<QrSession> {
         .header("Content-Type", "application/json")
         .send_json(device_info)
         .context("creating GetNotic QR login")?;
-    let envelope: ApiResponse<QrSession> = response.into_body().read_json().context("decoding GetNotic QR login")?;
+    let envelope: ApiResponse<QrSession> = response
+        .into_body()
+        .read_json()
+        .context("decoding GetNotic QR login")?;
     if !envelope.success {
-        bail!(envelope.message.unwrap_or_else(|| "GetNotic QR login failed".into()));
+        bail!(
+            envelope
+                .message
+                .unwrap_or_else(|| "GetNotic QR login failed".into())
+        );
     }
     envelope.data.context("GetNotic QR response had no data")
 }
@@ -123,16 +133,29 @@ pub fn poll_qr(base_url: &str, session_id: &str) -> Result<QrStatus> {
     if session_id.trim().is_empty() || session_id.contains('/') {
         bail!("invalid QR session id");
     }
-    let url = format!("{}/api/v1/auth/qr-status/{}", base_url.trim_end_matches('/'), session_id);
+    let url = format!(
+        "{}/api/v1/auth/qr-status/{}",
+        base_url.trim_end_matches('/'),
+        session_id
+    );
     let response = ureq::get(&url)
         .header("Accept", "application/json")
         .call()
         .context("polling GetNotic QR login")?;
-    let envelope: ApiResponse<QrStatus> = response.into_body().read_json().context("decoding GetNotic QR status")?;
+    let envelope: ApiResponse<QrStatus> = response
+        .into_body()
+        .read_json()
+        .context("decoding GetNotic QR status")?;
     if !envelope.success {
-        bail!(envelope.message.unwrap_or_else(|| "GetNotic QR status failed".into()));
+        bail!(
+            envelope
+                .message
+                .unwrap_or_else(|| "GetNotic QR status failed".into())
+        );
     }
-    envelope.data.context("GetNotic QR status response had no data")
+    envelope
+        .data
+        .context("GetNotic QR status response had no data")
 }
 
 #[cfg(test)]

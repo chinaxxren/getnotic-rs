@@ -222,7 +222,9 @@ impl Role {
     }
 
     /// Whether starting this role's server may download the llama.cpp build.
-    fn downloads_runtime(self) -> bool { true }
+    fn downloads_runtime(self) -> bool {
+        true
+    }
 
     /// Role arguments, keeping only flags this build understands.
     fn extra_args(self, flags: &[String]) -> Vec<String> {
@@ -1986,10 +1988,7 @@ impl RuntimeManager {
                 changed: Condvar::new(),
             }),
         };
-        let servers = [
-            server(Role::Main),
-            server(Role::Embedder),
-        ];
+        let servers = [server(Role::Main), server(Role::Embedder)];
         Self {
             shared: Arc::new(Shared {
                 installer,
@@ -2196,7 +2195,6 @@ impl RuntimeManager {
     pub fn embedder_server(&self) -> Result<Lease> {
         self.lease(Role::Embedder, catalog::embedding_entry())
     }
-
 
     pub fn lease(&self, role: Role, model: &ModelEntry) -> Result<Lease> {
         self.start_reaper();
@@ -2900,7 +2898,7 @@ mod tests {
         );
     }
 
-     #[test]
+    #[test]
     fn completed_archive_is_cleaned_after_final_failure() {
         let dir = tempfile::tempdir().unwrap();
         let archive = dir.path().join("cuda.tar.gz");

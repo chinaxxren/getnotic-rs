@@ -87,11 +87,14 @@ struct StartMessage<'a> {
 /// `[source]`, or `[source, target]` when translating, without repeats.
 fn language_hints(config: &GetNoticConfig) -> Vec<&str> {
     let mut hints: Vec<&str> = Vec::new();
-    for hint in [config.language.as_deref(), config.target_language.as_deref()]
-        .into_iter()
-        .flatten()
-        .map(str::trim)
-        .filter(|h| !h.is_empty() && *h != "auto")
+    for hint in [
+        config.language.as_deref(),
+        config.target_language.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .filter(|h| !h.is_empty() && *h != "auto")
     {
         if !hints.contains(&hint) {
             hints.push(hint);
@@ -190,7 +193,13 @@ impl Transcription {
     pub fn timestamp_ms(&self) -> Option<f64> {
         self.timestamp
             .filter(|t| t.is_finite() && *t > 0.0)
-            .map(|t| if t > 1_000_000_000_000.0 { t } else { t * 1000.0 })
+            .map(|t| {
+                if t > 1_000_000_000_000.0 {
+                    t
+                } else {
+                    t * 1000.0
+                }
+            })
     }
 }
 
@@ -201,6 +210,11 @@ pub enum ServerEvent {
     Connected,
     #[serde(rename = "started")]
     Started {
+        #[serde(default)]
+        data: serde_json::Value,
+    },
+    #[serde(rename = "resumed")]
+    Resumed {
         #[serde(default)]
         data: serde_json::Value,
     },
@@ -223,10 +237,21 @@ pub enum ServerEvent {
 /// The server's meeting id in a `started` or `stopped` message ("1611" or 1611).
 pub fn server_meeting_id(data: &serde_json::Value) -> Option<String> {
     match data.get("meeting_id").or_else(|| data.get("meetingId"))? {
-        serde_json::Value::String(id) => Some(id.trim().to_string()).filter(|id| !id.is_empty() && id != "0"),
+        serde_json::Value::String(id) => {
+            Some(id.trim().to_string()).filter(|id| !id.is_empty() && id != "0")
+        }
         serde_json::Value::Number(id) => Some(id.to_string()).filter(|id| id != "0"),
         _ => None,
     }
+}
+
+pub fn session_uuid(data: &serde_json::Value) -> Option<String> {
+    data.get("session_uuid")
+        .or_else(|| data.get("sessionUUID"))
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
 }
 
 /// Reads a server message. The server sends `transcription` flat, as the web
@@ -237,8 +262,14 @@ pub fn server_meeting_id(data: &serde_json::Value) -> Option<String> {
 pub fn parse_server_event(bytes: &[u8]) -> Result<ServerEvent> {
     let mut value: serde_json::Value =
         serde_json::from_slice(bytes).context("invalid getnotic server message")?;
-    let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-    if (kind == "started" || kind == "stopped") && !value.get("data").is_some_and(|d| d.is_object()) {
+    let kind = value
+        .get("type")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    if matches!(kind.as_str(), "started" | "resumed" | "stopped")
+        && !value.get("data").is_some_and(|d| d.is_object())
+    {
         value["data"] = value.clone();
     }
     if kind == "transcription" {
@@ -246,11 +277,15 @@ pub fn parse_server_event(bytes: &[u8]) -> Result<ServerEvent> {
             Some(data) if data.is_object() => data.clone(),
             _ => value.clone(),
         };
-        return Ok(ServerEvent::Transcription { data: transcription_from(&fields)? });
+        return Ok(ServerEvent::Transcription {
+            data: transcription_from(&fields)?,
+        });
     }
     // `started` / `stopped` arrive flat (`{type, session_uuid, meeting_id}`):
     // keep the whole message as `data` so callers can read those fields.
-    if (kind == "started" || kind == "stopped") && !value.get("data").is_some_and(|d| d.is_object()) {
+    if matches!(kind.as_str(), "started" | "resumed" | "stopped")
+        && !value.get("data").is_some_and(|d| d.is_object())
+    {
         let whole = value.clone();
         value["data"] = whole;
     }
@@ -271,7 +306,10 @@ fn transcription_from(fields: &serde_json::Value) -> Result<Transcription> {
     // `text` stays the settled part and `temp` the pending part, as the web
     // client keeps them; the live view merges them per speaker turn.
     data.temp = data.temp.trim().to_string();
-    let explicit_final = fields.get("is_final").or_else(|| fields.get("isFinal")).is_some();
+    let explicit_final = fields
+        .get("is_final")
+        .or_else(|| fields.get("isFinal"))
+        .is_some();
     if data.text.trim().is_empty() && !data.temp.is_empty() {
         data.is_final = false;
     } else if !explicit_final {
@@ -302,11 +340,23 @@ fn connection_url(config: &GetNoticConfig) -> Result<Url> {
         query
             .append_pair("user_id", config.user_id.trim())
             .append_pair("token", config.bearer_token.trim());
-        if let Some(session) = config.session_uuid.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(session) = config
+            .session_uuid
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             query.append_pair("session_uuid", session);
         }
     }
     Ok(url)
+}
+
+fn connection_endpoint(config: &GetNoticConfig) -> Result<String> {
+    let mut url = Url::parse(&config.websocket_url).context("invalid getnotic WebSocket URL")?;
+    url.set_query(None);
+    url.set_fragment(None);
+    Ok(url.to_string())
 }
 
 /// The WebSocket upgrade request. tungstenite sends a hand-built
@@ -327,21 +377,56 @@ fn handshake_request(config: &GetNoticConfig) -> Result<tungstenite::http::Reque
     Ok(request)
 }
 
+fn connection_error_detail(error: &tungstenite::Error) -> String {
+    match error {
+        tungstenite::Error::Io(error) => match error.kind() {
+            std::io::ErrorKind::TimedOut => "TCP connection timed out".into(),
+            std::io::ErrorKind::ConnectionRefused => "TCP connection refused".into(),
+            _ => format!("TCP connection failed ({})", error.kind()),
+        },
+        tungstenite::Error::Http(response) => {
+            format!("HTTP upgrade rejected (status {})", response.status())
+        }
+        tungstenite::Error::Protocol(_) => "WebSocket protocol error".into(),
+        tungstenite::Error::Tls(_) => "TLS handshake failed".into(),
+        tungstenite::Error::Url(error) => match error {
+            tungstenite::error::UrlError::UnableToConnect(_) => "TCP connection failed".into(),
+            tungstenite::error::UrlError::TlsFeatureNotEnabled => "TLS support unavailable".into(),
+            tungstenite::error::UrlError::UnsupportedUrlScheme
+            | tungstenite::error::UrlError::NoHostName
+            | tungstenite::error::UrlError::EmptyHostName
+            | tungstenite::error::UrlError::NoPathOrQuery => "URL validation failed".into(),
+        },
+        _ => "WebSocket handshake failed".into(),
+    }
+}
+
 impl GetNoticSession {
     pub fn connect(config: &GetNoticConfig) -> Result<Self> {
         config.validate()?;
         let request = handshake_request(config)?;
-        let (socket, _) = connect(request).context("connect to getnotic transcription")?;
+        let endpoint = connection_endpoint(config)?;
+        let (socket, _) = connect(request).map_err(|error| {
+            anyhow::anyhow!(
+                "connect to getnotic transcription at {endpoint}: {}",
+                connection_error_detail(&error),
+            )
+        })?;
         Ok(Self { socket })
     }
 
     /// Allows a realtime loop to poll incoming events without blocking audio.
     pub fn set_read_timeout(&mut self, timeout: std::time::Duration) -> Result<()> {
         match self.socket.get_mut() {
-            tungstenite::stream::MaybeTlsStream::Plain(stream) => stream.set_read_timeout(Some(timeout)),
-            tungstenite::stream::MaybeTlsStream::NativeTls(stream) => stream.get_ref().set_read_timeout(Some(timeout)),
+            tungstenite::stream::MaybeTlsStream::Plain(stream) => {
+                stream.set_read_timeout(Some(timeout))
+            }
+            tungstenite::stream::MaybeTlsStream::NativeTls(stream) => {
+                stream.get_ref().set_read_timeout(Some(timeout))
+            }
             _ => bail!("unsupported GetNotic WebSocket transport"),
-        }.context("setting GetNotic read timeout")
+        }
+        .context("setting GetNotic read timeout")
     }
 
     /// Connects with bounded exponential backoff for transient network loss.
@@ -369,7 +454,11 @@ impl GetNoticSession {
     }
 
     pub fn start_or_resume(&mut self, config: &GetNoticConfig, meeting_id: u64) -> Result<()> {
-        if let Some(session_uuid) = config.session_uuid.as_deref().filter(|v| !v.trim().is_empty()) {
+        if let Some(session_uuid) = config
+            .session_uuid
+            .as_deref()
+            .filter(|v| !v.trim().is_empty())
+        {
             self.resume(session_uuid)
         } else {
             self.start(config, meeting_id)
@@ -384,11 +473,17 @@ impl GetNoticSession {
     }
 
     pub fn pause(&mut self) -> Result<()> {
-        self.send_json(&Command::<()> { kind: "pause", data: None })
+        self.send_json(&Command::<()> {
+            kind: "pause",
+            data: None,
+        })
     }
 
     pub fn keepalive(&mut self) -> Result<()> {
-        self.send_json(&Command::<()> { kind: "keepalive", data: None })
+        self.send_json(&Command::<()> {
+            kind: "keepalive",
+            data: None,
+        })
     }
 
     pub fn send_audio(&mut self, audio: Vec<u8>) -> Result<()> {
@@ -430,6 +525,12 @@ impl GetNoticSession {
             kind: "stop",
             data: None,
         })
+    }
+
+    pub fn close(&mut self) -> Result<()> {
+        self.socket
+            .close(None)
+            .context("close getnotic transcription")
     }
 
     /// Sends a completed 16 kHz mono PCM track and returns final segments.
@@ -523,6 +624,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn connection_failures_are_not_mislabeled_as_url_validation() {
+        assert_eq!(
+            connection_error_detail(&tungstenite::Error::Url(
+                tungstenite::error::UrlError::UnableToConnect(
+                    "ws://private-host/path?token=secret".into()
+                )
+            )),
+            "TCP connection failed"
+        );
+        assert_eq!(
+            connection_error_detail(&tungstenite::Error::Url(
+                tungstenite::error::UrlError::UnsupportedUrlScheme
+            )),
+            "URL validation failed"
+        );
+    }
+
+    #[test]
     fn read_timeouts_are_not_failures() {
         // macOS reports the read timeout as EAGAIN (os error 35), whose text
         // is "Resource temporarily unavailable", not "timed out".
@@ -545,14 +664,18 @@ mod tests {
             br#"{"type":"transcription","text":"hello","temp":"","speaker":"Speaker 1","is_final":true}"#,
         )
         .unwrap();
-        let ServerEvent::Transcription { data } = finished else { panic!("not a transcription") };
+        let ServerEvent::Transcription { data } = finished else {
+            panic!("not a transcription")
+        };
         assert_eq!(data.text, "hello");
         assert_eq!(data.speaker, "Speaker 1");
         assert!(data.is_final);
 
         let partial =
             parse_server_event(br#"{"type":"transcription","text":"","temp":"hel"}"#).unwrap();
-        let ServerEvent::Transcription { data } = partial else { panic!("not a transcription") };
+        let ServerEvent::Transcription { data } = partial else {
+            panic!("not a transcription")
+        };
         assert_eq!(data.text, "");
         assert_eq!(data.temp, "hel");
         assert!(!data.is_final);
@@ -641,6 +764,25 @@ mod tests {
         );
         config.user_id = " ".into();
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn connection_endpoint_omits_credentials_and_session_query() {
+        let config = GetNoticConfig {
+            websocket_url: "ws://localhost:3000/ws/transcription?token=secret".into(),
+            bearer_token: "secret".into(),
+            user_id: "123".into(),
+            language: None,
+            target_language: None,
+            sample_rate: 16_000,
+            channels: 1,
+            format: "pcm_s16le".into(),
+            session_uuid: Some("private-session".into()),
+        };
+        let endpoint = connection_endpoint(&config).unwrap();
+        assert_eq!(endpoint, "ws://localhost:3000/ws/transcription");
+        assert!(!endpoint.contains("secret"));
+        assert!(!endpoint.contains("private-session"));
     }
 
     #[test]

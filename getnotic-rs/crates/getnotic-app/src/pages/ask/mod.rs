@@ -24,6 +24,7 @@ pub fn open_screen_moment(
     _cx: &mut App,
 ) {
 }
+use getnotic_core::{ChatRole, Conversation};
 use gpui_kit::component::calendar::{CalendarEvent, CalendarState, Date};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::v_flex;
@@ -33,7 +34,6 @@ use gpui_kit::{
     ParentElement as _, Render, ScrollHandle, SharedString, Styled as _, Subscription, Task,
     Window, actions, div,
 };
-use getnotic_core::{ChatRole, Conversation};
 use uuid::Uuid;
 
 use self::scope::{DateScope, Sources};

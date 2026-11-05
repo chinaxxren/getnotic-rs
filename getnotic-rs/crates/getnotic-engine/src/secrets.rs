@@ -28,7 +28,11 @@ impl ProviderSecret {
 }
 
 pub fn read_provider_secret(provider: ProviderSecret) -> Option<String> {
-    entry(provider.account()).ok()?.get_password().ok().filter(|value| !value.trim().is_empty())
+    entry(provider.account())
+        .ok()?
+        .get_password()
+        .ok()
+        .filter(|value| !value.trim().is_empty())
 }
 
 pub fn save_provider_secret(provider: ProviderSecret, value: &str) -> Result<()> {
@@ -39,7 +43,9 @@ pub fn save_provider_secret(provider: ProviderSecret, value: &str) -> Result<()>
             Err(error) => Err(error).context("removing provider secret"),
         }
     } else {
-        credential.set_password(value.trim()).context("saving provider secret")
+        credential
+            .set_password(value.trim())
+            .context("saving provider secret")
     }
 }
 
@@ -150,7 +156,6 @@ pub fn install_plan_store() {
         getnotic_ai::plans::chatgpt::Chunked::new(PlanStore),
     ));
 }
-
 
 /// Reads the legacy screenshot key for old transcript records.
 pub fn screen_image_key(create: bool) -> Result<[u8; getnotic_core::screen::IMAGE_KEY_BYTES]> {

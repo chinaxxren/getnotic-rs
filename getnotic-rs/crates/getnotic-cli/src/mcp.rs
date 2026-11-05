@@ -1017,6 +1017,10 @@ mod tests {
             .map(str::to_string)
             .collect();
         assert!(names.iter().all(|name| !name.contains("audio")));
-        assert!(names.iter().all(|name| !matches!(name.as_str(), "delete_note" | "update_note" | "write_note")));
+        assert!(
+            names
+                .iter()
+                .all(|name| !matches!(name.as_str(), "delete_note" | "update_note" | "write_note"))
+        );
     }
 }

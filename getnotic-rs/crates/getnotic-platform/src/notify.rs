@@ -136,9 +136,15 @@ fn running_from_app_bundle() -> bool {
 
 #[cfg(any(target_os = "macos", test))]
 fn is_app_bundle_executable(exe: &std::path::Path) -> bool {
-    let Some(macos) = exe.parent() else { return false };
-    let Some(contents) = macos.parent() else { return false };
-    let Some(bundle) = contents.parent() else { return false };
+    let Some(macos) = exe.parent() else {
+        return false;
+    };
+    let Some(contents) = macos.parent() else {
+        return false;
+    };
+    let Some(bundle) = contents.parent() else {
+        return false;
+    };
     macos.file_name().is_some_and(|n| n == "MacOS")
         && contents.file_name().is_some_and(|n| n == "Contents")
         && bundle.extension().is_some_and(|ext| ext == "app")

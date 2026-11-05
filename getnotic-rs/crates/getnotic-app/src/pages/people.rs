@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use crate::i18n::h_flex;
 use chrono::{Duration, Local, Utc};
+use getnotic_core::{HiddenPerson, MeetingRef, PeopleCuration, PersonProfile};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
@@ -17,7 +18,6 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
-use getnotic_core::{HiddenPerson, MeetingRef, PeopleCuration, PersonProfile};
 use uuid::Uuid;
 
 use crate::pages::Page;

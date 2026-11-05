@@ -21,11 +21,22 @@ pub enum RemoteTranscriptionProvider {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "provider", rename_all = "lowercase")]
 pub enum TranscriptionProviderConfig {
-    Local { model: String, #[serde(default = "default_true")] use_gpu: bool },
-    Remote { #[serde(rename = "service")] provider: RemoteTranscriptionProvider, model: String, base_url: String },
+    Local {
+        model: String,
+        #[serde(default = "default_true")]
+        use_gpu: bool,
+    },
+    Remote {
+        #[serde(rename = "service")]
+        provider: RemoteTranscriptionProvider,
+        model: String,
+        base_url: String,
+    },
 }
 
-fn default_true() -> bool { true }
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TranscriptionConfig {
@@ -51,15 +62,33 @@ mod transcription_config_tests {
     #[test]
     fn auto_and_unknown_languages_use_default() {
         let config = TranscriptionConfig {
-            default: TranscriptionProviderConfig::Local { model: "local-model".into(), use_gpu: true },
-            per_language: [("en".into(), TranscriptionProviderConfig::Remote {
-                provider: RemoteTranscriptionProvider::Generic,
-                model: "remote-model".into(), base_url: "https://stt.example".into(),
-            })].into_iter().collect(),
+            default: TranscriptionProviderConfig::Local {
+                model: "local-model".into(),
+                use_gpu: true,
+            },
+            per_language: [(
+                "en".into(),
+                TranscriptionProviderConfig::Remote {
+                    provider: RemoteTranscriptionProvider::Generic,
+                    model: "remote-model".into(),
+                    base_url: "https://stt.example".into(),
+                },
+            )]
+            .into_iter()
+            .collect(),
         };
-        assert!(matches!(config.resolve("auto"), TranscriptionProviderConfig::Local { .. }));
-        assert!(matches!(config.resolve("fr"), TranscriptionProviderConfig::Local { .. }));
-        assert!(matches!(config.resolve("en"), TranscriptionProviderConfig::Remote { .. }));
+        assert!(matches!(
+            config.resolve("auto"),
+            TranscriptionProviderConfig::Local { .. }
+        ));
+        assert!(matches!(
+            config.resolve("fr"),
+            TranscriptionProviderConfig::Local { .. }
+        ));
+        assert!(matches!(
+            config.resolve("en"),
+            TranscriptionProviderConfig::Remote { .. }
+        ));
     }
 }
 
@@ -187,7 +216,6 @@ pub struct Settings {
     /// CUDA is opt-in while native NVIDIA validation is pending.
     pub llama_backend: String,
 
-
     // Calendar (macOS `AppSettings` keys). Feed links are secrets and live in
     // the system credential store, never here.
     /// Read the user's calendars to confirm meetings and title recordings.
@@ -291,7 +319,6 @@ impl Default for Settings {
             semantic_search_enabled: true,
             llama_backend: "auto".into(),
 
-
             calendar_detection_enabled: false,
             use_calendar_titles: true,
             require_calendar_for_browser: false,
@@ -378,7 +405,6 @@ impl Settings {
     pub fn excluded_domain_list(&self) -> Vec<String> {
         split_list(&self.excluded_screen_domains)
     }
-
 }
 
 pub fn split_list(raw: &str) -> Vec<String> {

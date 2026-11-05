@@ -16,12 +16,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use getnotic_core::LibraryPaths;
 use interprocess::ConnectWaitMode;
 use interprocess::local_socket::prelude::*;
 use interprocess::local_socket::{
     ConnectOptions, GenericFilePath, ListenerOptions, Name, Stream, traits::Stream as StreamTrait,
 };
-use getnotic_core::LibraryPaths;
 use sha2::{Digest, Sha256};
 
 /// A request from another process (the CLI or a compositor shortcut).

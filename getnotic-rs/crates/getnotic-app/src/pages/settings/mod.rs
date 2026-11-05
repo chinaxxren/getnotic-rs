@@ -9,9 +9,9 @@ pub mod models;
 mod plans;
 mod privacy;
 
-
-
 use crate::i18n::h_flex;
+use getnotic_core::Settings;
+use getnotic_core::access::ScreenScope;
 use gpui_kit::component::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::component::v_flex;
@@ -21,8 +21,6 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
-use getnotic_core::Settings;
-use getnotic_core::access::ScreenScope;
 
 use crate::pages::Page;
 use crate::state::{AppData, SettingsCategory};
@@ -55,9 +53,7 @@ fn category_subtitle(category: SettingsCategory) -> &'static str {
         SettingsCategory::Meetings => {
             getnotic_i18n::tr("Meeting capture, detection, processing, and summaries.")
         }
-        SettingsCategory::Models => {
-            "选择转录、思考和搜索使用的模型。"
-        }
+        SettingsCategory::Models => "选择转录、思考和搜索使用的模型。",
         SettingsCategory::Privacy => {
             getnotic_i18n::tr("Control retention, exclusions, and remote processing.")
         }

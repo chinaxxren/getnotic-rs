@@ -190,6 +190,7 @@ pub mod ty {
     pub const SECONDARY: Pixels = px(13.);
     pub const CAPTION: Pixels = px(12.);
     pub const SMALL: Pixels = px(11.);
+    pub const CONTROL: Pixels = px(13.);
 }
 
 /// Layout metrics (`LBTokens.Metric`).
@@ -206,6 +207,12 @@ pub mod metric {
     pub const GROUP_RADIUS: Pixels = px(10.);
     pub const ROW_RADIUS: Pixels = px(8.);
     pub const TOOLBAR_HEIGHT: Pixels = px(56.);
+    /// Standard custom-control height; GPUI Kit medium buttons also use 32 px.
+    pub const CONTROL_HEIGHT: Pixels = px(32.);
+    /// Compact height for mutually exclusive choices.
+    pub const SEGMENT_HEIGHT: Pixels = px(28.);
+    /// Comfortable hit area for toolbar icon buttons.
+    pub const ICON_CONTROL_SIZE: Pixels = px(36.);
     pub const READING_MAX_WIDTH: Pixels = px(720.);
     pub const CONTENT_MAX_WIDTH: Pixels = px(1360.);
     pub const COMPOSER_RADIUS: Pixels = px(18.);

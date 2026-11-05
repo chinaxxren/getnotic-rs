@@ -3,6 +3,7 @@
 
 use crate::i18n::h_flex;
 use chrono::{DateTime, Local, NaiveDate, Utc};
+use getnotic_core::ActionThread;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -10,7 +11,6 @@ use gpui_kit::{
     ParentElement as _, Pixels, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, Window, div, px,
 };
-use getnotic_core::ActionThread;
 
 use super::{Ico, icon};
 use crate::theme::{LbThemeExt as _, metric, ty};

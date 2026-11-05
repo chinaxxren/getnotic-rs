@@ -19,7 +19,7 @@ rodio = { version = "0.23", default-features = false, features = ["playback"] }
 # Decodes the AAC (.m4a) tracks a macOS library keeps, FLAC, and the audio
 # and video files people import (MP3, WAV, AIFF, CAF, Ogg Vorbis, MKV, ALAC).
 symphonia = { version = "0.6.1", default-features = false, features = [
-    "aac", "isomp4", "flac", "mp3", "pcm", "wav", "aiff", "caf", "vorbis", "ogg", "mkv", "alac", "adpcm",
+    "aac", "isomp4", "flac", "mpa", "mp3", "pcm", "wav", "aiff", "caf", "vorbis", "ogg", "mkv", "alac", "adpcm",
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

@@ -1,9 +1,9 @@
 //! GPUI integration. A locale change redraws existing views and updates input
 //! hints in place, retaining focus, drafts, selection and undo history.
 
+use getnotic_i18n::tr;
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::{App, Context, Div, Global, SharedString, Styled as _, TextAlign, Window};
-use getnotic_i18n::tr;
 
 pub struct InterfaceLocale;
 impl Global for InterfaceLocale {}

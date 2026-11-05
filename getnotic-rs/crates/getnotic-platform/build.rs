@@ -1,6 +1,8 @@
 fn main() {
     println!("cargo:rerun-if-changed=../../macos-bridge/Package.swift");
-    println!("cargo:rerun-if-changed=../../macos-bridge/Sources/GetNoticMacBridge/GetNoticMacBridge.swift");
+    println!(
+        "cargo:rerun-if-changed=../../macos-bridge/Sources/GetNoticMacBridge/GetNoticMacBridge.swift"
+    );
     if std::env::var_os("CARGO_CFG_TARGET_OS").as_deref() != Some(std::ffi::OsStr::new("macos")) {
         return;
     }

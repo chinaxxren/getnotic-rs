@@ -2,6 +2,8 @@
 //! detection, the private links it reads (kept in the credential store and
 //! shown only by host), Evolution on Linux, and how matches are used.
 
+use getnotic_core::Settings;
+use getnotic_engine::CalendarStatus;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -11,8 +13,6 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, SharedString,
     Styled as _, Subscription, Window, div, px,
 };
-use getnotic_core::Settings;
-use getnotic_engine::CalendarStatus;
 
 use super::{Section, SettingsPage};
 use crate::i18n::h_flex;

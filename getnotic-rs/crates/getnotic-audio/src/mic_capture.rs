@@ -2,7 +2,7 @@
 //! a live level for the overlay bars, and a snapshot for live preview.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -52,7 +52,11 @@ impl MicCapture {
         };
         let (stop_tx, stop_rx) = crossbeam_channel::bounded(1);
         let (ready_tx, ready_rx) = crossbeam_channel::bounded(1);
-        let sink = ChunkSink::new(audio_tx.clone(), Arc::clone(&state));
+        let sink = ChunkSink::new(
+            audio_tx.clone(),
+            Arc::clone(&state),
+            Arc::new(AtomicBool::new(false)),
+        );
         let device = device.map(str::to_string);
         let control_error = Arc::clone(&error);
         let control = std::thread::Builder::new()

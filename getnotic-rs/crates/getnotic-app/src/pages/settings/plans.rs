@@ -9,6 +9,9 @@
 use std::path::PathBuf;
 
 use crate::i18n::h_flex;
+use getnotic_ai::plans::chatgpt::{self, PlanModel, PlanStatus};
+use getnotic_ai::plans::claude::{self, AuthStatus};
+use getnotic_core::settings::{OpenRouterDataPolicy, SubscriptionPlan};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -16,9 +19,6 @@ use gpui_kit::{
     App, Context, Div, Entity, FontWeight, ParentElement as _, SharedString, Styled as _, Window,
     div, px,
 };
-use getnotic_ai::plans::chatgpt::{self, PlanModel, PlanStatus};
-use getnotic_ai::plans::claude::{self, AuthStatus};
-use getnotic_core::settings::{OpenRouterDataPolicy, SubscriptionPlan};
 
 use super::SettingsPage;
 use crate::state::AppData;

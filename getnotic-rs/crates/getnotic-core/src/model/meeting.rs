@@ -83,10 +83,6 @@ pub struct Meeting {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recorded_duration: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub content_range: Option<ContentRange>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub content_range_source: Option<ContentRangeSource>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture_intent: Option<CaptureIntent>,
     /// Keys this build doesn't know, written by macOS or a newer release. Kept
     /// as they are so saving `meta.json` here never drops them.
@@ -103,35 +99,6 @@ pub struct CalendarParticipantIdentity {
     /// Kept in local metadata only; never shown, indexed, exported or prompted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email_address: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ContentRange {
-    pub start: f64,
-    pub end: f64,
-}
-
-impl ContentRange {
-    pub fn is_valid(&self) -> bool {
-        self.start.is_finite() && self.end.is_finite() && self.start >= 0.0 && self.end > self.start
-    }
-
-    /// Keeps segments wholly inside the range (`ContentRange.applying`). A
-    /// segment crossing a boundary can't be clipped as text; transcribing
-    /// again cuts the audio there instead.
-    pub fn apply(&self, transcript: &mut crate::model::Transcript) {
-        let valid = self.is_valid();
-        transcript
-            .segments
-            .retain(|s| valid && s.start >= self.start && s.end <= self.end);
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ContentRangeSource {
-    UserReviewed,
-    ConfirmedCallEnd,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -190,8 +157,6 @@ impl Meeting {
             merged_into_meeting_id: None,
             imported_file_names: None,
             recorded_duration: None,
-            content_range: None,
-            content_range_source: None,
             capture_intent: None,
             extra: Default::default(),
         }
@@ -201,15 +166,19 @@ impl Meeting {
     /// `getnoticMeetingId`), set when the server transcribed it live.
     pub fn getnotic_meeting_id(&self) -> Option<String> {
         match self.extra.get(GETNOTIC_MEETING_ID)? {
-            serde_json::Value::String(id) => Some(id.trim().to_string()).filter(|id| !id.is_empty()),
+            serde_json::Value::String(id) => {
+                Some(id.trim().to_string()).filter(|id| !id.is_empty())
+            }
             serde_json::Value::Number(id) => Some(id.to_string()),
             _ => None,
         }
     }
 
     pub fn set_getnotic_meeting_id(&mut self, id: &str) {
-        self.extra
-            .insert(GETNOTIC_MEETING_ID.into(), serde_json::Value::String(id.trim().into()));
+        self.extra.insert(
+            GETNOTIC_MEETING_ID.into(),
+            serde_json::Value::String(id.trim().into()),
+        );
     }
 
     pub fn is_live(&self) -> bool {
@@ -235,11 +204,6 @@ impl Meeting {
         self.merged_source_meeting_ids
             .as_ref()
             .is_some_and(|ids| !ids.is_empty())
-    }
-
-    /// The reviewed range, when it is usable.
-    pub fn valid_content_range(&self) -> Option<ContentRange> {
-        self.content_range.filter(ContentRange::is_valid)
     }
 
     /// Wall-clock span, or the recorded duration when known.

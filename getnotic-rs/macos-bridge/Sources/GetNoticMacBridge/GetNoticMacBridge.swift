@@ -9,47 +9,84 @@ import Network
 @available(macOS 13.0, *)
 private final class AudioStreamOutput: NSObject, SCStreamOutput, SCStreamDelegate {
     let ring: UnsafeMutableRawPointer
-    init(ring: UnsafeMutableRawPointer) { self.ring = ring }
+    init(ring: UnsafeMutableRawPointer) {
+        self.ring = ring
+        // ScreenCaptureKit may deliver callbacks already queued after stopCapture.
+        // Keep the Swift ring alive until the output object is finally released.
+        _ = Unmanaged<AudioRing>.fromOpaque(ring).retain()
+    }
+
+    deinit {
+        Unmanaged<AudioRing>.fromOpaque(ring).release()
+    }
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .audio,
               let format = CMSampleBufferGetFormatDescription(sampleBuffer),
-              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
-              let block = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
-        var length = 0
-        var pointer: UnsafeMutablePointer<Int8>?
-        guard CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: &length, totalLengthOut: nil, dataPointerOut: &pointer) == noErr,
-              let pointer else { return }
+              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee else { return }
         let channels = max(Int(asbd.mChannelsPerFrame), 1)
-        let samples: [Float]
-        if asbd.mFormatFlags & kAudioFormatFlagIsFloat != 0,
-           asbd.mBitsPerChannel == 32 {
-            let values = pointer.withMemoryRebound(to: Float.self, capacity: length / 4) {
-                Array(UnsafeBufferPointer(start: $0, count: length / 4))
+        let bytesPerSample = max(Int(asbd.mBitsPerChannel) / 8, 1)
+        let frames = Int(CMSampleBufferGetNumSamples(sampleBuffer))
+        guard frames > 0 else { return }
+
+        // ScreenCaptureKit normally returns deinterleaved Float32 buffers.
+        // Reading the CMBlockBuffer as interleaved makes every other sample
+        // come from the wrong channel and produces harsh static in saved files.
+        let bufferCount = max(channels, 1)
+        let listSize = MemoryLayout<AudioBufferList>.size
+            + max(0, bufferCount - 1) * MemoryLayout<AudioBuffer>.size
+        let audioBuffers = AudioBufferList.allocate(maximumBuffers: bufferCount)
+        defer { free(audioBuffers.unsafeMutablePointer) }
+        var retainedBlock: CMBlockBuffer?
+        let status = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sampleBuffer,
+            bufferListSizeNeededOut: nil,
+            bufferListOut: audioBuffers.unsafeMutablePointer,
+            bufferListSize: listSize,
+            blockBufferAllocator: nil,
+            blockBufferMemoryAllocator: nil,
+            flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
+            blockBufferOut: &retainedBlock
+        )
+        guard status == noErr else { return }
+
+        let list = UnsafeMutableAudioBufferListPointer(audioBuffers.unsafeMutablePointer)
+        guard !list.isEmpty else { return }
+        var samples = Array(repeating: Float.zero, count: frames)
+        for buffer in list {
+            guard let data = buffer.mData else { continue }
+            let bufferChannels = max(Int(buffer.mNumberChannels), 1)
+            let sampleCount = min(
+                frames * bufferChannels,
+                Int(buffer.mDataByteSize) / bytesPerSample
+            )
+            if asbd.mFormatFlags & kAudioFormatFlagIsFloat != 0,
+               asbd.mBitsPerChannel == 32 {
+                let values = data.assumingMemoryBound(to: Float.self)
+                for i in 0..<sampleCount {
+                    samples[i / bufferChannels] += values[i] / Float(channels)
+                }
+            } else if asbd.mFormatFlags & kAudioFormatFlagIsSignedInteger != 0,
+                      asbd.mBitsPerChannel == 16 {
+                let values = data.assumingMemoryBound(to: Int16.self)
+                for i in 0..<sampleCount {
+                    samples[i / bufferChannels] += Float(values[i]) / 32768.0 / Float(channels)
+                }
+            } else {
+                return
             }
-            samples = stride(from: 0, to: values.count, by: channels).map { index in
-                let end = min(index + channels, values.count)
-                return values[index..<end].reduce(0, +) / Float(max(end - index, 1))
-            }
-        } else if asbd.mFormatFlags & kAudioFormatFlagIsSignedInteger != 0,
-                  asbd.mBitsPerChannel == 16 {
-            let values = pointer.withMemoryRebound(to: Int16.self, capacity: length / 2) {
-                Array(UnsafeBufferPointer(start: $0, count: length / 2))
-            }
-            samples = stride(from: 0, to: values.count, by: channels).map { index in
-                let end = min(index + channels, values.count)
-                return values[index..<end].reduce(0.0) { $0 + Float($1) / 32768.0 } / Float(max(end - index, 1))
-            }
-        } else {
-            return
         }
         let ring = Unmanaged<AudioRing>.fromOpaque(ring).takeUnretainedValue()
         ring.lock.lock(); ring.samples.append(contentsOf: samples); ring.lock.unlock()
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
+        audioStreamLock.lock()
         audioStreamRunning = false
-        audioStream = nil
-        audioStreamOutput = nil
+        if audioStream === stream {
+            audioStream = nil
+            audioStreamOutput = nil
+        }
+        audioStreamLock.unlock()
     }
 }
 
@@ -59,8 +96,23 @@ private var audioStreamOutput: AudioStreamOutput?
 private var audioStreamRunning = false
 private let audioStreamLock = NSLock()
 
+@available(macOS 13.0, *)
+private func stopAudioStreamAndWait(_ stream: SCStream?) {
+    guard let stream else { return }
+    let semaphore = DispatchSemaphore(value: 0)
+    Task {
+        try? await stream.stopCapture()
+        semaphore.signal()
+    }
+    _ = semaphore.wait(timeout: .now() + 10)
+}
+
 @_cdecl("getnotic_macos_audio_stream_running")
-public func getnotic_macos_audio_stream_running() -> Bool { audioStreamRunning }
+public func getnotic_macos_audio_stream_running() -> Bool {
+    audioStreamLock.lock()
+    defer { audioStreamLock.unlock() }
+    return audioStreamRunning
+}
 private var statusItem: NSStatusItem?
 private var eventTap: CFMachPort?
 private var eventTapSource: CFRunLoopSource?
@@ -236,7 +288,9 @@ public func getnotic_macos_start_audio_stream(_ ring: UnsafeMutableRawPointer?) 
         audioStream = nil
         audioStreamOutput = nil
         audioStreamRunning = false
-        Task { try? await old.stopCapture() }
+        audioStreamLock.unlock()
+        stopAudioStreamAndWait(old)
+        audioStreamLock.lock()
     }
     audioStreamLock.unlock()
     let semaphore = DispatchSemaphore(value: 0)
@@ -280,7 +334,7 @@ public func getnotic_macos_stop_audio_stream() {
     audioStreamOutput = nil
     audioStreamRunning = false
     audioStreamLock.unlock()
-    Task { try? await stream?.stopCapture() }
+    stopAudioStreamAndWait(stream)
 }
 import UserNotifications
 

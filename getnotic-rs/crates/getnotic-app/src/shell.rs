@@ -2,6 +2,7 @@
 //! current page. Mirrors `MainWindowView.swift`.
 
 use crate::i18n::h_flex;
+use getnotic_engine::LivePreviewState;
 use gpui_kit::component::{TitleBar, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -10,13 +11,12 @@ use gpui_kit::{
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
     WindowControlArea, div, img, px,
 };
-use getnotic_engine::LivePreviewState;
 
-use crate::pages::{
-    Page, ask::AskPage, meetings::MeetingsPage, people::PeoplePage,
-    projects::ProjectsPage, settings::SettingsPage,
-};
 use crate::auth::LoginPage;
+use crate::pages::{
+    Page, ask::AskPage, meetings::MeetingsPage, people::PeoplePage, projects::ProjectsPage,
+    settings::SettingsPage,
+};
 use crate::state::{AppData, BackgroundKind, RecordingState, Section};
 use crate::theme::{LbThemeExt as _, metric, ty};
 use crate::ui::{self, Ico, echo};
@@ -44,7 +44,13 @@ impl Workspace {
             projects: cx.new(|cx| ProjectsPage::new(window, cx)),
             ask: cx.new(|cx| AskPage::new(window, cx)),
             settings: cx.new(|cx| SettingsPage::new(window, cx)),
-            live_transcription: cx.new(|cx| crate::pages::live_transcription::LiveTranscriptionPage::new(data.clone(), window, cx)),
+            live_transcription: cx.new(|cx| {
+                crate::pages::live_transcription::LiveTranscriptionPage::new(
+                    data.clone(),
+                    window,
+                    cx,
+                )
+            }),
             login: cx.new(|_| LoginPage::new()),
             data,
             sidebar_open: true,
@@ -58,14 +64,28 @@ impl Workspace {
         section: Section,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> (SharedString, Option<AnyElement>, Option<AnyElement>, AnyElement) {
+    ) -> (
+        SharedString,
+        Option<AnyElement>,
+        Option<AnyElement>,
+        AnyElement,
+    ) {
         fn parts<P: Page>(
             page: &Entity<P>,
             window: &mut Window,
             cx: &mut App,
-        ) -> (SharedString, Option<AnyElement>, Option<AnyElement>, AnyElement) {
+        ) -> (
+            SharedString,
+            Option<AnyElement>,
+            Option<AnyElement>,
+            AnyElement,
+        ) {
             let (title, leading, toolbar) = page.update(cx, |page, cx| {
-                (page.title(cx), page.leading(window, cx), page.toolbar(window, cx))
+                (
+                    page.title(cx),
+                    page.leading(window, cx),
+                    page.toolbar(window, cx),
+                )
             });
             (title, leading, toolbar, page.clone().into_any_element())
         }
@@ -91,15 +111,17 @@ impl Workspace {
             h_flex()
                 .id(id)
                 .w_full()
-                .h(px(32.))
+                .min_h(px(40.))
                 .px(px(12.))
                 .gap(px(8.))
                 .items_center()
                 .rounded(px(8.))
                 .cursor_pointer()
-                .text_size(px(12.))
+                .text_size(ty::CONTROL)
                 .when(selected, |this| {
-                    this.bg(e.nav_selected).text_color(e.text).font_weight(FontWeight::SEMIBOLD)
+                    this.bg(e.nav_selected)
+                        .text_color(e.text)
+                        .font_weight(FontWeight::SEMIBOLD)
                 })
                 .when(!selected, |this| {
                     this.text_color(e.nav_text)
@@ -121,8 +143,6 @@ impl Workspace {
                 })
             }
         };
-        let import = self.data.clone();
-
         v_flex()
             .w(metric::SIDEBAR_WIDTH)
             .flex_none()
@@ -174,12 +194,16 @@ impl Workspace {
                         )
                         .when(live, |this| {
                             this.child(div().flex_1()).child(
-                                div().size(px(8.)).rounded_full().bg(e.recording).with_animation(
-                                    "sidebar-recording",
-                                    Animation::new(std::time::Duration::from_millis(1000))
-                                        .repeat(),
-                                    |dot, delta| dot.opacity(1. - 0.75 * delta),
-                                ),
+                                div()
+                                    .size(px(8.))
+                                    .rounded_full()
+                                    .bg(e.recording)
+                                    .with_animation(
+                                        "sidebar-recording",
+                                        Animation::new(std::time::Duration::from_millis(1000))
+                                            .repeat(),
+                                        |dot, delta| dot.opacity(1. - 0.75 * delta),
+                                    ),
                             )
                         })
                         .on_click(navigate(Section::LiveTranscription)),
@@ -189,17 +213,10 @@ impl Workspace {
                             "sidebar-meetings",
                             Ico::ListFilter,
                             e.secondary,
-                            "会议记录",
+                            getnotic_i18n::tr("My notes"),
                             section == Section::Meetings,
                         )
                         .on_click(navigate(Section::Meetings)),
-                    )
-                    .child(
-                        row("sidebar-import", Ico::Import, e.secondary, "导入录音", false).on_click(
-                            move |_, _, cx| {
-                                crate::pages::meetings::list::choose_recordings(import.clone(), cx)
-                            },
-                        ),
                     )
                     .child(
                         row(
@@ -254,8 +271,10 @@ impl Workspace {
         let lb = cx.lb().clone();
         let recording = match &data.recording {
             RecordingState::Recording {
-                meeting, started, ..
-            } => Some((meeting.display_title(), started.elapsed().as_secs_f64())),
+                meeting,
+                elapsed_seconds,
+                ..
+            } => Some((meeting.display_title(), *elapsed_seconds)),
             _ => None,
         };
         let background = data.background.clone();
@@ -435,14 +454,21 @@ impl Workspace {
                                 // The macOS window buttons sit here (see `main.rs`).
                                 .when(cfg!(target_os = "macos"), |this| this.pl(px(48.)))
                                 .child(
-                                    echo::icon_button("sidebar-expand", Ico::PanelLeft, e.muted, &e)
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation()
-                                        })
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                    echo::icon_button(
+                                        "sidebar-expand",
+                                        Ico::PanelLeft,
+                                        e.muted,
+                                        &e,
+                                    )
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
                                             this.sidebar_open = true;
                                             cx.notify();
-                                        })),
+                                        },
+                                    )),
                                 ),
                         )
                     })
@@ -477,20 +503,21 @@ impl Workspace {
         let tint = if toast.is_error {
             lb.attention_text
         } else {
-            lb.accent_text
+            lb.success_text
         };
         let data = self.data.clone();
         Some(
-            div().p(px(12.)).child(
+            div().p(px(12.)).self_center().max_w(px(680.)).child(
                 h_flex()
                     .gap(px(10.))
                     .items_center()
-                    .px(px(14.))
-                    .py(px(9.))
+                    .max_w(px(656.))
+                    .px(px(16.))
+                    .py(px(11.))
                     .rounded(metric::GROUP_RADIUS)
-                    .bg(lb.elevated)
+                    .bg(lb.status_fill(tint))
                     .border_1()
-                    .border_color(tint.opacity(0.4))
+                    .border_color(lb.status_stroke(tint))
                     .shadow_md()
                     .child(ui::icon(
                         if toast.is_error {
@@ -503,7 +530,8 @@ impl Workspace {
                     ))
                     .child(
                         div()
-                            .flex_1()
+                            .min_w_0()
+                            .max_w(px(580.))
                             .text_size(ty::SECONDARY)
                             .text_color(lb.text)
                             .child(toast.message),
@@ -524,7 +552,10 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if matches!(self.data.read(cx).auth_state, crate::state::AuthState::LoggedOut) {
+        if matches!(
+            self.data.read(cx).auth_state,
+            crate::state::AuthState::LoggedOut
+        ) {
             return self.login.clone().into_any_element();
         }
         let section = self.data.read(cx).section;
@@ -538,7 +569,9 @@ impl Render for Workspace {
             .bg(lb.window)
             .text_color(lb.text)
             .font_family(crate::theme::FONT_FAMILY)
-            .when(sidebar_open, |this| this.child(self.render_sidebar(section, cx)))
+            .when(sidebar_open, |this| {
+                this.child(self.render_sidebar(section, cx))
+            })
             .child(
                 v_flex()
                     .flex_1()
@@ -547,7 +580,8 @@ impl Render for Workspace {
                     .child(self.render_toolbar(title, leading, toolbar, cx))
                     .child(div().flex_1().min_h_0().relative().child(page))
                     .children(toast),
-            ).into_any_element()
+            )
+            .into_any_element()
     }
 }
 

@@ -5,9 +5,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{
-    Context, IntoElement, ParentElement as _, Styled as _, div, px,
-};
+use gpui_kit::{Context, IntoElement, ParentElement as _, Styled as _, div, px};
 
 use super::MeetingsPage;
 use crate::theme::{LbThemeExt as _, metric, ty};

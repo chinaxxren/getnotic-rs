@@ -8,7 +8,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -40,6 +40,9 @@ pub struct RecorderOptions {
     /// Record what the computer plays (`settings.recordSystemAudio`).
     pub capture_system: bool,
     pub realtime_tx: Option<Sender<(Vec<f32>, u32)>>,
+    /// Shared pause gate for remote live transcription. Capture stays paused
+    /// until the server confirms that a session has resumed.
+    pub pause_gate: Option<Arc<AtomicBool>>,
 }
 
 /// Current loudness, 0–1, for the 20-segment meters.
@@ -142,6 +145,9 @@ pub struct Recorder {
     control: Option<JoinHandle<()>>,
     warnings: Arc<Mutex<Vec<String>>>,
     has_system_audio: bool,
+    paused: Arc<AtomicBool>,
+    paused_since: Mutex<Option<Instant>>,
+    paused_total: Mutex<Duration>,
 }
 
 impl Recorder {
@@ -163,13 +169,14 @@ impl Recorder {
             None
         };
         let warnings = Arc::new(Mutex::new(Vec::new()));
+        let paused = options.pause_gate.clone().unwrap_or_default();
         let (control_tx, control_rx) = crossbeam_channel::unbounded();
         let (report_tx, report_rx) = crossbeam_channel::bounded(1);
         let mic_sink = match &options.realtime_tx {
-            Some(tx) => mic.realtime_sink(tx.clone()),
-            None => mic.sink(),
+            Some(tx) => mic.realtime_sink(tx.clone(), paused.clone()),
+            None => mic.sink(paused.clone()),
         };
-        let system_sink = system.as_ref().map(TrackWriter::sink);
+        let system_sink = system.as_ref().map(|track| track.sink(paused.clone()));
         let thread_warnings = Arc::clone(&warnings);
         let mic_device = options.mic_device.clone();
         let control = std::thread::Builder::new()
@@ -209,6 +216,9 @@ impl Recorder {
             control: Some(control),
             warnings,
             has_system_audio: false,
+            paused,
+            paused_since: Mutex::new(None),
+            paused_total: Mutex::new(Duration::ZERO),
         };
         recorder.warnings.lock().extend(report.warnings);
         let system_ok = match &report.system {
@@ -261,7 +271,17 @@ impl Recorder {
     }
 
     pub fn elapsed(&self) -> Duration {
-        self.origin.elapsed()
+        let now = Instant::now();
+        let paused_total = *self.paused_total.lock();
+        let current_pause = self
+            .paused_since
+            .lock()
+            .as_ref()
+            .map(|started| now.saturating_duration_since(*started))
+            .unwrap_or_default();
+        now.saturating_duration_since(self.origin)
+            .saturating_sub(paused_total)
+            .saturating_sub(current_pause)
     }
 
     pub fn levels(&self) -> Levels {
@@ -292,6 +312,20 @@ impl Recorder {
     /// Warnings so far (system capture failure, microphone fallback).
     pub fn warnings(&self) -> Vec<String> {
         self.warnings.lock().clone()
+    }
+
+    pub fn pause(&self) {
+        if !self.paused.swap(true, Ordering::AcqRel) {
+            *self.paused_since.lock() = Some(Instant::now());
+        }
+    }
+
+    pub fn resume(&self) {
+        if self.paused.swap(false, Ordering::AcqRel)
+            && let Some(started) = self.paused_since.lock().take()
+        {
+            *self.paused_total.lock() += started.elapsed();
+        }
     }
 
     /// Stops both tracks at the same instant and closes the files.

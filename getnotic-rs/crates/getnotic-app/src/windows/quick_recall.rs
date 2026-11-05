@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use crate::i18n::h_flex;
 use chrono::{DateTime, Local, Utc};
+use getnotic_core::ScreenMoment;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::component::spinner::Spinner;
@@ -18,7 +19,6 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, WindowBounds,
     WindowKind, WindowOptions, div, px, size,
 };
-use getnotic_core::ScreenMoment;
 
 use crate::pages::ask::search::{self, Hit, MeetingGroup, ScreenResult};
 use crate::pages::ask::{composer_inference, open_screen_moment};

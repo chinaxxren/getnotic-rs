@@ -2,8 +2,8 @@
 //! supplies its toolbar title and items to the window shell.
 
 pub mod ask;
-pub mod meetings;
 pub mod live_transcription;
+pub mod meetings;
 pub mod people;
 pub mod projects;
 pub mod settings;

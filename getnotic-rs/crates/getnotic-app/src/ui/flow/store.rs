@@ -28,6 +28,9 @@ struct HistoryEntry {
 pub struct FlowState {
     pub nodes: Vec<FlowNode>,
     pub edges: Vec<FlowEdge>,
+    /// Changes whenever the graph's node layout is replaced.
+    pub(crate) layout_generation: u64,
+    pub(crate) node_dimensions_scale_with_zoom: bool,
     node_lookup: HashMap<NodeId, usize>,
     pub viewport: Viewport,
     pub handle_bounds: HashMap<HandleKey, ResolvedHandle>,
@@ -57,6 +60,8 @@ impl FlowState {
         Self {
             nodes,
             edges,
+            layout_generation: 0,
+            node_dimensions_scale_with_zoom: false,
             node_lookup,
             viewport: Viewport::default(),
             handle_bounds: HashMap::new(),
@@ -142,6 +147,7 @@ impl FlowState {
     pub fn set_nodes(&mut self, nodes: Vec<FlowNode>) {
         self.nodes = nodes;
         self.rebuild_lookup();
+        self.layout_generation = self.layout_generation.wrapping_add(1);
     }
 
     /// Set all edges.
@@ -165,11 +171,7 @@ impl FlowState {
                         node.dragging = *dragging;
                     }
                 }
-                NodeChange::Dimensions {
-                    id,
-                    width,
-                    height,
-                } => {
+                NodeChange::Dimensions { id, width, height } => {
                     if let Some(node) = self.get_node_mut(id) {
                         node.measured_width = Some(*width);
                         node.measured_height = Some(*height);
@@ -239,8 +241,13 @@ impl FlowState {
 
         // Use measured wrapper dimensions if available, otherwise estimate.
         // measured_width/height store the full wrapper size (set by the measurement canvas).
-        let w = node.measured_width.map(|p| p.as_f32()).unwrap_or(114.0);
-        let h = node.measured_height.map(|p| p.as_f32()).unwrap_or(54.0);
+        let scale = if self.node_dimensions_scale_with_zoom {
+            self.viewport.zoom
+        } else {
+            1.0
+        };
+        let w = node.measured_width.map(|p| p.as_f32()).unwrap_or(114.0) * scale;
+        let h = node.measured_height.map(|p| p.as_f32()).unwrap_or(54.0) * scale;
 
         let (cx, cy) = match handle_position {
             HandlePosition::Top => (sx + w / 2.0, sy),
@@ -287,7 +294,8 @@ impl FlowState {
 
         self.viewport.zoom = zoom;
         self.viewport.x = (container_width - content_width * zoom) / 2.0 - (min_x - padding) * zoom;
-        self.viewport.y = (container_height - content_height * zoom) / 2.0 - (min_y - padding) * zoom;
+        self.viewport.y =
+            (container_height - content_height * zoom) / 2.0 - (min_y - padding) * zoom;
     }
 
     /// Zoom in by a step, centered on the container center.
@@ -315,7 +323,13 @@ impl FlowState {
     }
 
     /// Center the viewport on a specific flow coordinate.
-    pub fn set_center(&mut self, flow_x: f32, flow_y: f32, container_width: f32, container_height: f32) {
+    pub fn set_center(
+        &mut self,
+        flow_x: f32,
+        flow_y: f32,
+        container_width: f32,
+        container_height: f32,
+    ) {
         self.viewport.x = container_width / 2.0 - flow_x * self.viewport.zoom;
         self.viewport.y = container_height / 2.0 - flow_y * self.viewport.zoom;
     }
@@ -389,7 +403,9 @@ impl FlowState {
                     continue;
                 }
 
-                if let Some((hx, hy)) = self.find_handle_center(&node.id, &handle.id, handle.position) {
+                if let Some((hx, hy)) =
+                    self.find_handle_center(&node.id, &handle.id, handle.position)
+                {
                     let dx = mouse_x - hx;
                     let dy = mouse_y - hy;
                     let dist = (dx * dx + dy * dy).sqrt();
@@ -437,8 +453,16 @@ impl FlowState {
     }
 
     /// Add an edge from a completed connection.
-    pub fn add_edge_from_connection(&mut self, connection: &Connection, edge_id: impl Into<SharedString>) {
-        let mut edge = FlowEdge::new(edge_id, connection.source.clone(), connection.target.clone());
+    pub fn add_edge_from_connection(
+        &mut self,
+        connection: &Connection,
+        edge_id: impl Into<SharedString>,
+    ) {
+        let mut edge = FlowEdge::new(
+            edge_id,
+            connection.source.clone(),
+            connection.target.clone(),
+        );
         if let Some(ref sh) = connection.source_handle {
             edge.source_handle = Some(sh.clone());
         }
@@ -446,5 +470,35 @@ impl FlowState {
             edge.target_handle = Some(th.clone());
         }
         self.edges.push(edge);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replacing_nodes_advances_layout_generation() {
+        let mut state = FlowState::new(vec![FlowNode::new("a", 0., 0.)], vec![]);
+        assert_eq!(state.layout_generation, 0);
+        state.set_nodes(Vec::new());
+        assert_eq!(state.layout_generation, 1);
+    }
+
+    #[test]
+    fn scaled_nodes_place_handles_using_zoomed_dimensions() {
+        let mut state = FlowState::new(vec![FlowNode::new("a", 10., 20.).size(100., 40.)], vec![]);
+        state.node_dimensions_scale_with_zoom = true;
+        state.min_zoom = 0.1;
+        state.set_viewport(Viewport {
+            x: 5.,
+            y: 7.,
+            zoom: 0.5,
+        });
+
+        assert_eq!(
+            state.find_handle_center(&"a".into(), &None, HandlePosition::Right),
+            Some((60., 27.))
+        );
     }
 }

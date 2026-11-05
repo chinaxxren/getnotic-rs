@@ -178,7 +178,13 @@ impl Inner {
                     log::error!("processing {meeting_id} failed: {message}");
                     let _ = self.shared.library.mark_job_failed(meeting_id, &message);
                     let next_attempt = job.attempts.saturating_add(1);
-                    if next_attempt < MAX_AUTO_ATTEMPTS {
+                    let stage = retry_status(next_attempt, message);
+                    let retry = matches!(stage, Stage::Queued);
+                    if retry {
+                        self.shared.emit(EngineEvent::Processing {
+                            meeting_id,
+                            stage: Some(Stage::Queued),
+                        });
                         let delay = getnotic_core::jobs::retry_delay(next_attempt);
                         log::warn!("retrying {meeting_id} in {:?}", delay);
                         std::thread::sleep(delay);
@@ -190,11 +196,12 @@ impl Inner {
                             attempts: next_attempt,
                         });
                         self.signal.notify_one();
+                    } else {
+                        self.shared.emit(EngineEvent::Processing {
+                            meeting_id,
+                            stage: Some(stage),
+                        });
                     }
-                    self.shared.emit(EngineEvent::Processing {
-                        meeting_id,
-                        stage: Some(Stage::Failed(message)),
-                    });
                 }
             }
             self.shared
@@ -230,7 +237,7 @@ impl Inner {
         });
     }
 
-/// Heavy work never runs while a meeting is capturing.
+    /// Heavy work never runs while a meeting is capturing.
     fn yield_to_capture(&self) {
         while self.shared.capture_active.load(Ordering::Relaxed)
             && !self.stop.load(Ordering::Relaxed)
@@ -265,81 +272,136 @@ impl Inner {
         };
         if (job.transcribe && (has_audio || !has_transcript)) || !has_transcript {
             let remote_selected = matches!(
-                settings.transcription_config.resolve(&settings.transcription_language),
+                settings
+                    .transcription_config
+                    .resolve(&settings.transcription_language),
                 getnotic_core::settings::TranscriptionProviderConfig::Remote { .. }
             );
             let cloud_configured = crate::cloud_transcription::from_config(
                 &settings.transcription_config,
                 &settings.transcription_language,
-            ).is_some();
+            )
+            .is_some();
             if remote_selected && !cloud_configured {
-                anyhow::bail!("Remote transcription provider is configured but its API key or provider is unavailable.");
+                anyhow::bail!(
+                    "Remote transcription provider is configured but its API key or provider is unavailable."
+                );
             }
             if let Some(adapter) = crate::cloud_transcription::from_config(
                 &settings.transcription_config,
                 &settings.transcription_language,
             ) {
                 let audio = library.audio(&meeting);
-                let path = audio.mic.as_ref().or(audio.system.as_ref()).context("No recording audio track available")?;
-                self.stage(&meeting, Stage::Transcribing, "Transcribing with cloud provider", None);
+                let path = audio
+                    .mic
+                    .as_ref()
+                    .or(audio.system.as_ref())
+                    .context("No recording audio track available")?;
+                self.stage(
+                    &meeting,
+                    Stage::Transcribing,
+                    "Transcribing with cloud provider",
+                    None,
+                );
                 let result = adapter.transcribe(
                     path,
-                    Some(settings.transcription_language.as_str()).filter(|language| *language != "auto"),
+                    Some(settings.transcription_language.as_str())
+                        .filter(|language| *language != "auto"),
                 )?;
                 let transcript = Transcript {
                     engine: "cloud".into(),
-                    segments: result.segments.iter().map(|segment| Segment {
-                        start: segment.start_ms as f64 / 1000.0,
-                        end: segment.end_ms as f64 / 1000.0,
-                        speaker: "unknown".into(),
-                        text: segment.text.clone(),
-                        confidence: segment.confidence_millis.map(|value| value as f64 / 1000.0),
-                        timing_precision: None,
-                        attribution: None,
-                    }).collect(),
-                    chunks: result.segments.iter().enumerate().map(|(index, segment)| ChunkMetadata {
-                        id: format!("cloud-{index}"),
-                        source: AttributionSource::Unknown,
-                        start_ms: segment.start_ms,
-                        end_ms: segment.end_ms,
-                        provider: "cloud".into(),
-                        model: match settings.transcription_config.resolve(&settings.transcription_language) {
-                            getnotic_core::settings::TranscriptionProviderConfig::Local { model, .. }
-                            | getnotic_core::settings::TranscriptionProviderConfig::Remote { model, .. } => model.clone(),
-                        },
-                        detected_language: result.detected_language.clone(),
-                        attempts: 1,
-                        last_error: None,
-                    }).collect(),
+                    segments: result
+                        .segments
+                        .iter()
+                        .map(|segment| Segment {
+                            start: segment.start_ms as f64 / 1000.0,
+                            end: segment.end_ms as f64 / 1000.0,
+                            speaker: "unknown".into(),
+                            text: segment.text.clone(),
+                            confidence: segment
+                                .confidence_millis
+                                .map(|value| value as f64 / 1000.0),
+                            timing_precision: None,
+                            attribution: None,
+                        })
+                        .collect(),
+                    chunks: result
+                        .segments
+                        .iter()
+                        .enumerate()
+                        .map(|(index, segment)| ChunkMetadata {
+                            id: format!("cloud-{index}"),
+                            source: AttributionSource::Unknown,
+                            start_ms: segment.start_ms,
+                            end_ms: segment.end_ms,
+                            provider: "cloud".into(),
+                            model: match settings
+                                .transcription_config
+                                .resolve(&settings.transcription_language)
+                            {
+                                getnotic_core::settings::TranscriptionProviderConfig::Local {
+                                    model,
+                                    ..
+                                }
+                                | getnotic_core::settings::TranscriptionProviderConfig::Remote {
+                                    model,
+                                    ..
+                                } => model.clone(),
+                            },
+                            detected_language: result.detected_language.clone(),
+                            attempts: 1,
+                            last_error: None,
+                        })
+                        .collect(),
                     ..Default::default()
                 };
                 library.save_transcript(&meeting, &transcript)?;
                 if !settings.keep_recorded_audio {
-                    for path in [audio.mic, audio.system].into_iter().flatten() { let _ = std::fs::remove_file(path); }
+                    for path in [audio.mic, audio.system].into_iter().flatten() {
+                        let _ = std::fs::remove_file(path);
+                    }
                 }
                 library.mark_transcription_completed(meeting.id)?;
                 library.reindex_meeting(&meeting)?;
                 self.shared.emit(EngineEvent::LibraryChanged);
-                if transcript.segments.is_empty() { return Ok(Outcome::Done); }
+                if transcript.segments.is_empty() {
+                    return Ok(Outcome::Done);
+                }
             }
-            let remote_config = if cloud_configured { None } else { crate::secrets::getnotic_token().zip(crate::secrets::getnotic_user_id()).map(|(bearer_token, user_id)| {
-                    let websocket_url = getnotic_core::config::Config::global().websocket_url();
-                    getnotic_ai::getnotic_realtime::GetNoticConfig {
-                        websocket_url,
-                        bearer_token,
-                        user_id,
-                        language: Some(settings.transcription_language.clone()).filter(|v| v != "auto" && !v.is_empty()),
-                        target_language: None,
-                        sample_rate: 16_000,
-                        channels: 1,
-                        format: "pcm_s16le".into(),
-                        session_uuid: None,
-                    }
-                }) };
+            let remote_config = if cloud_configured {
+                None
+            } else {
+                crate::secrets::getnotic_token()
+                    .zip(crate::secrets::getnotic_user_id())
+                    .map(|(bearer_token, user_id)| {
+                        let websocket_url = getnotic_core::config::Config::global().websocket_url();
+                        getnotic_ai::getnotic_realtime::GetNoticConfig {
+                            websocket_url,
+                            bearer_token,
+                            user_id,
+                            language: Some(settings.transcription_language.clone())
+                                .filter(|v| v != "auto" && !v.is_empty()),
+                            target_language: None,
+                            sample_rate: 16_000,
+                            channels: 1,
+                            format: "pcm_s16le".into(),
+                            session_uuid: None,
+                        }
+                    })
+            };
             if let Some(config) = remote_config {
-                self.stage(&meeting, Stage::Transcribing, "Transcribing with GetNotic", None);
+                self.stage(
+                    &meeting,
+                    Stage::Transcribing,
+                    "Transcribing with GetNotic",
+                    None,
+                );
                 let audio = library.audio(&meeting);
-                let path = audio.mic.as_ref().or(audio.system.as_ref()).context("No recording audio track available")?;
+                let path = audio
+                    .mic
+                    .as_ref()
+                    .or(audio.system.as_ref())
+                    .context("No recording audio track available")?;
                 let adapter = crate::transcription_adapter::RemoteTranscriptionAdapter::new(
                     config,
                     meeting.id.as_u128() as u64,
@@ -348,35 +410,49 @@ impl Inner {
                     &adapter,
                     getnotic_speech::TranscriptionRequest {
                         model: "realtime",
-                        language: Some(settings.transcription_language.as_str()).filter(|l| *l != "auto"),
+                        language: Some(settings.transcription_language.as_str())
+                            .filter(|l| *l != "auto"),
                         vocabulary: None,
                         prior_context: None,
                     },
                     path,
                 )?;
-                let chunks = result.segments.iter().enumerate().map(|(index, segment)| ChunkMetadata {
-                    id: format!("remote-{index}"),
-                    source: AttributionSource::Unknown,
-                    start_ms: segment.start_ms,
-                    end_ms: segment.end_ms,
-                    provider: "getnotic".into(),
-                    model: "realtime".into(),
-                    detected_language: result.detected_language.clone(),
-                    attempts: 1,
-                    last_error: None,
-                }).collect();
+                let chunks = result
+                    .segments
+                    .iter()
+                    .enumerate()
+                    .map(|(index, segment)| ChunkMetadata {
+                        id: format!("remote-{index}"),
+                        source: AttributionSource::Unknown,
+                        start_ms: segment.start_ms,
+                        end_ms: segment.end_ms,
+                        provider: "getnotic".into(),
+                        model: "realtime".into(),
+                        detected_language: result.detected_language.clone(),
+                        attempts: 1,
+                        last_error: None,
+                    })
+                    .collect();
                 let transcript = Transcript {
                     engine: "getnotic".into(),
                     chunks,
-                    segments: result.segments.iter().map(|s| Segment {
-                        start: s.start_ms as f64 / 1000.0,
-                        end: s.end_ms as f64 / 1000.0,
-                        speaker: if s.speaker.is_empty() { "unknown".into() } else { s.speaker.clone() },
-                        text: s.text.clone(),
-                        confidence: s.confidence_millis.map(|v| v as f64 / 1000.0),
-                        timing_precision: None,
-                        attribution: None,
-                    }).collect(),
+                    segments: result
+                        .segments
+                        .iter()
+                        .map(|s| Segment {
+                            start: s.start_ms as f64 / 1000.0,
+                            end: s.end_ms as f64 / 1000.0,
+                            speaker: if s.speaker.is_empty() {
+                                "unknown".into()
+                            } else {
+                                s.speaker.clone()
+                            },
+                            text: s.text.clone(),
+                            confidence: s.confidence_millis.map(|v| v as f64 / 1000.0),
+                            timing_precision: None,
+                            attribution: None,
+                        })
+                        .collect(),
                     ..Default::default()
                 };
                 library.save_transcript(&meeting, &transcript)?;
@@ -389,109 +465,119 @@ impl Inner {
                 library.mark_transcription_completed(meeting.id)?;
                 library.reindex_meeting(&meeting)?;
                 self.shared.emit(EngineEvent::LibraryChanged);
-                if transcript.segments.is_empty() { return Ok(Outcome::Done); }
+                if transcript.segments.is_empty() {
+                    return Ok(Outcome::Done);
+                }
             } else if !remote_selected {
-            let requirements = self.models.meeting_requirements(false);
-            if !self.models.ensure(&requirements, job.user_initiated)? {
-                return Ok(Outcome::WaitingForModels);
-            }
-            library.mark_job_started(meeting.id)?;
-            self.stage(
-                &meeting,
-                Stage::PreparingModel("speech model".into()),
-                "Preparing transcription model",
-                None,
-            );
-            let audio = library.audio(&meeting);
-            if audio.mic.is_none() && audio.system.is_none() {
-                anyhow::bail!("No recording available.");
-            }
-            let options = getnotic_speech::TranscribeOptions {
-                language: Some(settings.transcription_language.clone())
-                    .filter(|l| l != "auto" && !l.is_empty()),
-                diarize: settings.multi_speaker_diarization,
-                microphone_is_user: settings.microphone_is_user,
-                vocabulary_prompt: Some(settings.transcription_prompt.clone())
-                    .filter(|p| !p.trim().is_empty()),
-                content_range: meeting.valid_content_range().map(|r| (r.start, r.end)),
-            };
-            self.stage(&meeting, Stage::Transcribing, "Transcribing", None);
-            let model = match settings.transcription_config.resolve(&settings.transcription_language) {
-                getnotic_core::settings::TranscriptionProviderConfig::Local { model, .. } => model.clone(),
-                getnotic_core::settings::TranscriptionProviderConfig::Remote { .. } => {
-                    anyhow::bail!("Remote transcription is only available through the realtime engine.");
+                let requirements = self.models.meeting_requirements(false);
+                if !self.models.ensure(&requirements, job.user_initiated)? {
+                    return Ok(Outcome::WaitingForModels);
                 }
-            };
-            let transcribe_result = self
-                .shared
-                .speech
-                .with(&self.shared, &model, |transcriber| {
-                    MeetingTranscriptionAdapter::transcribe_meeting(
-                        transcriber,
-                        audio.mic.as_deref(),
-                        audio.system.as_deref(),
-                        &options,
-                        &mut |progress| match progress {
-                            getnotic_speech::TranscribeProgress::Transcribing { fraction } => self
-                                .stage(
-                                    &meeting,
-                                    Stage::Transcribing,
-                                    "Transcribing",
-                                    Some(fraction),
-                                ),
-                            getnotic_speech::TranscribeProgress::IdentifyingSpeakers => self.stage(
-                                &meeting,
-                                Stage::IdentifyingSpeakers,
-                                "Separating speakers",
-                                None,
-                            ),
-                            _ => {}
-                        },
-                    )
-                })
-                .context("transcription");
-            let mut transcript = match transcribe_result {
-                Ok(value) => value,
-                Err(error) => {
-                    let mut failed = library.transcript(&meeting)?.unwrap_or_default();
-                    let mut chunk = ChunkMetadata {
-                        id: format!("local-{}", failed.chunks.len()),
-                        source: AttributionSource::Unknown,
-                        provider: "local".into(),
-                        model: model.clone(),
-                        ..Default::default()
-                    };
-                    chunk.failed(error.to_string());
-                    failed.chunks.push(chunk);
-                    library.save_transcript(&meeting, &failed)?;
-                    return Err(error);
-                }
-            };
-            if let Some(range) = meeting.valid_content_range() {
-                range.apply(&mut transcript);
-            }
-            if meeting.is_merged_meeting() {
-                transcript = getnotic_core::merge::preserve_transcript_only_sources(
-                    library.transcript(&meeting)?.as_ref(),
-                    &library.meeting_dir(&meeting),
-                    transcript,
-                )?;
-            }
-            library.save_transcript(&meeting, &transcript)?;
-            if !settings.keep_recorded_audio {
+                library.mark_job_started(meeting.id)?;
+                self.stage(
+                    &meeting,
+                    Stage::PreparingModel("speech model".into()),
+                    "Preparing transcription model",
+                    None,
+                );
                 let audio = library.audio(&meeting);
-                for path in [audio.mic, audio.system].into_iter().flatten() {
-                    if let Err(error) = std::fs::remove_file(&path) {
-                        log::debug!("could not remove temporary recording {}: {error}", path.display());
+                if audio.mic.is_none() && audio.system.is_none() {
+                    anyhow::bail!("No recording available.");
+                }
+                let options = getnotic_speech::TranscribeOptions {
+                    language: Some(settings.transcription_language.clone())
+                        .filter(|l| l != "auto" && !l.is_empty()),
+                    diarize: settings.multi_speaker_diarization,
+                    microphone_is_user: settings.microphone_is_user,
+                    vocabulary_prompt: Some(settings.transcription_prompt.clone())
+                        .filter(|p| !p.trim().is_empty()),
+                };
+                self.stage(&meeting, Stage::Transcribing, "Transcribing", None);
+                let model = match settings
+                    .transcription_config
+                    .resolve(&settings.transcription_language)
+                {
+                    getnotic_core::settings::TranscriptionProviderConfig::Local {
+                        model, ..
+                    } => model.clone(),
+                    getnotic_core::settings::TranscriptionProviderConfig::Remote { .. } => {
+                        anyhow::bail!(
+                            "Remote transcription is only available through the realtime engine."
+                        );
+                    }
+                };
+                let transcribe_result = self
+                    .shared
+                    .speech
+                    .with(&self.shared, &model, |transcriber| {
+                        MeetingTranscriptionAdapter::transcribe_meeting(
+                            transcriber,
+                            audio.mic.as_deref(),
+                            audio.system.as_deref(),
+                            &options,
+                            &mut |progress| match progress {
+                                getnotic_speech::TranscribeProgress::Transcribing { fraction } => {
+                                    self.stage(
+                                        &meeting,
+                                        Stage::Transcribing,
+                                        "Transcribing",
+                                        Some(fraction),
+                                    )
+                                }
+                                getnotic_speech::TranscribeProgress::IdentifyingSpeakers => self
+                                    .stage(
+                                        &meeting,
+                                        Stage::IdentifyingSpeakers,
+                                        "Separating speakers",
+                                        None,
+                                    ),
+                                _ => {}
+                            },
+                        )
+                    })
+                    .context("transcription");
+                let mut transcript = match transcribe_result {
+                    Ok(value) => value,
+                    Err(error) => {
+                        let mut failed = library.transcript(&meeting)?.unwrap_or_default();
+                        let mut chunk = ChunkMetadata {
+                            id: format!("local-{}", failed.chunks.len()),
+                            source: AttributionSource::Unknown,
+                            provider: "local".into(),
+                            model: model.clone(),
+                            ..Default::default()
+                        };
+                        chunk.failed(error.to_string());
+                        failed.chunks.push(chunk);
+                        library.save_transcript(&meeting, &failed)?;
+                        return Err(error);
+                    }
+                };
+                if meeting.is_merged_meeting() {
+                    transcript = getnotic_core::merge::preserve_transcript_only_sources(
+                        library.transcript(&meeting)?.as_ref(),
+                        &library.meeting_dir(&meeting),
+                        transcript,
+                    )?;
+                }
+                library.save_transcript(&meeting, &transcript)?;
+                if !settings.keep_recorded_audio {
+                    let audio = library.audio(&meeting);
+                    for path in [audio.mic, audio.system].into_iter().flatten() {
+                        if let Err(error) = std::fs::remove_file(&path) {
+                            log::debug!(
+                                "could not remove temporary recording {}: {error}",
+                                path.display()
+                            );
+                        }
                     }
                 }
-            }
-            library.mark_transcription_completed(meeting.id)?;
-            library.reindex_meeting(&meeting)?;
-            self.shared.emit(EngineEvent::LibraryChanged);
-            if transcript.segments.is_empty() {
-                return Ok(Outcome::Done);
-            }
+                library.mark_transcription_completed(meeting.id)?;
+                library.reindex_meeting(&meeting)?;
+                self.shared.emit(EngineEvent::LibraryChanged);
+                if transcript.segments.is_empty() {
+                    return Ok(Outcome::Done);
+                }
             }
         }
 
@@ -550,5 +636,31 @@ impl Inner {
             }
         }
         Ok(Outcome::Done)
+    }
+}
+
+fn retry_status(next_attempt: u32, message: String) -> Stage {
+    if next_attempt < MAX_AUTO_ATTEMPTS {
+        Stage::Queued
+    } else {
+        Stage::Failed(message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_AUTO_ATTEMPTS, retry_status};
+    use crate::Stage;
+
+    #[test]
+    fn only_exhausted_jobs_are_reported_as_failed() {
+        assert_eq!(
+            retry_status(MAX_AUTO_ATTEMPTS - 1, "retrying".into()),
+            Stage::Queued
+        );
+        assert_eq!(
+            retry_status(MAX_AUTO_ATTEMPTS, "terminal".into()),
+            Stage::Failed("terminal".into())
+        );
     }
 }

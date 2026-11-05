@@ -5,7 +5,7 @@
 //! or the nearest original of the same speaker within five seconds.
 
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Translations further than this from every original stand alone.
 const MAX_PAIR_DISTANCE_MS: i64 = 5_000;
@@ -34,7 +34,7 @@ pub struct TranscriptMessage {
 }
 
 /// One speaker turn as the meeting page shows it.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TranscriptItem {
     pub speaker: String,
     /// Seconds from the first message.
@@ -59,12 +59,19 @@ pub enum TranscriptError {
 }
 
 /// Downloads and pairs the transcript of server meeting `meeting_id`.
-pub fn fetch(base_url: &str, token: &str, meeting_id: &str) -> Result<Vec<TranscriptItem>, TranscriptError> {
+pub fn fetch(
+    base_url: &str,
+    token: &str,
+    meeting_id: &str,
+) -> Result<Vec<TranscriptItem>, TranscriptError> {
     let id = meeting_id.trim();
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return Err(anyhow::anyhow!("invalid GetNotic meeting id").into());
     }
-    let url = format!("{}/api/meetings/{id}/download", base_url.trim_end_matches('/'));
+    let url = format!(
+        "{}/api/meetings/{id}/download",
+        base_url.trim_end_matches('/')
+    );
     let response = ureq::get(&url)
         .header("Authorization", format!("Bearer {token}"))
         .call()
@@ -73,7 +80,9 @@ pub fn fetch(base_url: &str, token: &str, meeting_id: &str) -> Result<Vec<Transc
             ureq::Error::StatusCode(503) => TranscriptError::NotReady,
             ureq::Error::StatusCode(401) => TranscriptError::Unauthorized,
             ureq::Error::StatusCode(code) => TranscriptError::Http(code),
-            other => TranscriptError::Other(anyhow::Error::new(other).context("downloading the GetNotic transcript")),
+            other => TranscriptError::Other(
+                anyhow::Error::new(other).context("downloading the GetNotic transcript"),
+            ),
         })?;
     let body = response
         .into_body()
@@ -112,7 +121,12 @@ pub fn parse_payload(body: &str) -> Vec<TranscriptMessage> {
 fn message_text(message: &TranscriptMessage) -> String {
     let text = message.text.as_deref().unwrap_or_default().trim();
     if text.is_empty() {
-        message.temp.as_deref().unwrap_or_default().trim().to_string()
+        message
+            .temp
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_string()
     } else {
         text.to_string()
     }
@@ -121,11 +135,20 @@ fn message_text(message: &TranscriptMessage) -> String {
 /// Milliseconds; values below 10^12 are seconds.
 fn timestamp_ms(message: &TranscriptMessage) -> Option<i64> {
     let value = message.timestamp.filter(|t| t.is_finite())?;
-    Some(if value > 1e12 { value as i64 } else { (value * 1000.0) as i64 })
+    Some(if value > 1e12 {
+        value as i64
+    } else {
+        (value * 1000.0) as i64
+    })
 }
 
 fn is_translation(message: &TranscriptMessage) -> bool {
-    message.translation_status.as_deref().unwrap_or("original").trim().eq_ignore_ascii_case("translation")
+    message
+        .translation_status
+        .as_deref()
+        .unwrap_or("original")
+        .trim()
+        .eq_ignore_ascii_case("translation")
 }
 
 struct Original {
@@ -171,20 +194,32 @@ pub fn build_items(messages: &[TranscriptMessage]) -> Vec<TranscriptItem> {
 
     let mut translation_only = Vec::new();
     for message in translations {
-        let speaker = message.speaker.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let speaker = message
+            .speaker
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let text = strip_speaker_label(&message_text(message), speaker);
         if text.is_empty() {
             continue;
         }
         let ts = timestamp_ms(message);
         let target = match message.utterance_id.as_deref().filter(|u| !u.is_empty()) {
-            Some(id) => originals.iter().position(|o| o.utterance.as_deref() == Some(id)),
+            Some(id) => originals
+                .iter()
+                .position(|o| o.utterance.as_deref() == Some(id)),
             None => {
                 let same_speaker = |o: &Original| speaker.is_none_or(|s| o.item.speaker == s);
                 originals
                     .iter()
-                    .position(|o| same_speaker(o) && o.timestamp == ts && o.item.translation.is_empty())
-                    .or_else(|| nearest(&originals, ts, |o| same_speaker(o) && o.item.translation.is_empty()))
+                    .position(|o| {
+                        same_speaker(o) && o.timestamp == ts && o.item.translation.is_empty()
+                    })
+                    .or_else(|| {
+                        nearest(&originals, ts, |o| {
+                            same_speaker(o) && o.item.translation.is_empty()
+                        })
+                    })
                     .or_else(|| nearest(&originals, ts, same_speaker))
             }
         };
@@ -229,7 +264,8 @@ pub fn build_items(messages: &[TranscriptMessage]) -> Vec<TranscriptItem> {
                 && (!has_translation || sentence_end(&p.item.translation))
                 && p.item.text.chars().count() >= group_min(&p.language, &p.item.text)
                 && (!has_translation
-                    || p.item.translation.chars().count() >= group_min(&p.translation_language, &p.item.translation))
+                    || p.item.translation.chars().count()
+                        >= group_min(&p.translation_language, &p.item.translation))
         });
         if close {
             items.extend(pending.take().map(|p| p.item));
@@ -240,7 +276,11 @@ pub fn build_items(messages: &[TranscriptMessage]) -> Vec<TranscriptItem> {
     items
 }
 
-fn nearest(originals: &[Original], ts: Option<i64>, keep: impl Fn(&Original) -> bool) -> Option<usize> {
+fn nearest(
+    originals: &[Original],
+    ts: Option<i64>,
+    keep: impl Fn(&Original) -> bool,
+) -> Option<usize> {
     let ts = ts?;
     originals
         .iter()
@@ -302,14 +342,20 @@ fn dense(language: &str, text: &str) -> bool {
 /// Characters a turn needs before it may close at a sentence end:
 /// 50 for dense scripts, 250 otherwise (`getMinTranscriptionLength`).
 pub fn group_min(language: &str, text: &str) -> usize {
-    if dense(language, text) { DENSE_GROUP_MIN } else { GROUP_MIN }
+    if dense(language, text) {
+        DENSE_GROUP_MIN
+    } else {
+        GROUP_MIN
+    }
 }
 
 fn join(left: &str, right: &str, language: &str) -> String {
     if dense(language, left) {
         format!("{}{}", left.trim(), right.trim())
     } else {
-        format!("{} {}", left.trim(), right.trim()).trim().to_string()
+        format!("{} {}", left.trim(), right.trim())
+            .trim()
+            .to_string()
     }
 }
 
@@ -346,9 +392,18 @@ mod tests {
     fn every_payload_shape_is_read() {
         let line = r#"{"text":"你好","speaker":"1"}"#;
         assert_eq!(parse_payload(&format!("[{line}]")).len(), 1);
-        assert_eq!(parse_payload(&format!(r#"{{"transcription":[{line}]}}"#)).len(), 1);
-        assert_eq!(parse_payload(&format!(r#"{{"messages":[{line},{line}]}}"#)).len(), 2);
-        assert_eq!(parse_payload(&format!("{line}\n\nnot json\n{line}")).len(), 2);
+        assert_eq!(
+            parse_payload(&format!(r#"{{"transcription":[{line}]}}"#)).len(),
+            1
+        );
+        assert_eq!(
+            parse_payload(&format!(r#"{{"messages":[{line},{line}]}}"#)).len(),
+            2
+        );
+        assert_eq!(
+            parse_payload(&format!("{line}\n\nnot json\n{line}")).len(),
+            2
+        );
         assert!(parse_payload("  ").is_empty());
     }
 
@@ -361,8 +416,14 @@ mod tests {
             translation("2", "Good morning.", 1_793_000_020_500.0),
         ]);
         assert_eq!(items.len(), 2);
-        assert_eq!((items[0].start, items[0].translation.as_str()), (0.0, "Hello."));
-        assert_eq!((items[1].start, items[1].translation.as_str()), (18.0, "Good morning."));
+        assert_eq!(
+            (items[0].start, items[0].translation.as_str()),
+            (0.0, "Hello.")
+        );
+        assert_eq!(
+            (items[1].start, items[1].translation.as_str()),
+            (18.0, "Good morning.")
+        );
     }
 
     #[test]
@@ -373,12 +434,19 @@ mod tests {
         paired.utterance_id = Some("u1".into());
         let items = build_items(&[first, paired, translation("2", "Lonely.", 1_000.0)]);
         assert_eq!(items[0].translation, "First.");
-        assert_eq!((items[1].text.as_str(), items[1].translation.as_str()), ("", "Lonely."));
+        assert_eq!(
+            (items[1].text.as_str(), items[1].translation.as_str()),
+            ("", "Lonely.")
+        );
     }
 
     #[test]
     fn short_turns_of_one_speaker_merge() {
-        let items = build_items(&[original("1", "今天", 0.0), original("1", "开会。", 1.0), original("2", "好。", 2.0)]);
+        let items = build_items(&[
+            original("1", "今天", 0.0),
+            original("1", "开会。", 1.0),
+            original("2", "好。", 2.0),
+        ]);
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].text, "今天开会。");
     }

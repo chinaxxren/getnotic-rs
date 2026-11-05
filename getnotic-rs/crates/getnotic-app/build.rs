@@ -2,9 +2,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
-    if std::env::var_os("CARGO_CFG_TARGET_OS").as_deref()
-        != Some(std::ffi::OsStr::new("macos"))
-    {
+    if std::env::var_os("CARGO_CFG_TARGET_OS").as_deref() != Some(std::ffi::OsStr::new("macos")) {
         return;
     }
 

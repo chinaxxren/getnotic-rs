@@ -13,14 +13,21 @@ pub struct PcmChunker {
 }
 
 impl Default for PcmChunker {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl PcmChunker {
-    pub fn new() -> Self { Self { samples: VecDeque::with_capacity(REALTIME_CHUNK_FRAMES * 2) } }
+    pub fn new() -> Self {
+        Self {
+            samples: VecDeque::with_capacity(REALTIME_CHUNK_FRAMES * 2),
+        }
+    }
 
     pub fn push(&mut self, samples: &[f32]) -> Vec<Vec<u8>> {
-        self.samples.extend(samples.iter().copied().filter(|s| s.is_finite()));
+        self.samples
+            .extend(samples.iter().copied().filter(|s| s.is_finite()));
         let mut chunks = Vec::new();
         while self.samples.len() >= REALTIME_CHUNK_FRAMES {
             let mut bytes = Vec::with_capacity(REALTIME_CHUNK_FRAMES * 2);
@@ -34,10 +41,14 @@ impl PcmChunker {
     }
 
     pub fn finish(&mut self) -> Option<Vec<u8>> {
-        if self.samples.is_empty() { return None; }
+        if self.samples.is_empty() {
+            return None;
+        }
         let mut bytes = Vec::with_capacity(self.samples.len() * 2);
         while let Some(sample) = self.samples.pop_front() {
-            bytes.extend_from_slice(&((sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).to_le_bytes());
+            bytes.extend_from_slice(
+                &((sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).to_le_bytes(),
+            );
         }
         Some(bytes)
     }

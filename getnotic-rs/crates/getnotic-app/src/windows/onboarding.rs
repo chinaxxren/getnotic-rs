@@ -7,6 +7,8 @@
 use std::time::Duration;
 
 use crate::i18n::h_flex;
+use getnotic_core::ScreenContextMode;
+use getnotic_core::settings::{AutoRecordMode, SummarizerBackend};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
@@ -18,13 +20,9 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, WindowBounds, WindowKind,
     WindowOptions, div, img, px, relative, size,
 };
-use getnotic_core::ScreenContextMode;
-use getnotic_core::settings::{AutoRecordMode, SummarizerBackend};
 
 use crate::pages::ask::composer_inference;
-use crate::pages::settings::models::{
-    model_bytes, model_name, models_in_use, size_label,
-};
+use crate::pages::settings::models::{model_bytes, model_name, models_in_use, size_label};
 use crate::state::{AppData, AppEvent};
 use crate::theme::{FONT_FAMILY, LbThemeExt as _, metric, ty};
 use crate::ui::{self, Ico};
@@ -444,9 +442,16 @@ impl Onboarding {
         } else {
             getnotic_i18n::tr("Your model server").into()
         };
-        let speech_id = match settings.transcription_config.resolve(&settings.transcription_language) {
-            getnotic_core::settings::TranscriptionProviderConfig::Local { model, .. } => model.clone(),
-            getnotic_core::settings::TranscriptionProviderConfig::Remote { model, .. } => model.clone(),
+        let speech_id = match settings
+            .transcription_config
+            .resolve(&settings.transcription_language)
+        {
+            getnotic_core::settings::TranscriptionProviderConfig::Local { model, .. } => {
+                model.clone()
+            }
+            getnotic_core::settings::TranscriptionProviderConfig::Remote { model, .. } => {
+                model.clone()
+            }
         };
         let speech = model_status(&speech_id, status.transcription_ready);
         let think = model_status(&settings.built_in_model_id, status.think_ready || !built_in);

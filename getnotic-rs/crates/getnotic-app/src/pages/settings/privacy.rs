@@ -2,11 +2,11 @@
 //! and capture exclusions.
 
 use crate::i18n::h_flex;
+use getnotic_core::access::ScreenScope;
+use getnotic_core::settings::SummarizerBackend;
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::v_flex;
 use gpui_kit::{AppContext as _, Context, ParentElement as _, SharedString, Styled as _, px};
-use getnotic_core::access::ScreenScope;
-use getnotic_core::settings::SummarizerBackend;
 
 use super::{Section, SettingsPage};
 use crate::theme::LbThemeExt as _;

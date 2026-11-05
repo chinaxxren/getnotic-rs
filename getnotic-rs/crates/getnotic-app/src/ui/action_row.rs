@@ -3,6 +3,7 @@
 //! 18px status toggle, the action text, a metadata line and an options menu.
 
 use crate::i18n::h_flex;
+use getnotic_core::ActionStatus;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::tooltip::Tooltip;
@@ -13,7 +14,6 @@ use gpui_kit::{
     ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
     Window, div, px, white,
 };
-use getnotic_core::ActionStatus;
 
 use super::{Ico, icon};
 use crate::theme::{LbThemeExt as _, metric, ty};

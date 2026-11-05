@@ -6,16 +6,20 @@
 //!
 //! The dialog is GPUI Kit's `open_dialog`, which every desktop platform has.
 
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
+
+use getnotic_ai::getnotic_summary::{
+    SummaryClient, SummaryGroup, SummaryTemplate, first_template, ordered_groups,
+};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Task, Window, div, px,
-};
-use getnotic_ai::getnotic_summary::{
-    SummaryClient, SummaryGroup, SummaryTemplate, first_template, ordered_groups,
+    ParentElement as _, RenderImage, StatefulInteractiveElement as _, Styled as _, Task, Window,
+    div, img, px,
 };
 
 use super::MeetingsPage;
@@ -23,34 +27,68 @@ use super::official::Load;
 use crate::i18n::h_flex;
 use crate::ui::{Ico, echo};
 
-/// The summary languages the dialog offers (code, label); `zh-CN` first, as
-/// the web page defaults to it.
-/// Summary content languages (not the interface language).
-const LANGUAGES: [(&str, &str); 24] = [
+/// Summary content languages supported by the transcription service.
+const LANGUAGES: [(&str, &str); 60] = [
     ("en", "English"),
-    ("zh", "中文"),
-    ("zh-Hant", "繁體中文"),
-    ("yue", "粵語"),
-    ("ja", "日本語"),
-    ("ko", "한국어"),
-    ("es", "Español"),
-    ("fr", "Français"),
-    ("de", "Deutsch"),
-    ("pt", "Português"),
-    ("pt-PT", "Português (Portugal)"),
-    ("ru", "Русский"),
-    ("ar", "العربية"),
-    ("hi", "हिन्दी"),
-    ("it", "Italiano"),
-    ("nl", "Nederlands"),
-    ("tr", "Türkçe"),
-    ("pl", "Polski"),
-    ("sv", "Svenska"),
-    ("da", "Dansk"),
-    ("no", "Norsk"),
-    ("nn", "Nynorsk"),
-    ("th", "ไทย"),
-    ("vi", "Tiếng Việt"),
+    ("es", "Spanish"),
+    ("zh", "Chinese"),
+    ("ja", "Japanese"),
+    ("ko", "Korean"),
+    ("fr", "French"),
+    ("de", "German"),
+    ("ar", "Arabic"),
+    ("ms", "Malay"),
+    ("id", "Indonesian"),
+    ("vi", "Vietnamese"),
+    ("ru", "Russian"),
+    ("hi", "Hindi"),
+    ("af", "Afrikaans"),
+    ("sq", "Albanian"),
+    ("az", "Azerbaijani"),
+    ("eu", "Basque"),
+    ("be", "Belarusian"),
+    ("bn", "Bengali"),
+    ("bs", "Bosnian"),
+    ("bg", "Bulgarian"),
+    ("ca", "Catalan"),
+    ("hr", "Croatian"),
+    ("cs", "Czech"),
+    ("da", "Danish"),
+    ("nl", "Dutch"),
+    ("et", "Estonian"),
+    ("fi", "Finnish"),
+    ("gl", "Galician"),
+    ("el", "Greek"),
+    ("gu", "Gujarati"),
+    ("he", "Hebrew"),
+    ("hu", "Hungarian"),
+    ("it", "Italian"),
+    ("kn", "Kannada"),
+    ("kk", "Kazakh"),
+    ("lv", "Latvian"),
+    ("lt", "Lithuanian"),
+    ("mk", "Macedonian"),
+    ("ml", "Malayalam"),
+    ("mr", "Marathi"),
+    ("no", "Norwegian"),
+    ("fa", "Persian"),
+    ("pl", "Polish"),
+    ("pt", "Portuguese"),
+    ("pa", "Punjabi"),
+    ("ro", "Romanian"),
+    ("sr", "Serbian"),
+    ("sk", "Slovak"),
+    ("sl", "Slovenian"),
+    ("sw", "Swahili"),
+    ("sv", "Swedish"),
+    ("tl", "Tagalog"),
+    ("ta", "Tamil"),
+    ("te", "Telugu"),
+    ("th", "Thai"),
+    ("tr", "Turkish"),
+    ("uk", "Ukrainian"),
+    ("ur", "Urdu"),
+    ("cy", "Welsh"),
 ];
 
 #[derive(Default)]
@@ -59,6 +97,7 @@ pub(crate) struct Manual {
     meeting: Option<String>,
     groups: Vec<SummaryGroup>,
     templates: Vec<SummaryTemplate>,
+    icon_images: HashMap<String, Arc<RenderImage>>,
     group: Option<i64>,
     template: Option<i64>,
     /// Summary language code; empty means `zh-CN`.
@@ -67,11 +106,60 @@ pub(crate) struct Manual {
     submitting: bool,
     error: Option<String>,
     _task: Option<Task<()>>,
+    _icon_task: Option<Task<()>>,
+}
+
+static ICON_CACHE: OnceLock<moka::sync::Cache<String, Arc<Vec<u8>>>> = OnceLock::new();
+
+fn icon_cache() -> &'static moka::sync::Cache<String, Arc<Vec<u8>>> {
+    ICON_CACHE.get_or_init(|| moka::sync::Cache::builder().max_capacity(256).build())
+}
+
+fn icon_url(url: &str) -> String {
+    if url.starts_with("http://") || url.starts_with("https://") {
+        url.to_string()
+    } else {
+        format!(
+            "{}{}",
+            getnotic_core::config::Config::global()
+                .base_url()
+                .trim_end_matches('/'),
+            if url.starts_with('/') {
+                url.to_string()
+            } else {
+                format!("/{url}")
+            }
+        )
+    }
+}
+
+fn fetch_icon(url: &str) -> Result<Arc<RenderImage>, String> {
+    let url = icon_url(url);
+    let bytes = if let Some(bytes) = icon_cache().get(&url) {
+        bytes
+    } else {
+        let bytes = ureq::get(&url)
+            .call()
+            .map_err(|err| format!("download template icon: {err}"))?
+            .into_body()
+            .read_to_vec()
+            .map_err(|err| format!("read template icon: {err}"))?;
+        let bytes = Arc::new(bytes);
+        icon_cache().insert(url, bytes.clone());
+        bytes
+    };
+    let image = image::load_from_memory(bytes.as_slice())
+        .map_err(|err| format!("decode template icon: {err}"))?
+        .to_rgba8();
+    Ok(Arc::new(RenderImage::new(vec![image::Frame::new(image)])))
 }
 
 fn client() -> Option<SummaryClient> {
     let token = getnotic_engine::secrets::getnotic_token()?;
-    Some(SummaryClient::new(&getnotic_core::config::Config::global().base_url(), &token))
+    Some(SummaryClient::new(
+        &getnotic_core::config::Config::global().base_url(),
+        &token,
+    ))
 }
 
 fn language_label(code: &str) -> &'static str {
@@ -82,26 +170,47 @@ fn language_label(code: &str) -> &'static str {
         .unwrap_or(LANGUAGES[0].1)
 }
 
-fn localized_template_text(text: &str) -> String {
-    if !getnotic_i18n::current().code.starts_with("zh") {
-        return text.to_string();
-    }
-    let lower = text.trim().to_ascii_lowercase();
-    match lower.as_str() {
-        "meeting summary" | "meeting notes" | "general meeting" => "会议总结".into(),
-        "lecture notes" | "lecture summary" => "课堂笔记".into(),
-        "study guide" => "学习指南".into(),
-        "podcast summary" | "podcast notes" => "播客总结".into(),
-        "freeform" | "custom" => "自定义".into(),
-        _ if lower.contains("meeting") => "会议总结".into(),
-        _ if lower.contains("lecture") => "课堂笔记".into(),
-        _ if lower.contains("study") => "学习指南".into(),
-        _ if lower.contains("podcast") => "播客总结".into(),
-        _ => text.to_string(),
-    }
-}
-
 impl MeetingsPage {
+    fn load_template_icons(
+        &mut self,
+        templates: &[SummaryTemplate],
+        groups: &[SummaryGroup],
+        cx: &mut Context<Self>,
+    ) {
+        let urls: Vec<String> = templates
+            .iter()
+            .filter_map(|template| {
+                template.icon_url().map(str::to_string).or_else(|| {
+                    groups
+                        .iter()
+                        .find(|group| group.id == self.manual.group)?
+                        .image_url
+                        .clone()
+                })
+            })
+            .map(|url| icon_url(&url))
+            .filter(|url| !self.manual.icon_images.contains_key(url))
+            .collect();
+        if urls.is_empty() {
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_executor()
+                .spawn(async move {
+                    urls.into_iter()
+                        .filter_map(|url| fetch_icon(&url).ok().map(|image| (url, image)))
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.manual.icon_images.extend(loaded);
+                cx.notify();
+            });
+        });
+        self.manual._icon_task = Some(task);
+    }
+
     /// The last 手动总结 error, shown above the summary once the dialog closed.
     pub(super) fn manual_error(&self) -> Option<String> {
         self.manual.error.clone()
@@ -114,18 +223,18 @@ impl MeetingsPage {
             return;
         }
         let Some(client) = client() else { return };
-        let summary_language = self
-            .data
-            .read(cx)
-            .settings
-            .summary_language
-            .clone();
+        let summary_language = self.data.read(cx).settings.summary_language.clone();
         let summary_language = if summary_language.is_empty() || summary_language == "match" {
             "zh".to_string()
         } else if summary_language == "zh-CN" || summary_language == "zh-Hans" {
             "zh".to_string()
         } else {
             summary_language
+        };
+        let accept_language = if getnotic_i18n::current().code.starts_with("zh") {
+            "zh-CN"
+        } else {
+            "en-US"
         };
         self.manual = Manual {
             meeting: Some(server_id.to_string()),
@@ -137,11 +246,11 @@ impl MeetingsPage {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let groups = ordered_groups(&client.groups()?);
+                    let groups = ordered_groups(&client.groups_for_language(accept_language)?);
                     // The first group with a visible template, as the web page picks it.
                     for group in &groups {
                         let Some(id) = group.id else { continue };
-                        let templates = client.templates(id)?;
+                        let templates = client.templates_for_language(id, accept_language)?;
                         if first_template(&templates).is_some() {
                             return Ok((groups.clone(), Some(id), templates));
                         }
@@ -157,6 +266,9 @@ impl MeetingsPage {
                         this.manual.groups = groups;
                         this.manual.group = group;
                         this.manual.templates = templates;
+                        let templates = this.manual.templates.clone();
+                        let groups = this.manual.groups.clone();
+                        this.load_template_icons(&templates, &groups, cx);
                     }
                     Err(err) => {
                         let err: getnotic_ai::getnotic_summary::ApiError = err;
@@ -179,8 +291,16 @@ impl MeetingsPage {
         self.manual.template = None;
         self.manual.loading = true;
         self.manual.error = None;
+        let accept_language = if getnotic_i18n::current().code.starts_with("zh") {
+            "zh-CN"
+        } else {
+            "en-US"
+        };
         let task = cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { client.templates(group) }).await;
+            let result = cx
+                .background_executor()
+                .spawn(async move { client.templates_for_language(group, accept_language) })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 if this.manual.group != Some(group) {
                     return;
@@ -190,6 +310,9 @@ impl MeetingsPage {
                     Ok(templates) => {
                         this.manual.template = first_template(&templates);
                         this.manual.templates = templates;
+                        let templates = this.manual.templates.clone();
+                        let groups = this.manual.groups.clone();
+                        this.load_template_icons(&templates, &groups, cx);
                     }
                     Err(err) => this.manual.error = Some(format!("模板加载失败：{}", err.message)),
                 }
@@ -218,6 +341,13 @@ impl MeetingsPage {
         let regenerate = matches!(self.official.summary, Load::Ready(_));
         let language = self.manual.language.clone();
         let local = self.official.meeting;
+        log::info!(
+            "manual summary submit: meeting={} template={} language={} regenerate={}",
+            id,
+            template,
+            language,
+            regenerate
+        );
         self.manual.submitting = true;
         self.manual.error = None;
         self.official.summary = Load::Loading;
@@ -229,7 +359,17 @@ impl MeetingsPage {
                 cx.background_executor()
                     .spawn(async move {
                         client.submit(&id, template, &language, regenerate)?;
-                        client.download(&id)
+                        let result = client.download(&id);
+                        log::info!(
+                            "manual summary download: meeting={} language={} result={}",
+                            id,
+                            language,
+                            result
+                                .as_ref()
+                                .map(|summary| summary.is_some())
+                                .unwrap_or(false)
+                        );
+                        result
                     })
                     .await
             };
@@ -263,7 +403,10 @@ impl MeetingsPage {
                 .spawn(async move {
                     let markdown = client.generate_mindmap(&id)?;
                     getnotic_ai::getnotic_summary::parse_mindmap(&markdown).map_err(|err| {
-                        getnotic_ai::getnotic_summary::ApiError { status: None, message: err.to_string() }
+                        getnotic_ai::getnotic_summary::ApiError {
+                            status: None,
+                            message: err.to_string(),
+                        }
                     })
                 })
                 .await;
@@ -297,7 +440,11 @@ impl MeetingsPage {
 
     /// ⋯ menu label: 重新生成总结 once the meeting has a summary.
     pub(super) fn summary_menu_label(&self) -> &'static str {
-        if matches!(self.official.summary, Load::Ready(_)) { "重新生成总结…" } else { "生成总结…" }
+        if matches!(self.official.summary, Load::Ready(_)) {
+            "重新生成总结…"
+        } else {
+            "生成总结…"
+        }
     }
 
     /// ⋯ → 生成总结: opens the template dialog, as the web page's menu does.
@@ -317,7 +464,18 @@ impl MeetingsPage {
 fn open_template_dialog(page: Entity<MeetingsPage>, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, _, cx| {
         let e = echo::echo(cx);
-        let (has_summary, busy, groups, group, templates, template, language, loading, error) = {
+        let (
+            has_summary,
+            busy,
+            groups,
+            group,
+            templates,
+            template,
+            language,
+            loading,
+            error,
+            icon_images,
+        ) = {
             let this = page.read(cx);
             let manual = &this.manual;
             (
@@ -330,39 +488,47 @@ fn open_template_dialog(page: Entity<MeetingsPage>, window: &mut Window, cx: &mu
                 manual.language.clone(),
                 manual.loading,
                 manual.error.clone(),
+                manual.icon_images.clone(),
             )
         };
 
-        let header = h_flex()
-            .gap(px(12.))
-            .items_center()
-            .child(
-                div()
-                    .size(px(36.))
-                    .flex_none()
-                    .rounded(px(10.))
-                    .bg(e.accent.opacity(0.12))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(crate::ui::icon(Ico::Sparkles, px(18.), e.accent)),
-            )
-            .child(
-                v_flex()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(e.text)
-                            .child(if has_summary { "选择重新生成模板" } else { "选择总结模板" }),
-                    )
-                    .child(div().text_size(px(12.)).text_color(e.muted).child(if has_summary {
-                        "选择模板和语言后，系统会基于当前转录重新生成总结。"
-                    } else {
-                        "选择模板和语言后，系统会基于当前转录生成总结。"
-                    })),
-            );
+        let header =
+            h_flex()
+                .gap(px(12.))
+                .items_center()
+                .child(
+                    div()
+                        .size(px(36.))
+                        .flex_none()
+                        .rounded(px(10.))
+                        .bg(e.accent.opacity(0.12))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(crate::ui::icon(Ico::Sparkles, px(18.), e.accent)),
+                )
+                .child(
+                    v_flex()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(px(15.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(e.text)
+                                .child(if has_summary {
+                                    "选择重新生成模板"
+                                } else {
+                                    "选择总结模板"
+                                }),
+                        )
+                        .child(div().text_size(px(12.)).text_color(e.muted).child(
+                            if has_summary {
+                                "选择模板和语言后，系统会基于当前转录重新生成总结。"
+                            } else {
+                                "选择模板和语言后，系统会基于当前转录生成总结。"
+                            },
+                        )),
+                );
 
         // A segmented well, like the meeting tabs in the page header.
         let tabs = h_flex()
@@ -374,39 +540,51 @@ fn open_template_dialog(page: Entity<MeetingsPage>, window: &mut Window, cx: &mu
             .border_color(e.border)
             .flex_wrap()
             .children(groups.iter().filter_map(|g| {
-            let id = g.id?;
-            let selected = Some(id) == group;
-            let page = page.clone();
-            let name = if g.name.trim().is_empty() { "未命名".to_string() } else { localized_template_text(&g.name) };
-            Some(
-                div()
-                    .id(("summary-group-tab", id as u64))
-                    .px(px(12.))
-                    .py(px(4.))
-                    .rounded(px(6.))
-                    .text_size(px(12.))
-                    .cursor_pointer()
-                    .when(selected, |this| {
-                        this.bg(e.card)
-                            .shadow_sm()
-                            .text_color(e.text)
-                            .font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .when(!selected, |this| {
-                        this.text_color(e.secondary)
-                            .font_weight(FontWeight::MEDIUM)
-                            .hover(move |s| s.text_color(e.text))
-                    })
-                    .child(name)
-                    .on_click(move |_, _, cx| {
-                        page.update(cx, |this, cx| this.select_summary_group(id, cx));
-                    }),
-            )
-        }));
+                let id = g.id?;
+                let selected = Some(id) == group;
+                let page = page.clone();
+                let name = if g.name.trim().is_empty() {
+                    "未命名".to_string()
+                } else {
+                    g.name.clone()
+                };
+                Some(
+                    div()
+                        .id(("summary-group-tab", id as u64))
+                        .px(px(12.))
+                        .py(px(4.))
+                        .rounded(px(6.))
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .when(selected, |this| {
+                            this.bg(e.card)
+                                .shadow_sm()
+                                .text_color(e.text)
+                                .font_weight(FontWeight::SEMIBOLD)
+                        })
+                        .when(!selected, |this| {
+                            this.text_color(e.secondary)
+                                .font_weight(FontWeight::MEDIUM)
+                                .hover(move |s| s.text_color(e.text))
+                        })
+                        .child(name)
+                        .on_click(move |_, _, cx| {
+                            page.update(cx, |this, cx| this.select_summary_group(id, cx));
+                        }),
+                )
+            }));
 
         let body: AnyElement = if loading {
-            div().py(px(32.)).text_size(px(12.)).text_color(e.muted).child("正在加载模板...").into_any_element()
-        } else if templates.iter().all(|t| t.id.is_none() || t.visible == Some(false)) {
+            div()
+                .py(px(32.))
+                .text_size(px(12.))
+                .text_color(e.muted)
+                .child("正在加载模板...")
+                .into_any_element()
+        } else if templates
+            .iter()
+            .all(|t| t.id.is_none() || t.visible == Some(false))
+        {
             div()
                 .py(px(32.))
                 .text_size(px(12.))
@@ -417,78 +595,100 @@ fn open_template_dialog(page: Entity<MeetingsPage>, window: &mut Window, cx: &mu
             h_flex()
                 .flex_wrap()
                 .gap(px(10.))
-                .children(templates.iter().filter(|t| t.visible != Some(false)).filter_map(|t| {
-                    let id = t.id?;
-                    let selected = Some(id) == template;
-                    let page = page.clone();
-                    let blurb = t.blurb();
-                    let name = if t.name.trim().is_empty() { "未命名模板".to_string() } else { localized_template_text(&t.name) };
-                    let blurb = localized_template_text(&blurb);
-                    Some(
-                        v_flex()
-                            .id(("summary-template-card", id as u64))
-                            .w(px(184.))
-                            .min_h(px(112.))
-                            .gap(px(8.))
-                            .p(px(12.))
-                            .rounded(px(10.))
-                            .border_1()
-                            .cursor_pointer()
-                            .when(selected, |this| {
-                                this.border_color(e.accent).bg(e.accent.opacity(0.08))
-                            })
-                            .when(!selected, |this| {
-                                this.border_color(e.border)
-                                    .bg(e.card)
-                                    .hover(move |s| s.border_color(e.muted))
-                            })
-                            .child(
+                .children(
+                    templates
+                        .iter()
+                        .filter(|t| t.visible != Some(false))
+                        .filter_map(|t| {
+                            let id = t.id?;
+                            let selected = Some(id) == template;
+                            let page = page.clone();
+                            let name = if t.name.trim().is_empty() {
+                                "未命名模板".to_string()
+                            } else {
+                                t.name.clone()
+                            };
+                            let icon_source = t.icon_url().map(str::to_string).or_else(|| {
+                                groups
+                                    .iter()
+                                    .find(|g| g.id == group)
+                                    .and_then(|g| g.image_url.as_deref())
+                                    .map(str::to_string)
+                            });
+                            let cached_icon = icon_source
+                                .as_deref()
+                                .map(icon_url)
+                                .and_then(|url| icon_images.get(&url).cloned());
+                            let has_icon = cached_icon.is_some();
+                            Some(
                                 h_flex()
+                                    .id(("summary-template-card", id as u64))
+                                    .w(px(184.))
+                                    .flex_none()
+                                    .h(px(64.))
+                                    .gap(px(8.))
                                     .items_center()
+                                    .p(px(12.))
+                                    .rounded(px(10.))
+                                    .border_1()
+                                    .cursor_pointer()
+                                    .when(selected, |this| {
+                                        this.border_color(e.accent).bg(e.accent.opacity(0.08))
+                                    })
+                                    .when(!selected, |this| {
+                                        this.border_color(e.border)
+                                            .bg(e.card)
+                                            .hover(move |s| s.border_color(e.muted))
+                                    })
                                     .child(
                                         div()
                                             .size(px(26.))
                                             .rounded(px(7.))
-                                            .bg(if selected { e.accent.opacity(0.16) } else { e.well })
+                                            .bg(if selected {
+                                                e.accent.opacity(0.16)
+                                            } else {
+                                                e.well
+                                            })
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .child(crate::ui::icon(
-                                                Ico::FileText,
-                                                px(14.),
-                                                if selected { e.accent } else { e.secondary },
-                                            )),
+                                            .when_some(cached_icon, |this, image| {
+                                                this.child(img(image).size(px(16.)))
+                                            })
+                                            .when(!has_icon, |this| {
+                                                this.child(crate::ui::icon(
+                                                    Ico::FileText,
+                                                    px(14.),
+                                                    if selected { e.accent } else { e.secondary },
+                                                ))
+                                            }),
                                     )
-                                    .child(div().flex_1())
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(px(13.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(e.text)
+                                            .child(name),
+                                    )
                                     .when(selected, |this| {
-                                        this.child(crate::ui::icon(Ico::CircleCheck, px(16.), e.accent))
+                                        this.child(crate::ui::icon(
+                                            Ico::CircleCheck,
+                                            px(16.),
+                                            e.accent,
+                                        ))
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        page.update(cx, |this, cx| {
+                                            this.manual.template = Some(id);
+                                            this.manual.error = None;
+                                            cx.notify();
+                                        });
                                     }),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(e.text)
-                                    .child(name),
-                            )
-                            .when(!blurb.is_empty(), |this| {
-                                this.child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .line_height(px(16.))
-                                        .text_color(e.muted)
-                                        .child(blurb.split_whitespace().collect::<Vec<_>>().join(" ")),
-                                )
-                            })
-                            .on_click(move |_, _, cx| {
-                                page.update(cx, |this, cx| {
-                                    this.manual.template = Some(id);
-                                    this.manual.error = None;
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                }))
+                        }),
+                )
                 .into_any_element()
         };
 
@@ -503,16 +703,18 @@ fn open_template_dialog(page: Entity<MeetingsPage>, window: &mut Window, cx: &mu
             .dropdown_menu(move |mut menu, _, _| {
                 for (code, label) in LANGUAGES {
                     let page = language_page.clone();
-                    menu = menu.item(PopupMenuItem::new(label).checked(code == current_language).on_click(
-                        move |_, _, cx| {
-                            page.update(cx, |this, cx| {
-                                this.manual.language = code.into();
-                                cx.notify();
-                            });
-                        },
-                    ));
+                    menu = menu.item(
+                        PopupMenuItem::new(label)
+                            .checked(code == current_language)
+                            .on_click(move |_, _, cx| {
+                                page.update(cx, |this, cx| {
+                                    this.manual.language = code.into();
+                                    cx.notify();
+                                });
+                            }),
+                    );
                 }
-                menu
+                menu.max_h(px(360.)).scrollable(true)
             });
 
         let submit_page = page.clone();
@@ -542,7 +744,13 @@ fn open_template_dialog(page: Entity<MeetingsPage>, window: &mut Window, cx: &mu
                     .gap(px(14.))
                     .pt(px(4.))
                     .child(h_flex().child(tabs))
-                    .child(div().id("summary-template-scroll").max_h(px(360.)).overflow_y_scroll().child(body))
+                    .child(
+                        div()
+                            .id("summary-template-scroll")
+                            .max_h(px(360.))
+                            .overflow_y_scroll()
+                            .child(body),
+                    )
                     .when_some(error.filter(|_| !loading), |this, text| {
                         this.child(
                             h_flex()
@@ -563,7 +771,12 @@ fn open_template_dialog(page: Entity<MeetingsPage>, window: &mut Window, cx: &mu
                     .border_color(e.border)
                     .items_center()
                     .gap(px(8.))
-                    .child(div().text_size(px(12.)).text_color(e.muted).child("总结语言"))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(e.muted)
+                            .child("总结语言"),
+                    )
                     .child(language_button)
                     .child(div().flex_1())
                     .child(submit),

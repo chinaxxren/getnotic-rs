@@ -133,8 +133,7 @@ from further use until cleanup succeeds. Exported copies remain where you saved
 them.
 
 Unchanged, app-generated daily journals are withdrawn when you delete their
-sources: a meeting, a meeting's trimmed boundaries, a captured screen or
-capture range, saved agent sessions, or older captures when you apply a shorter
+sources: a meeting, a captured screen or capture range, saved agent sessions, or older captures when you apply a shorter
 retention. Reprocessing a meeting, transcript and action-item edits, saved
 moments, and re-read agent sessions keep the journal, marked out of date, until
 it is regenerated. Scheduled retention is not a deletion for this purpose
@@ -219,7 +218,7 @@ remain in your chosen folders until removed; deleting a meeting does not delete
 its exported note. Disabling these features stops future runs; it does not
 delete those existing copies.
 
-Browser meeting detection checks the Meet document URL and call controls through Accessibility. When the controls cannot be read, it checks whether the call's window and tab are still open by their titles. These transient lifecycle checks do not retain page text, participant names, or pixels, and the call tab's title is kept in memory only. Calendar entries and browser audio alone cannot authorize automatic recording. Reviewed meeting boundaries limit derived transcripts and summaries while preserving original audio.
+Browser meeting detection checks the Meet document URL and call controls through Accessibility. When the controls cannot be read, it checks whether the call's window and tab are still open by their titles. These transient lifecycle checks do not retain page text, participant names, or pixels, and the call tab's title is kept in memory only. Calendar entries and browser audio alone cannot authorize automatic recording.
 
 An authorized browser recording continues when call observation is unavailable,
 including a temporarily missing browser host. It stops when you press Stop or
@@ -236,8 +235,7 @@ reports beside the original tracks. These follow the meeting's deletion rules
 and never bypass exclusions or permission revocation. Complete duplicate audio
 is removed only after the primary file is verified; incomplete recovery keeps
 its surviving sources. Reopening the app can repair existing media but does not
-restart recording from recovery metadata. Reviewed and legacy boundaries stay
-in place until you explicitly rebuild a different range.
+restart recording from recovery metadata.
 
 GetNotic does not read Google Meet participant names or speaking activity.
 Earlier versions offered an off-by-default **Meeting speaker identification**

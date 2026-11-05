@@ -55,7 +55,11 @@ impl LiveSegment {
     }
 
     pub fn display_translation(&self) -> String {
-        append(self.translation.trim(), self.translation_pending.trim(), &self.language)
+        append(
+            self.translation.trim(),
+            self.translation_pending.trim(),
+            &self.language,
+        )
     }
 
     fn finalize(&mut self) {
@@ -100,8 +104,39 @@ pub fn apply(segments: &mut Vec<LiveSegment>, message: &LiveMessage) -> bool {
         last.finalize();
     }
 
+    // The server can emit a revised final for a turn after another speaker's
+    // interim message. Keep that revision on the existing row, as the web
+    // client does, instead of rendering every revision as a new row.
+    if let Some(index) = recent_same_speaker(segments, &speaker, message, text) {
+        let segment = &mut segments[index];
+        let existing = segment.display_text();
+        let normalized_existing = normalize_for_compare(&existing);
+        let normalized_text = normalize_for_compare(text);
+        if !normalized_text.is_empty() && normalized_existing.contains(&normalized_text) {
+            if temp.is_empty() {
+                return false;
+            }
+            segment.pending = temp.to_string();
+            segment.completed = false;
+            return true;
+        }
+        if !normalized_existing.is_empty() && normalized_text.contains(&normalized_existing) {
+            segment.settled = text.to_string();
+            segment.pending = temp.to_string();
+            segment.completed = false;
+            segment.timestamp = message.timestamp.or(segment.timestamp);
+            if !message.language.trim().is_empty() {
+                segment.language = message.language.trim().to_string();
+            }
+            return true;
+        }
+    }
+
     let language = message.language.trim().to_string();
-    match segments.last_mut().filter(|s| !s.completed && s.speaker == speaker) {
+    match segments
+        .last_mut()
+        .filter(|s| !s.completed && s.speaker == speaker)
+    {
         Some(last) => {
             if !temp.is_empty() {
                 last.pending = temp.to_string();
@@ -162,13 +197,58 @@ pub fn apply(segments: &mut Vec<LiveSegment>, message: &LiveMessage) -> bool {
     true
 }
 
+fn recent_same_speaker(
+    segments: &[LiveSegment],
+    speaker: &str,
+    message: &LiveMessage,
+    text: &str,
+) -> Option<usize> {
+    if text.is_empty() {
+        return None;
+    }
+    let timestamp = message.timestamp?;
+    segments
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(index, segment)| {
+            (segment.speaker == speaker
+                && segment.completed
+                && segment
+                    .timestamp
+                    .is_some_and(|at| (at - timestamp).abs() <= MAX_PAIR_DISTANCE_MS)
+                && (normalize_for_compare(&segment.display_text())
+                    .contains(&normalize_for_compare(text))
+                    || normalize_for_compare(text)
+                        .contains(&normalize_for_compare(&segment.display_text()))))
+            .then_some(index)
+        })
+}
+
+fn normalize_for_compare(text: &str) -> String {
+    text.chars()
+        .filter(|c| {
+            !matches!(
+                c,
+                ' ' | '\t' | '\n' | '.' | ',' | '。' | '，' | '！' | '？' | '!' | '?'
+            )
+        })
+        .collect()
+}
+
 /// The segment a translation belongs to (`findTranslationTargetIndex`): the
 /// one holding its utterance id; else the speaker's segment with the same
 /// timestamp; else the nearest within five seconds; without a timestamp,
 /// the speaker's first segment still being translated.
-fn translation_target(segments: &[LiveSegment], speaker: &str, message: &LiveMessage) -> Option<usize> {
+fn translation_target(
+    segments: &[LiveSegment],
+    speaker: &str,
+    message: &LiveMessage,
+) -> Option<usize> {
     if let Some(id) = message.utterance_id.as_deref().filter(|id| !id.is_empty()) {
-        return segments.iter().position(|s| s.utterance_ids.iter().any(|known| known == id));
+        return segments
+            .iter()
+            .position(|s| s.utterance_ids.iter().any(|known| known == id));
     }
     let candidates: Vec<usize> = (0..segments.len())
         .filter(|&i| segments[i].speaker == speaker && !segments[i].display_text().is_empty())
@@ -180,7 +260,10 @@ fn translation_target(segments: &[LiveSegment], speaker: &str, message: &LiveMes
             .find(|&i| !segments[i].completed || segments[i].translation.is_empty())
             .or_else(|| candidates.last().copied());
     };
-    if let Some(&exact) = candidates.iter().find(|&&i| segments[i].timestamp == Some(timestamp)) {
+    if let Some(&exact) = candidates
+        .iter()
+        .find(|&&i| segments[i].timestamp == Some(timestamp))
+    {
         return Some(exact);
     }
     candidates
@@ -253,8 +336,10 @@ fn split_point(text: &str, language: &str) -> Option<usize> {
 }
 
 fn is_abbreviation(before: &str) -> bool {
-    const ABBREVIATIONS: [&str; 15] =
-        ["U.S", "Mr", "Dr", "Ms", "Mrs", "Prof", "Inc", "Ltd", "Co", "vs", "etc", "i.e", "e.g", "Jr", "Sr"];
+    const ABBREVIATIONS: [&str; 15] = [
+        "U.S", "Mr", "Dr", "Ms", "Mrs", "Prof", "Inc", "Ltd", "Co", "vs", "etc", "i.e", "e.g",
+        "Jr", "Sr",
+    ];
     let mut tail = before.chars().rev();
     if let (Some(last), prev) = (tail.next(), tail.next())
         && last.is_ascii_uppercase()
@@ -276,7 +361,12 @@ fn remove_overlap(pending: &str, settled: &str) -> String {
     if settled.contains(pending) {
         return String::new();
     }
-    let bounds: Vec<usize> = pending.char_indices().map(|(i, _)| i).skip(1).chain([pending.len()]).collect();
+    let bounds: Vec<usize> = pending
+        .char_indices()
+        .map(|(i, _)| i)
+        .skip(1)
+        .chain([pending.len()])
+        .collect();
     for &end in bounds.iter().rev() {
         if settled.contains(&pending[..end]) {
             return pending[end..].trim().to_string();
@@ -290,7 +380,12 @@ mod tests {
     use super::*;
 
     fn message(speaker: &str, text: &str, temp: &str) -> LiveMessage {
-        LiveMessage { speaker: speaker.into(), text: text.into(), temp: temp.into(), ..Default::default() }
+        LiveMessage {
+            speaker: speaker.into(),
+            text: text.into(),
+            temp: temp.into(),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -373,5 +468,25 @@ mod tests {
         assert!(segments[0].completed);
         assert!(segments[0].settled.ends_with('。'));
         assert_eq!(segments[1].settled, "剩下的话");
+    }
+
+    #[test]
+    fn revised_turn_updates_old_row_instead_of_duplicating_it() {
+        let mut segments = Vec::new();
+        let mut first = message("1", "真没想到嫁。", "");
+        first.timestamp = Some(1_000.0);
+        apply(&mut segments, &first);
+        let mut second = message("2", "给你竟是这种。", "");
+        second.timestamp = Some(1_500.0);
+        apply(&mut segments, &second);
+        let mut revised = message("1", "真没想到嫁。", "");
+        revised.timestamp = Some(2_000.0);
+        apply(&mut segments, &revised);
+        let mut longer = message("2", "给你竟是这种光景。", "");
+        longer.timestamp = Some(3_000.0);
+        apply(&mut segments, &longer);
+        assert_eq!(segments.len(), 2);
+        assert_eq!(segments[0].display_text(), "真没想到嫁。");
+        assert_eq!(segments[1].display_text(), "给你竟是这种光景。");
     }
 }

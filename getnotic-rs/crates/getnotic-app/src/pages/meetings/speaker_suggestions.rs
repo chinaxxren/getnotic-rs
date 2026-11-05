@@ -8,14 +8,14 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use getnotic_core::calendar::{SpeakerSuggestion, SuggestionSource};
+use getnotic_core::{Meeting, Transcript};
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, canvas, div, px,
 };
-use getnotic_core::calendar::{SpeakerSuggestion, SuggestionSource};
-use getnotic_core::{Meeting, Transcript};
 
 use super::dialogs::NameSpeakerSheet;
 use crate::i18n::h_flex;

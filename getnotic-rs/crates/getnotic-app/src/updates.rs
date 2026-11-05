@@ -21,10 +21,10 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString};
 use getnotic_update::install::{self, Installation, Placement};
 use getnotic_update::package::{self, Package};
 use getnotic_update::{Check, Release, UpdateError, Updater, Version};
+use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString};
 
 use crate::state::{AppData, RecordingState};
 

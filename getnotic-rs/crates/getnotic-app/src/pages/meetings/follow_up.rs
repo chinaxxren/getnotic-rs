@@ -3,6 +3,7 @@
 //! copy it, or save it with the meeting. GetNotic never sends it.
 
 use crate::i18n::h_flex;
+use getnotic_core::{FollowUpDraft, Meeting, MeetingOutcomes};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _, v_flex};
@@ -11,7 +12,6 @@ use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, FontWeight, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
-use getnotic_core::{FollowUpDraft, Meeting, MeetingOutcomes};
 
 use crate::state::{AppData, AppEvent, FollowUpWriting};
 use crate::theme::{LbThemeExt as _, ty};

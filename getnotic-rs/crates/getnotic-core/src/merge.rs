@@ -331,18 +331,12 @@ fn prepare_sources(library: &Library, meetings: &[Meeting]) -> Result<Vec<Source
         if !(raw.is_finite() && raw > 0.0) {
             return Err(MergeError::InvalidDuration(title));
         }
-        let range = meeting.content_range;
-        let start = range.map_or(0.0, |r| r.start).clamp(0.0, raw);
-        let end = range.map_or(raw, |r| r.end).min(raw).max(start);
-        if end <= start {
-            return Err(MergeError::InvalidDuration(title));
-        }
         sources.push(Source {
             meeting: meeting.clone(),
             folder,
-            duration: end - start,
-            start,
-            end,
+            duration: raw,
+            start: 0.0,
+            end: raw,
         });
     }
     if sources.len() < 2 {

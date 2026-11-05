@@ -8,10 +8,21 @@
 //! downloaded. The mind map is read, or generated from the summary when none
 //! exists yet. Every JSON response is `{success, message, data}`.
 
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
+use aliyun_oss::client::OSSClient;
+use aliyun_oss::config::credentials::{Credentials, StaticCredentialsProvider};
+use aliyun_oss::error::{ErrorContext, OssError, OssErrorKind};
+use aliyun_oss::http::client::{HttpClient, HttpRequest, HttpResponse};
+use aliyun_oss::signer::{Signer, SigningRequest, v1::V1Signer};
+use aliyun_oss::types::region::Region;
 use anyhow::{Context, Result, bail};
+use async_trait::async_trait;
 use serde::Deserialize;
+use url::Url;
 
 /// How often a pending job is checked (`AUTO_SUMMARY_POLL_INTERVAL_MS`).
 pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -44,21 +55,77 @@ pub struct SummaryJob {
     pub code: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct MeetingImportTask {
+    #[serde(default)]
+    pub task_id: i64,
+    #[serde(default)]
+    pub meeting_id: Option<i64>,
+    #[serde(default)]
+    pub source_type: String,
+    #[serde(default)]
+    pub source_name: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub current_stage: String,
+    #[serde(default)]
+    pub error_code: String,
+    #[serde(default)]
+    pub post_processing_state: String,
+    #[serde(default)]
+    pub post_processing_reason: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct MeetingImportUploadGrant {
+    pub session_id: String,
+    pub object_key: String,
+    pub endpoint: String,
+    pub bucket: String,
+    pub part_size: u64,
+    pub concurrency: usize,
+    pub credentials: MeetingImportUploadCredentials,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct MeetingImportUploadCredentials {
+    pub access_key_id: String,
+    pub access_key_secret: String,
+    pub security_token: String,
+    pub expiration: String,
+}
+
+#[derive(Default, Deserialize)]
+struct MeetingImportTaskList {
+    #[serde(default)]
+    items: Vec<MeetingImportTask>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JobStatus {
     Idle,
     Pending,
     Success,
     Failed,
+    Cancelled,
 }
 
 impl SummaryJob {
     /// `normalizeSummaryJobStatus`.
     pub fn state(&self) -> JobStatus {
-        match self.status.as_deref().unwrap_or_default().trim().to_uppercase().as_str() {
+        match self
+            .status
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_uppercase()
+            .as_str()
+        {
             "PENDING" | "PROCESSING" | "RETRY_PENDING" => JobStatus::Pending,
             "SUCCESS" => JobStatus::Success,
             "FAILED" => JobStatus::Failed,
+            "CANCELLED" => JobStatus::Cancelled,
             _ => JobStatus::Idle,
         }
     }
@@ -72,13 +139,23 @@ impl SummaryJob {
             .collect::<Vec<_>>()
             .join(" ");
         let lower = raw.to_lowercase();
-        if ["transcription_too_short", "transcript_too_short", "too short", "brief session", "longer meeting", "太短"]
-            .iter()
-            .any(|needle| lower.contains(needle))
+        if [
+            "transcription_too_short",
+            "transcript_too_short",
+            "too short",
+            "brief session",
+            "longer meeting",
+            "太短",
+        ]
+        .iter()
+        .any(|needle| lower.contains(needle))
         {
             return Some("会议内容太短，无法生成总结".into());
         }
-        self.error.clone().map(|e| e.trim().to_string()).filter(|e| !e.is_empty())
+        self.error
+            .clone()
+            .map(|e| e.trim().to_string())
+            .filter(|e| !e.is_empty())
     }
 }
 
@@ -99,6 +176,14 @@ pub struct SummaryGroup {
     #[serde(default)]
     pub group_type: Option<String>,
     #[serde(default)]
+    pub name_key: Option<String>,
+    #[serde(default)]
+    pub image_url: Option<String>,
+    #[serde(default)]
+    pub display_order: Option<i64>,
+    #[serde(default)]
+    pub template_count: Option<i64>,
+    #[serde(default)]
     pub visible: Option<bool>,
 }
 
@@ -115,6 +200,12 @@ pub struct SummaryTemplate {
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
+    pub image_url: Option<String>,
+    #[serde(default)]
+    pub icon_url: Option<String>,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
     pub visible: Option<bool>,
 }
 
@@ -127,6 +218,15 @@ impl SummaryTemplate {
             .unwrap_or_default()
             .trim()
             .to_string()
+    }
+
+    pub fn icon_url(&self) -> Option<&str> {
+        self.image_url
+            .as_deref()
+            .or(self.icon_url.as_deref())
+            .or(self.icon.as_deref())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
     }
 }
 
@@ -147,16 +247,16 @@ const SUMMARY_LANGUAGE: &str = "zh-CN";
 const SUMMARY_TYPE: &str = "meeting";
 
 /// Visible groups in the web page's order (`pickGroupIds`): 课堂 (102) first,
-/// then the others by id, and 最近使用 (0, `virtual_recent`) last.
+/// then 课堂 and the remaining groups by server display order.
 pub fn ordered_groups(groups: &[SummaryGroup]) -> Vec<SummaryGroup> {
     let priority = |g: &SummaryGroup| {
         let name = g.name.trim().to_lowercase();
-        if g.id == Some(102) || name == "lecture" || name == "课堂" {
+        if g.id == Some(0) || g.group_type.as_deref() == Some("virtual_recent") {
             0
-        } else if g.id == Some(0) {
-            2
-        } else {
+        } else if g.id == Some(102) || name == "lecture" || name == "课堂" {
             1
+        } else {
+            2
         }
     };
     let mut visible: Vec<SummaryGroup> = groups
@@ -164,13 +264,22 @@ pub fn ordered_groups(groups: &[SummaryGroup]) -> Vec<SummaryGroup> {
         .filter(|g| g.visible != Some(false) && g.id.is_some())
         .cloned()
         .collect();
-    visible.sort_by_key(|g| (priority(g), g.id.unwrap_or(0)));
+    visible.sort_by_key(|g| {
+        (
+            priority(g),
+            g.display_order.unwrap_or(i64::MAX),
+            g.id.unwrap_or(0),
+        )
+    });
     visible
 }
 
 /// The first visible template (`pickTemplateId`).
 pub fn first_template(templates: &[SummaryTemplate]) -> Option<i64> {
-    templates.iter().find(|t| t.visible != Some(false)).and_then(|t| t.id)
+    templates
+        .iter()
+        .find(|t| t.visible != Some(false))
+        .and_then(|t| t.id)
 }
 
 /// What the summary tab shows.
@@ -194,38 +303,286 @@ pub struct ApiError {
 pub struct SummaryClient {
     base_url: String,
     token: String,
+    agent: ureq::Agent,
 }
 
 impl SummaryClient {
     pub fn new(base_url: &str, token: &str) -> Self {
-        Self { base_url: base_url.trim_end_matches('/').to_string(), token: token.to_string() }
+        let mut config =
+            ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30)));
+        if bypass_server_proxy(base_url) {
+            config = config.proxy(None);
+        }
+        Self {
+            base_url: base_url.trim_end_matches('/').to_string(),
+            token: token.to_string(),
+            agent: ureq::Agent::new_with_config(config.build()),
+        }
     }
 
     fn url(&self, path: &str) -> String {
         format!("{}{path}", self.base_url)
     }
 
+    pub fn create_import_url(&self, url: &str) -> Result<MeetingImportTask, ApiError> {
+        let response = self
+            .agent
+            .post(&self.url("/api2/imports/urls"))
+            .header("Authorization", format!("Bearer {}", self.token))
+            .send_json(serde_json::json!({ "url": url.trim(), "title": "" }))
+            .map_err(http_error)?;
+        let text = response
+            .into_body()
+            .read_to_string()
+            .map_err(|err| ApiError {
+                status: None,
+                message: err.to_string(),
+            })?;
+        envelope_data(&text)
+    }
+
+    pub fn import_task(&self, task_id: i64) -> Result<MeetingImportTask, ApiError> {
+        self.get_json(&format!("/api2/imports/{task_id}"))
+    }
+
+    pub fn import_tasks(&self, limit: usize) -> Result<Vec<MeetingImportTask>, ApiError> {
+        let list: MeetingImportTaskList =
+            self.get_json(&format!("/api2/imports?limit={}", limit.clamp(1, 100)))?;
+        Ok(list.items)
+    }
+
+    pub fn retry_import_task(&self, task_id: i64) -> Result<MeetingImportTask, ApiError> {
+        let response = self
+            .agent
+            .post(&self.url(&format!("/api2/imports/{task_id}/retry")))
+            .header("Authorization", format!("Bearer {}", self.token))
+            .send_empty()
+            .map_err(http_error)?;
+        let text = response
+            .into_body()
+            .read_to_string()
+            .map_err(|err| ApiError {
+                status: None,
+                message: err.to_string(),
+            })?;
+        envelope_data(&text)
+    }
+
+    pub fn create_import_upload_session(
+        &self,
+        filename: &str,
+        content_type: &str,
+        size: u64,
+    ) -> Result<MeetingImportUploadGrant, ApiError> {
+        let response = self
+            .agent
+            .post(&self.url("/api2/imports/upload-sessions"))
+            .header("Authorization", format!("Bearer {}", self.token))
+            .send_json(serde_json::json!({
+                "filename": filename,
+                "content_type": content_type,
+                "size": size,
+            }))
+            .map_err(http_error)?;
+        let text = response
+            .into_body()
+            .read_to_string()
+            .map_err(|err| ApiError {
+                status: None,
+                message: err.to_string(),
+            })?;
+        envelope_data(&text)
+    }
+
+    pub fn refresh_import_upload_session(
+        &self,
+        session_id: &str,
+    ) -> Result<MeetingImportUploadGrant, ApiError> {
+        let response = self
+            .agent
+            .post(&self.url(&format!(
+                "/api2/imports/upload-sessions/{session_id}/refresh"
+            )))
+            .header("Authorization", format!("Bearer {}", self.token))
+            .send_empty()
+            .map_err(http_error)?;
+        let text = response
+            .into_body()
+            .read_to_string()
+            .map_err(|err| ApiError {
+                status: None,
+                message: err.to_string(),
+            })?;
+        envelope_data(&text)
+    }
+
+    pub fn complete_import_upload_session(
+        &self,
+        session_id: &str,
+    ) -> Result<MeetingImportTask, ApiError> {
+        let response = self
+            .agent
+            .post(&self.url(&format!(
+                "/api2/imports/upload-sessions/{session_id}/complete"
+            )))
+            .header("Authorization", format!("Bearer {}", self.token))
+            .send_empty()
+            .map_err(http_error)?;
+        let text = response
+            .into_body()
+            .read_to_string()
+            .map_err(|err| ApiError {
+                status: None,
+                message: err.to_string(),
+            })?;
+        envelope_data(&text)
+    }
+
+    /// Uses the same upload-session → OSS multipart → task workflow as the Web client.
+    pub fn upload_import_file(
+        &self,
+        path: &Path,
+        content_type: &str,
+        mut on_progress: impl FnMut(f32),
+    ) -> Result<MeetingImportTask> {
+        let size = std::fs::metadata(path)?.len();
+        let filename = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("recording");
+        let mut grant = self
+            .create_import_upload_session(filename, content_type, size)
+            .map_err(anyhow::Error::from)
+            .context("requesting import upload session")?;
+        let file = std::fs::File::open(path)?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?;
+        runtime.block_on(async {
+            let client = oss_client(&grant)?;
+            let bucket = client.bucket(grant.bucket.clone())?;
+            let upload_id = bucket
+                .initiate_multipart_upload(grant.object_key.clone())?
+                .content_type(content_type)
+                .send()
+                .await
+                .context("starting OSS multipart upload")?
+                .upload_id;
+            let result =
+                upload_oss_parts(file, size, &mut grant, &upload_id, self, &mut on_progress)
+                    .await
+                    .context("uploading OSS multipart parts");
+            let parts = match result {
+                Ok(parts) => parts,
+                Err(error) => {
+                    if let Ok(client) = oss_client(&grant)
+                        && let Ok(bucket) = client.bucket(grant.bucket.clone())
+                    {
+                        if let Ok(abort) =
+                            bucket.abort_multipart_upload(grant.object_key.clone(), upload_id)
+                        {
+                            let _ = abort.send().await;
+                        }
+                    }
+                    return Err(error);
+                }
+            };
+            let client = oss_client(&grant)?;
+            let bucket = client.bucket(grant.bucket.clone())?;
+            let mut complete =
+                bucket.complete_multipart_upload(grant.object_key.clone(), upload_id)?;
+            for part in parts {
+                complete = complete.part(part.number as i32, part.etag);
+            }
+            complete
+                .send()
+                .await
+                .context("completing OSS multipart upload")?;
+            Ok::<_, anyhow::Error>(())
+        })?;
+        log::info!("recording upload: submitting completed OSS upload");
+        let task = self
+            .complete_import_upload_session(&grant.session_id)
+            .map_err(anyhow::Error::from)
+            .or_else(|error| {
+                if error
+                    .downcast_ref::<ApiError>()
+                    .is_some_and(|error| error.status.is_none())
+                {
+                    self.complete_import_upload_session(&grant.session_id)
+                        .map_err(anyhow::Error::from)
+                        .context("retrying import upload session completion")
+                } else {
+                    Err(error)
+                }
+            })
+            .context("completing import upload session")?;
+        log::info!(
+            "recording upload: import task created task={} status={} stage={} error_code={}",
+            task.task_id,
+            task.status,
+            task.current_stage,
+            task.error_code,
+        );
+        on_progress(100.);
+        Ok(task)
+    }
+
     /// Template groups, with recently used ones
     /// (`/api2/summary/groups?include_recent=true&recent_limit=5`).
     pub fn groups(&self) -> Result<Vec<SummaryGroup>, ApiError> {
-        let list: GroupList = self.get_json("/api2/summary/groups?include_recent=true&recent_limit=5")?;
+        self.groups_for_language("zh-CN")
+    }
+
+    pub fn groups_for_language(
+        &self,
+        accept_language: &str,
+    ) -> Result<Vec<SummaryGroup>, ApiError> {
+        let list: GroupList = self.get_json_with_language(
+            "/api2/summary/groups?include_recent=true&recent_limit=5",
+            accept_language,
+        )?;
         Ok(ordered_groups(&list.groups))
     }
 
     /// Up to 20 templates of a group (`/api2/summary/templates/{id}?limit=20`).
     pub fn templates(&self, group_id: i64) -> Result<Vec<SummaryTemplate>, ApiError> {
-        let list: TemplateList = self.get_json(&format!("/api2/summary/templates/{group_id}?limit=20"))?;
+        self.templates_for_language(group_id, "zh-CN")
+    }
+
+    pub fn templates_for_language(
+        &self,
+        group_id: i64,
+        accept_language: &str,
+    ) -> Result<Vec<SummaryTemplate>, ApiError> {
+        let list: TemplateList = self.get_json_with_language(
+            &format!("/api2/summary/templates/{group_id}?limit=20"),
+            accept_language,
+        )?;
         Ok(list.templates)
     }
 
     /// Asks the server to write a summary with `template_id`
     /// (`POST /api2/summary/submit`); `regenerate` replaces an existing one.
-    pub fn submit(&self, meeting_id: &str, template_id: i64, language: &str, regenerate: bool) -> Result<(), ApiError> {
-        let language = if language.trim().is_empty() { SUMMARY_LANGUAGE } else { language.trim() };
-        let meeting: i64 = check_id(meeting_id)?
-            .parse()
-            .map_err(|_| ApiError { status: None, message: "invalid GetNotic meeting id".into() })?;
-        let response = ureq::post(&self.url("/api2/summary/submit"))
+    pub fn submit(
+        &self,
+        meeting_id: &str,
+        template_id: i64,
+        language: &str,
+        regenerate: bool,
+    ) -> Result<(), ApiError> {
+        let language = if language.trim().is_empty() {
+            SUMMARY_LANGUAGE
+        } else {
+            language.trim()
+        };
+        let meeting: i64 = check_id(meeting_id)?.parse().map_err(|_| ApiError {
+            status: None,
+            message: "invalid GetNotic meeting id".into(),
+        })?;
+        let response = self
+            .agent
+            .post(&self.url("/api2/summary/submit"))
             .header("Authorization", format!("Bearer {}", self.token))
             .send_json(serde_json::json!({
                 "meetingId": meeting,
@@ -235,16 +592,43 @@ impl SummaryClient {
                 "regenerate": regenerate,
             }))
             .map_err(http_error)?;
-        let text = response.into_body().read_to_string().map_err(|e| ApiError { status: None, message: e.to_string() })?;
+        let text = response
+            .into_body()
+            .read_to_string()
+            .map_err(|e| ApiError {
+                status: None,
+                message: e.to_string(),
+            })?;
         envelope_data::<serde_json::Value>(&text).map(|_| ())
     }
 
-    fn get_json<T: serde::de::DeserializeOwned + Default>(&self, path: &str) -> Result<T, ApiError> {
-        let response = ureq::get(&self.url(path))
-            .header("Authorization", format!("Bearer {}", self.token))
-            .call()
-            .map_err(http_error)?;
-        let text = response.into_body().read_to_string().map_err(|e| ApiError { status: None, message: e.to_string() })?;
+    fn get_json<T: serde::de::DeserializeOwned + Default>(
+        &self,
+        path: &str,
+    ) -> Result<T, ApiError> {
+        self.get_json_with_language(path, "")
+    }
+
+    fn get_json_with_language<T: serde::de::DeserializeOwned + Default>(
+        &self,
+        path: &str,
+        accept_language: &str,
+    ) -> Result<T, ApiError> {
+        let mut request = self
+            .agent
+            .get(&self.url(path))
+            .header("Authorization", format!("Bearer {}", self.token));
+        if !accept_language.trim().is_empty() {
+            request = request.header("Accept-Language", accept_language.trim());
+        }
+        let response = request.call().map_err(http_error)?;
+        let text = response
+            .into_body()
+            .read_to_string()
+            .map_err(|e| ApiError {
+                status: None,
+                message: e.to_string(),
+            })?;
         envelope_data(&text)
     }
 
@@ -257,12 +641,20 @@ impl SummaryClient {
     }
 
     pub fn job(&self, job_id: &str) -> Result<SummaryJob, ApiError> {
-        self.get_json(&format!("/api2/summaries/summary/jobs/{}", check_id(job_id)?))
+        self.get_json(&format!(
+            "/api2/summaries/summary/jobs/{}",
+            check_id(job_id)?
+        ))
     }
 
     /// The newest summary Markdown; `None` when the server has none (404).
     pub fn download(&self, meeting_id: &str) -> Result<Option<String>, ApiError> {
-        let result = ureq::get(&self.url(&format!("/api2/summaries/summary/download/{}", check_id(meeting_id)?)))
+        let result = self
+            .agent
+            .get(&self.url(&format!(
+                "/api2/summaries/summary/download/{}",
+                check_id(meeting_id)?
+            )))
             .header("Authorization", format!("Bearer {}", self.token))
             .call();
         match result {
@@ -272,7 +664,10 @@ impl SummaryClient {
                     .with_config()
                     .limit(16 * 1024 * 1024)
                     .read_to_string()
-                    .map_err(|e| ApiError { status: None, message: e.to_string() })?;
+                    .map_err(|e| ApiError {
+                        status: None,
+                        message: e.to_string(),
+                    })?;
                 Ok(Some(text.trim().to_string()).filter(|t| !t.is_empty()))
             }
             Err(ureq::Error::StatusCode(404)) => Ok(None),
@@ -310,7 +705,9 @@ impl SummaryClient {
             _ => job,
         };
         match job.state() {
-            JobStatus::Failed => SummaryState::Failed(job.error_message().unwrap_or_else(|| "总结生成失败".into())),
+            JobStatus::Failed | JobStatus::Cancelled => {
+                SummaryState::Failed(job.error_message().unwrap_or_else(|| "总结生成失败".into()))
+            }
             JobStatus::Pending => SummaryState::Failed("总结生成超时，请稍后再打开".into()),
             _ => self.downloaded(meeting_id),
         }
@@ -337,8 +734,14 @@ impl SummaryClient {
 
     /// The saved mind map; `None` when it was not generated yet (404).
     pub fn mindmap(&self, meeting_id: &str) -> Result<Option<String>, ApiError> {
-        match self.get_json::<MindmapData>(&format!("/api2/summaries/summary/mindmap/{}", check_id(meeting_id)?)) {
-            Ok(data) => Ok(data.mindmap_markdown.map(|m| m.trim().to_string()).filter(|m| !m.is_empty())),
+        match self.get_json::<MindmapData>(&format!(
+            "/api2/summaries/summary/mindmap/{}",
+            check_id(meeting_id)?
+        )) {
+            Ok(data) => Ok(data
+                .mindmap_markdown
+                .map(|m| m.trim().to_string())
+                .filter(|m| !m.is_empty())),
             Err(err) if err.status == Some(404) => Ok(None),
             Err(err) => Err(err),
         }
@@ -346,35 +749,251 @@ impl SummaryClient {
 
     /// Generates the mind map from the summary (`POST …/mindmap`).
     pub fn generate_mindmap(&self, meeting_id: &str) -> Result<String, ApiError> {
-        let id: u64 = check_id(meeting_id)?
-            .parse()
-            .map_err(|_| ApiError { status: None, message: "invalid GetNotic meeting id".into() })?;
-        let response = ureq::post(&self.url("/api2/summaries/summary/mindmap"))
+        let id: u64 = check_id(meeting_id)?.parse().map_err(|_| ApiError {
+            status: None,
+            message: "invalid GetNotic meeting id".into(),
+        })?;
+        let response = self
+            .agent
+            .post(&self.url("/api2/summaries/summary/mindmap"))
             .header("Authorization", format!("Bearer {}", self.token))
             .send_json(serde_json::json!({ "meeting_id": id, "source_file_name": "" }))
             .map_err(http_error)?;
-        let text = response.into_body().read_to_string().map_err(|e| ApiError { status: None, message: e.to_string() })?;
+        let text = response
+            .into_body()
+            .read_to_string()
+            .map_err(|e| ApiError {
+                status: None,
+                message: e.to_string(),
+            })?;
         let data: MindmapData = envelope_data(&text)?;
         data.mindmap_markdown
             .map(|m| m.trim().to_string())
             .filter(|m| !m.is_empty())
-            .ok_or_else(|| ApiError { status: None, message: "思维导图生成结果为空".into() })
+            .ok_or_else(|| ApiError {
+                status: None,
+                message: "思维导图生成结果为空".into(),
+            })
+    }
+}
+
+fn bypass_server_proxy(base_url: &str) -> bool {
+    getnotic_core::access::is_loopback_url(base_url)
+        || getnotic_core::access::is_private_network_url(base_url)
+}
+
+#[derive(Clone, Debug)]
+struct UploadedPart {
+    number: u32,
+    etag: String,
+}
+
+async fn upload_oss_parts(
+    mut file: File,
+    size: u64,
+    grant: &mut MeetingImportUploadGrant,
+    upload_id: &str,
+    api: &SummaryClient,
+    on_progress: &mut dyn FnMut(f32),
+) -> Result<Vec<UploadedPart>> {
+    anyhow::ensure!(grant.part_size > 0, "OSS returned an invalid part size");
+    let part_size = grant.part_size;
+    let total = size.div_ceil(part_size).max(1);
+    anyhow::ensure!(total <= 10_000, "file exceeds OSS multipart limit");
+    let concurrency = grant.concurrency.clamp(1, 8);
+    let mut uploaded = Vec::with_capacity(total as usize);
+    let mut completed = 0u64;
+    let mut number = 1u32;
+    while number as u64 <= total {
+        if let Ok(expiration) = chrono::DateTime::parse_from_rfc3339(&grant.credentials.expiration)
+            && expiration.timestamp() <= chrono::Utc::now().timestamp() + 120
+        {
+            let refreshed = api.refresh_import_upload_session(&grant.session_id)?;
+            anyhow::ensure!(
+                refreshed.object_key == grant.object_key && refreshed.bucket == grant.bucket,
+                "OSS upload session changed while refreshing credentials"
+            );
+            *grant = refreshed;
+        }
+        let client = oss_client(grant)?;
+        let mut tasks = tokio::task::JoinSet::new();
+        let batch_end = (number as u64 + concurrency as u64 - 1).min(total);
+        while number as u64 <= batch_end {
+            let len = part_size.min(size.saturating_sub((number as u64 - 1) * part_size)) as usize;
+            let mut bytes = vec![0; len];
+            file.read_exact(&mut bytes)?;
+            let task_client = client.clone();
+            let bucket_name = grant.bucket.clone();
+            let key = grant.object_key.clone();
+            let upload_id = upload_id.to_string();
+            let part_number = number;
+            tasks.spawn(async move {
+                let bucket = task_client.bucket(bucket_name)?;
+                let mut last = None;
+                for attempt in 0..3 {
+                    match bucket
+                        .upload_part(key.clone(), upload_id.clone(), part_number)?
+                        .body(bytes.clone())
+                        .send()
+                        .await
+                    {
+                        Ok(part) => {
+                            return Ok::<_, anyhow::Error>((part_number, part.etag, len as u64));
+                        }
+                        Err(error) => {
+                            last = Some(anyhow::Error::from(error));
+                            if attempt < 2 {
+                                tokio::time::sleep(Duration::from_millis(250 * (attempt + 1)))
+                                    .await;
+                            }
+                        }
+                    }
+                }
+                Err(last.unwrap_or_else(|| anyhow::anyhow!("OSS part upload failed")))
+            });
+            number += 1;
+        }
+        while let Some(result) = tasks.join_next().await {
+            let (number, etag, bytes) = result.context("OSS upload worker failed")??;
+            uploaded.push(UploadedPart { number, etag });
+            completed += bytes;
+            on_progress(
+                (completed as f32 / size.max(1) as f32 * 100.)
+                    .round()
+                    .min(99.),
+            );
+        }
+    }
+    uploaded.sort_by_key(|part| part.number);
+    Ok(uploaded)
+}
+
+fn oss_client(grant: &MeetingImportUploadGrant) -> Result<OSSClient> {
+    let endpoint = if grant.endpoint.contains("://") {
+        grant.endpoint.clone()
+    } else {
+        format!("https://{}", grant.endpoint)
+    };
+    let endpoint_url = Url::parse(&endpoint).context("invalid OSS endpoint")?;
+    anyhow::ensure!(
+        endpoint_url.scheme() == "https",
+        "OSS endpoint must use HTTPS"
+    );
+    anyhow::ensure!(
+        endpoint_url.path() == "/" && endpoint_url.query().is_none(),
+        "OSS endpoint must be a host URL"
+    );
+    let host = endpoint_url
+        .host_str()
+        .context("OSS endpoint has no host")?;
+    let region = host
+        .strip_prefix("oss-")
+        .and_then(|name| name.split('.').next())
+        .unwrap_or("custom");
+    let mut credentials = Credentials::builder()
+        .access_key_id(grant.credentials.access_key_id.clone())
+        .access_key_secret(grant.credentials.access_key_secret.clone());
+    if !grant.credentials.security_token.is_empty() {
+        credentials = credentials.security_token(grant.credentials.security_token.clone());
+    }
+    Ok(OSSClient::builder()
+        .region(Region::custom(host, region))
+        .credentials_provider(StaticCredentialsProvider::new(credentials.build()?))
+        .http_client(TunOssHttpClient::new()?)
+        .signer(StsSigner)
+        .endpoint(host)
+        .build()?)
+}
+
+struct StsSigner;
+
+struct TunOssHttpClient(reqwest::Client);
+
+impl TunOssHttpClient {
+    fn new() -> aliyun_oss::error::Result<Self> {
+        reqwest::Client::builder()
+            .no_proxy()
+            .http1_only()
+            .timeout(Duration::from_secs(60))
+            .build()
+            .map(Self)
+            .map_err(|error| OssError {
+                kind: OssErrorKind::ConfigError,
+                context: Box::new(ErrorContext {
+                    operation: Some("create OSS HTTP client".into()),
+                    ..Default::default()
+                }),
+                source: Some(Box::new(error)),
+            })
+    }
+}
+
+#[async_trait]
+impl HttpClient for TunOssHttpClient {
+    async fn send(&self, request: HttpRequest) -> aliyun_oss::error::Result<HttpResponse> {
+        let mut outgoing = self.0.request(request.method, &request.uri);
+        for (name, value) in request.headers.iter() {
+            outgoing = outgoing.header(name, value);
+        }
+        if let Some(body) = request.body {
+            outgoing = outgoing.body(body);
+        }
+        let response = outgoing.send().await.map_err(OssError::transport)?;
+        let status = response.status();
+        let headers = response.headers().clone();
+        let body = response.bytes().await.map_err(OssError::transport)?;
+        Ok(HttpResponse {
+            status,
+            headers,
+            body,
+        })
+    }
+}
+
+impl Signer for StsSigner {
+    fn sign(
+        &self,
+        request: &mut SigningRequest,
+        credentials: &Credentials,
+    ) -> aliyun_oss::error::Result<()> {
+        if let Some(token) = credentials.security_token() {
+            request
+                .headers
+                .push(("x-oss-security-token".into(), token.to_string()));
+        }
+        <V1Signer as Signer>::sign(&V1Signer, request, credentials)
     }
 }
 
 fn check_id(id: &str) -> Result<&str, ApiError> {
     let id = id.trim();
-    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-        return Err(ApiError { status: None, message: "invalid GetNotic id".into() });
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(ApiError {
+            status: None,
+            message: "invalid GetNotic id".into(),
+        });
     }
     Ok(id)
 }
 
 fn http_error(err: ureq::Error) -> ApiError {
     match err {
-        ureq::Error::StatusCode(401) => ApiError { status: Some(401), message: "登录已过期，请重新登录".into() },
-        ureq::Error::StatusCode(code) => ApiError { status: Some(code), message: format!("请求失败（HTTP {code}）") },
-        other => ApiError { status: None, message: other.to_string() },
+        ureq::Error::StatusCode(401) => ApiError {
+            status: Some(401),
+            message: "登录已过期，请重新登录".into(),
+        },
+        ureq::Error::StatusCode(code) => ApiError {
+            status: Some(code),
+            message: format!("请求失败（HTTP {code}）"),
+        },
+        other => ApiError {
+            status: None,
+            message: other.to_string(),
+        },
     }
 }
 
@@ -382,10 +1001,19 @@ fn http_error(err: ureq::Error) -> ApiError {
 fn envelope_data<T: serde::de::DeserializeOwned + Default>(text: &str) -> Result<T, ApiError> {
     let envelope: Envelope<T> = serde_json::from_str(text)
         .context("decoding GetNotic response")
-        .map_err(|e| ApiError { status: None, message: format!("{e:#}") })?;
+        .map_err(|e| ApiError {
+            status: None,
+            message: format!("{e:#}"),
+        })?;
     if !envelope.success {
-        let message = envelope.message.map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
-        return Err(ApiError { status: None, message: message.unwrap_or_else(|| "请求失败".into()) });
+        let message = envelope
+            .message
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty());
+        return Err(ApiError {
+            status: None,
+            message: message.unwrap_or_else(|| "请求失败".into()),
+        });
     }
     Ok(envelope.data.unwrap_or_default())
 }
@@ -424,13 +1052,29 @@ pub fn parse_mindmap(markdown: &str) -> Result<MindmapNode> {
         }
         while stack.len() > 1 && stack.last().is_some_and(|(d, _)| *d >= depth) {
             let (_, node) = stack.pop().expect("stack has a node");
-            stack.last_mut().expect("root remains").1.children.push(node);
+            stack
+                .last_mut()
+                .expect("root remains")
+                .1
+                .children
+                .push(node);
         }
-        stack.push((depth, MindmapNode { text, children: Vec::new() }));
+        stack.push((
+            depth,
+            MindmapNode {
+                text,
+                children: Vec::new(),
+            },
+        ));
     }
     while stack.len() > 1 {
         let (_, node) = stack.pop().expect("stack has a node");
-        stack.last_mut().expect("root remains").1.children.push(node);
+        stack
+            .last_mut()
+            .expect("root remains")
+            .1
+            .children
+            .push(node);
     }
     let mut root = stack.pop().map(|(_, n)| n).unwrap_or_default();
     if root.children.is_empty() {
@@ -448,15 +1092,88 @@ mod tests {
     use super::*;
 
     #[test]
+    fn local_server_addresses_bypass_environment_proxy() {
+        assert!(bypass_server_proxy("http://127.0.0.1:3000"));
+        assert!(bypass_server_proxy("http://192.168.1.106:3000"));
+        assert!(bypass_server_proxy("http://getnotic.local:3000"));
+        assert!(!bypass_server_proxy("https://api.getnotic.com"));
+    }
+
+    #[test]
+    fn sts_signer_sends_and_signs_the_security_token() {
+        let credentials = Credentials::builder()
+            .access_key_id("test-ak")
+            .access_key_secret("test-sk")
+            .security_token("test-sts")
+            .build()
+            .unwrap();
+        let mut request = SigningRequest {
+            method: "PUT".into(),
+            uri: "/bucket/object".into(),
+            region: "cn-hangzhou".into(),
+            query_params: vec![("partNumber".into(), "1".into())],
+            headers: vec![("content-md5".into(), "hash".into())],
+            timestamp: "20261104T000000Z".into(),
+        };
+
+        StsSigner.sign(&mut request, &credentials).unwrap();
+
+        assert!(
+            request
+                .headers
+                .iter()
+                .any(|(name, value)| { name == "x-oss-security-token" && value == "test-sts" })
+        );
+        let signed_with_sts = request
+            .headers
+            .iter()
+            .find(|(name, _)| name == "Authorization")
+            .unwrap()
+            .1
+            .clone();
+        let without_sts = Credentials::builder()
+            .access_key_id("test-ak")
+            .access_key_secret("test-sk")
+            .build()
+            .unwrap();
+        let mut request_without_sts = SigningRequest {
+            method: "PUT".into(),
+            uri: "/bucket/object".into(),
+            region: "cn-hangzhou".into(),
+            query_params: vec![("partNumber".into(), "1".into())],
+            headers: vec![("content-md5".into(), "hash".into())],
+            timestamp: "20261104T000000Z".into(),
+        };
+        <V1Signer as Signer>::sign(&V1Signer, &mut request_without_sts, &without_sts).unwrap();
+        let signed_without_sts = request_without_sts
+            .headers
+            .iter()
+            .find(|(name, _)| name == "Authorization")
+            .unwrap()
+            .1
+            .clone();
+        assert_ne!(signed_with_sts, signed_without_sts);
+    }
+
+    #[test]
     fn job_status_and_errors_read_like_the_web_page() {
-        let job = |status: &str| SummaryJob { status: Some(status.into()), ..Default::default() };
+        let job = |status: &str| SummaryJob {
+            status: Some(status.into()),
+            ..Default::default()
+        };
         assert_eq!(job("processing").state(), JobStatus::Pending);
         assert_eq!(job("RETRY_PENDING").state(), JobStatus::Pending);
         assert_eq!(job("SUCCESS").state(), JobStatus::Success);
         assert_eq!(job("failed").state(), JobStatus::Failed);
         assert_eq!(job("").state(), JobStatus::Idle);
-        let short = SummaryJob { error_code: Some("TRANSCRIPTION_TOO_SHORT".into()), ..Default::default() };
-        assert_eq!(short.error_message().as_deref(), Some("会议内容太短，无法生成总结"));
+        let short = SummaryJob {
+            error_code: Some("TRANSCRIPTION_TOO_SHORT".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            short.error_message().as_deref(),
+            Some("会议内容太短，无法生成总结")
+        );
     }
 
     #[test]
@@ -469,8 +1186,18 @@ mod tests {
     }
 
     #[test]
+    fn import_task_accepts_omitted_empty_fields() {
+        let task: MeetingImportTask =
+            envelope_data(r#"{"success":true,"data":{"task_id":42,"status":"pending"}}"#).unwrap();
+        assert_eq!(task.task_id, 42);
+        assert_eq!(task.error_code, "");
+        assert_eq!(task.post_processing_reason, "");
+    }
+
+    #[test]
     fn mindmap_markdown_becomes_a_tree() {
-        let root = parse_mindmap("# 会议\n## 议题一\n- 要点 A\n  - 细节\n- 要点 B\n## 议题二\n").unwrap();
+        let root =
+            parse_mindmap("# 会议\n## 议题一\n- 要点 A\n  - 细节\n- 要点 B\n## 议题二\n").unwrap();
         assert_eq!(root.text, "会议");
         assert_eq!(root.children.len(), 2);
         assert_eq!(root.children[0].children.len(), 2);
@@ -487,15 +1214,35 @@ mod tests {
 
     #[test]
     fn groups_order_like_the_web_page_and_the_first_visible_template_wins() {
-        let group = |id: i64, name: &str| SummaryGroup { id: Some(id), name: name.into(), ..Default::default() };
-        let hidden = SummaryGroup { visible: Some(false), ..group(5, "隐藏") };
-        let order: Vec<i64> = ordered_groups(&[group(0, "最近使用"), group(7, "会议"), hidden, group(102, "课堂"), group(3, "访谈")])
-            .iter()
-            .filter_map(|g| g.id)
-            .collect();
-        assert_eq!(order, vec![102, 3, 7, 0]);
-        let template = |id: i64, visible: Option<bool>| SummaryTemplate { id: Some(id), visible, ..Default::default() };
-        assert_eq!(first_template(&[template(1, Some(false)), template(2, None)]), Some(2));
+        let group = |id: i64, name: &str| SummaryGroup {
+            id: Some(id),
+            name: name.into(),
+            ..Default::default()
+        };
+        let hidden = SummaryGroup {
+            visible: Some(false),
+            ..group(5, "隐藏")
+        };
+        let order: Vec<i64> = ordered_groups(&[
+            group(0, "最近使用"),
+            group(7, "会议"),
+            hidden,
+            group(102, "课堂"),
+            group(3, "访谈"),
+        ])
+        .iter()
+        .filter_map(|g| g.id)
+        .collect();
+        assert_eq!(order, vec![0, 102, 3, 7]);
+        let template = |id: i64, visible: Option<bool>| SummaryTemplate {
+            id: Some(id),
+            visible,
+            ..Default::default()
+        };
+        assert_eq!(
+            first_template(&[template(1, Some(false)), template(2, None)]),
+            Some(2)
+        );
         assert_eq!(first_template(&[]), None);
     }
 }

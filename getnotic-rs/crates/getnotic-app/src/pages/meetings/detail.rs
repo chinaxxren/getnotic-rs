@@ -2,6 +2,7 @@
 //! Notes and Review tabs (the Transcript tab is in `transcript.rs`).
 
 use crate::i18n::h_flex;
+use getnotic_core::ActionStatus;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -12,11 +13,10 @@ use gpui_kit::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Window, div, px, white,
 };
-use getnotic_core::ActionStatus;
 
+use super::MeetingsPage;
 use super::dialogs::{CorrectionSheet, NameSpeakerSheet};
 use super::model::{self, MeetingAction, MeetingDoc};
-use super::MeetingsPage;
 use crate::state::{MeetingTab, ProcessingStage};
 use crate::theme::{LbThemeExt as _, metric, ty};
 use crate::ui::{self, Ico, action_row};
@@ -94,23 +94,23 @@ impl MeetingsPage {
                 .into_any_element()
         } else {
             div()
-            .id("meeting-scroll")
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .overflow_y_scrollbar()
-            .child(
-                v_flex()
-                    .w_full()
-                    .px(px(40.))
-                    .pt(px(40.))
-                    .pb(px(56.))
-                    .gap(px(20.))
-                    .children(self.render_status(&doc, cx))
-                    .child(body),
-            )
-            .into_any_element()
+                .id("meeting-scroll")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .overflow_y_scrollbar()
+                .child(
+                    v_flex()
+                        .w_full()
+                        .px(px(40.))
+                        .pt(px(40.))
+                        .pb(px(56.))
+                        .gap(px(20.))
+                        .children(self.render_status(&doc, cx))
+                        .child(body),
+                )
+                .into_any_element()
         };
 
         v_flex()
@@ -345,13 +345,11 @@ impl MeetingsPage {
                             .child(div().flex_1().min_w_0().child(stage_label(&stage))),
                     )
                     .when_some(button, |this, (label, id)| {
-                        this.child(
-                            h_flex().pl(px(22.)).child(
-                                Button::new(id).outline().small().label(label).on_click(
-                                    cx.listener(|this, _, _, cx| this.process(true, true, cx)),
-                                ),
+                        this.child(h_flex().pl(px(22.)).child(
+                            Button::new(id).outline().small().label(label).on_click(
+                                cx.listener(|this, _, _, cx| this.process(true, true, cx)),
                             ),
-                        )
+                        ))
                     })
                     .into_any_element(),
             );

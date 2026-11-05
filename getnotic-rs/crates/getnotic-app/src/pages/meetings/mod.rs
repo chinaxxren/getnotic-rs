@@ -9,10 +9,11 @@ mod follow_up;
 mod history;
 pub(crate) mod list;
 mod live;
-pub mod model;
-mod mindmap;
 mod manual_summary;
+mod mindmap;
+pub mod model;
 mod official;
+mod pdf;
 mod playback;
 mod speaker_suggestions;
 mod transcript;
@@ -22,6 +23,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use crate::i18n::h_flex;
+use getnotic_core::{ActionStatus, Meeting};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -32,7 +34,6 @@ use gpui_kit::{
     SharedString, Styled as _, Subscription, Task, Window, anchored, canvas, deferred, div, point,
     px,
 };
-use getnotic_core::{ActionStatus, Meeting};
 use uuid::Uuid;
 
 use self::model::MeetingDoc;
@@ -151,15 +152,16 @@ pub struct MeetingsPage {
     tick: Option<Task<()>>,
     /// The meeting list page, starting at 1.
     history_page: usize,
+    /// Titles returned by the GetNotic meetings API, keyed by server meeting ID.
+    remote_titles: Option<std::collections::HashMap<String, String>>,
+    remote_titles_loading: bool,
     _subscriptions: Vec<Subscription>,
 }
 
 impl MeetingsPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let data = AppData::global(cx);
-        let search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("搜索会议记录...")
-        });
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索我的笔记..."));
         let find_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(crate::i18n::placeholder(
                 "Search Transcript",
@@ -293,6 +295,8 @@ impl MeetingsPage {
             page_bounds: Rc::new(Cell::new(None)),
             tick: None,
             history_page: 1,
+            remote_titles: None,
+            remote_titles_loading: false,
             _subscriptions: subscriptions,
         };
         this.on_data_changed(window, cx);
@@ -303,9 +307,9 @@ impl MeetingsPage {
 
     /// Applies navigation requests and reloads after library changes.
     fn on_data_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let show_list = self
-            .data
-            .update(cx, |data, _| std::mem::take(&mut data.meeting_list_requested));
+        let show_list = self.data.update(cx, |data, _| {
+            std::mem::take(&mut data.meeting_list_requested)
+        });
         if show_list && self.selected.is_some() {
             self.flush_notes(cx);
             self.stop_playback();
@@ -833,10 +837,19 @@ impl MeetingsPage {
 
     fn export_markdown(&mut self, cx: &mut Context<Self>) {
         let Some(doc) = self.doc.clone() else { return };
-        let markdown = model::meeting_markdown(&doc);
+        let Some((_, content)) = self.selected_tab_content() else {
+            return;
+        };
+        let markdown = format!("# {}\n\n{}", doc.meeting.display_title(), content);
+        let suffix = match self.shown_tab() {
+            0 => "transcript",
+            1 => "translation",
+            2 => "transcript-and-translation",
+            _ => "summary",
+        };
         let name = format!(
-            "{}.md",
-            getnotic_core::ids::slugify(&doc.meeting.display_title())
+            "{}-{suffix}.md",
+            getnotic_core::ids::slugify(&doc.meeting.display_title()),
         );
         let directory = directories_home();
         let receiver = cx.prompt_for_new_path(&directory, Some(&name));
@@ -849,12 +862,61 @@ impl MeetingsPage {
                 .background_spawn(async move { std::fs::write(&path, markdown) })
                 .await;
             data.update(cx, |data, cx| match result {
-                Ok(()) => data.show_message(getnotic_i18n::tr("Meeting exported as Markdown."), cx),
+                Ok(()) => data.show_message(getnotic_i18n::tr("Exported as Markdown."), cx),
                 Err(err) => data.show_error(
                     getnotic_i18n::format(
-                        "Meeting export failed: {err}",
+                        "Markdown export failed: {err}",
                         &[("err", format!("{}", err))],
                     ),
+                    cx,
+                ),
+            });
+        })
+        .detach();
+    }
+
+    fn export_pdf(&mut self, mindmap: bool, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc.clone() else { return };
+        let title = doc.meeting.display_title();
+        let (default_name, result) = if mindmap {
+            let root = match &self.official.mindmap {
+                official::Load::Ready(root) => root.clone(),
+                _ => return,
+            };
+            let task_title = title.clone();
+            (
+                format!("{}-mindmap.pdf", getnotic_core::ids::slugify(&title)),
+                cx.background_spawn(async move { pdf::mindmap_pdf(&task_title, &root) }),
+            )
+        } else {
+            let summary = match &self.official.summary {
+                official::Load::Ready(summary) => summary.clone(),
+                official::Load::Off => match doc.summary.clone() {
+                    Some(summary) => summary,
+                    None => return,
+                },
+                _ => return,
+            };
+            let task_title = title.clone();
+            (
+                format!("{}-summary.pdf", getnotic_core::ids::slugify(&title)),
+                cx.background_spawn(async move { pdf::summary_pdf(&task_title, &summary) }),
+            )
+        };
+        let directory = directories_home();
+        let receiver = cx.prompt_for_new_path(&directory, Some(&default_name));
+        let data = self.data.clone();
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok(Some(path))) = receiver.await else {
+                return;
+            };
+            let result = result
+                .await
+                .and_then(|pdf| std::fs::write(&path, pdf).map_err(Into::into));
+            data.update(cx, |data, cx| match result {
+                Ok(()) => data.show_message(getnotic_i18n::tr("PDF exported."), cx),
+                Err(err) => data.show_error(
+                    getnotic_i18n::format("PDF export failed: {err}", &[("err", err.to_string())]),
                     cx,
                 ),
             });
@@ -952,7 +1014,7 @@ fn directories_home() -> std::path::PathBuf {
 impl Page for MeetingsPage {
     fn title(&self, cx: &App) -> SharedString {
         let Some(meeting) = self.selected_meeting(cx) else {
-            return "会议记录".into();
+            return getnotic_i18n::tr("My notes").into();
         };
         let title = meeting.display_title();
         // Keep the title clear of the tabs.
@@ -992,7 +1054,6 @@ impl Page for MeetingsPage {
             .page_bounds
             .get()
             .is_some_and(|b| b.size.width < px(900.));
-        let has_summary = self.doc.as_ref().is_some_and(|d| d.has_summary());
         // `Draft follow-up…` needs outcomes that are not being rewritten right
         // now; a queued or waiting meeting keeps its current outcomes.
         let can_follow_up = self.doc.as_ref().is_some_and(|d| {
@@ -1008,7 +1069,6 @@ impl Page for MeetingsPage {
                     )
                 )
         });
-        let has_transcript = self.doc.as_ref().is_some_and(|d| d.has_transcript());
         let busy = self
             .doc
             .as_ref()
@@ -1020,8 +1080,18 @@ impl Page for MeetingsPage {
         let official_meeting = self.official.meeting.is_some();
         let summary_label = self.summary_menu_label();
         let summary_enabled = self.can_open_summary_dialog();
+        let has_exportable_tab = self.shown_tab() <= 3 && self.selected_tab_content().is_some();
+        let summary_pdf_enabled = self.shown_tab() == 3
+            && (matches!(self.official.summary, official::Load::Ready(_))
+                || (matches!(self.official.summary, official::Load::Off)
+                    && self.doc.as_ref().is_some_and(|doc| {
+                        doc.summary.as_ref().is_some_and(|s| !s.trim().is_empty())
+                    })));
+        let mindmap_pdf_enabled =
+            self.shown_tab() == 4 && matches!(self.official.mindmap, official::Load::Ready(_));
         let page = cx.entity().downgrade();
         let export_page = page.clone();
+        let pdf_page = page.clone();
         let more_page = page;
         let toolbar = h_flex()
             .gap_1()
@@ -1045,161 +1115,129 @@ impl Page for MeetingsPage {
                                 let _ = p.update(cx, |this, cx| f(this, window, cx));
                             })
                         };
-                        let (e1, e2, e3, e4) =
-                            (export_page.clone(), export_page.clone(), export_page.clone(), export_page.clone());
+                        let (e2, e3, e4, e5) = (
+                            export_page.clone(),
+                            export_page.clone(),
+                            pdf_page.clone(),
+                            pdf_page.clone(),
+                        );
                         let summary_page = p.clone();
                         let menu = menu
-                            .when(official_meeting, |menu| {
-                                menu.item(
-                                    PopupMenuItem::new(summary_label)
-                                        .disabled(!summary_enabled)
-                                        .on_click(move |_, window, cx| {
-                                            let _ = summary_page.update(cx, |this, cx| {
-                                                this.open_summary_dialog(window, cx)
-                                            });
-                                        }),
-                                )
+                            .when(official_meeting && summary_enabled, |menu| {
+                                menu.item(PopupMenuItem::new(summary_label).on_click(
+                                    move |_, window, cx| {
+                                        let _ = summary_page.update(cx, |this, cx| {
+                                            this.open_summary_dialog(window, cx)
+                                        });
+                                    },
+                                ))
                                 .separator()
                             })
-                            .item(item(getnotic_i18n::tr("Ask This Meeting"), |this, _, cx| {
-                                this.ask_meeting(cx)
-                            }))
+                            .item(item(
+                                getnotic_i18n::tr("Ask This Meeting"),
+                                |this, _, cx| this.ask_meeting(cx),
+                            ))
                             .item(item(
                                 getnotic_i18n::tr("Find on this meeting page (Ctrl+F)"),
                                 |this, window, cx| this.open_find(window, cx),
                             ))
-                            .separator()
-                            .item(
-                                PopupMenuItem::new(getnotic_i18n::tr("Copy Meeting as Markdown"))
+                            .when(has_exportable_tab, |menu| {
+                                menu.separator()
+                                    .item(
+                                        PopupMenuItem::new(getnotic_i18n::tr("Copy as Text"))
+                                            .on_click(move |_, _, cx| {
+                                                let _ = e3.update(cx, |this, cx| {
+                                                    if let Some((text, _)) =
+                                                        this.selected_tab_content()
+                                                    {
+                                                        this.copy_text(
+                                                            text,
+                                                            getnotic_i18n::tr("Copied."),
+                                                            cx,
+                                                        );
+                                                    }
+                                                });
+                                            }),
+                                    )
+                                    .item(
+                                        PopupMenuItem::new(getnotic_i18n::tr(
+                                            "Export as Markdown…",
+                                        ))
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                let _ = e2.update(cx, |this, cx| {
+                                                    this.export_markdown(cx)
+                                                });
+                                            },
+                                        ),
+                                    )
+                                    .separator()
+                            });
+                        let menu = menu.when(summary_pdf_enabled, |menu| {
+                            menu.item(
+                                PopupMenuItem::new(getnotic_i18n::tr("Export summary as PDF…"))
                                     .on_click(move |_, _, cx| {
-                                        let _ = e1.update(cx, |this, cx| {
-                                            if let Some(doc) = this.doc.clone() {
-                                                this.copy_text(
-                                                    model::meeting_markdown(&doc),
-                                                    getnotic_i18n::tr("Meeting copied as Markdown."),
-                                                    cx,
-                                                );
-                                            }
-                                        });
+                                        let _ =
+                                            e4.update(cx, |this, cx| this.export_pdf(false, cx));
                                     }),
                             )
-                            .item(
-                                PopupMenuItem::new(getnotic_i18n::tr("Export Meeting as Markdown…"))
+                        });
+                        let menu = menu.when(mindmap_pdf_enabled, |menu| {
+                            menu.item(
+                                PopupMenuItem::new(getnotic_i18n::tr("Export mind map as PDF…"))
                                     .on_click(move |_, _, cx| {
-                                        let _ = e2.update(cx, |this, cx| this.export_markdown(cx));
+                                        let _ = e5.update(cx, |this, cx| this.export_pdf(true, cx));
                                     }),
                             )
-                            .item(
-                                PopupMenuItem::new(getnotic_i18n::tr("Copy Summary"))
-                                    .disabled(!has_summary)
-                                    .on_click(move |_, _, cx| {
-                                        let _ = e3.update(cx, |this, cx| {
-                                            if let Some(summary) =
-                                                this.doc.as_ref().and_then(|d| d.summary.clone())
-                                            {
-                                                this.copy_text(
-                                                    summary,
-                                                    getnotic_i18n::tr("Summary copied."),
-                                                    cx,
-                                                );
-                                            }
-                                        });
-                                    }),
-                            )
-                            .item(
-                                PopupMenuItem::new(getnotic_i18n::tr("Copy Transcript"))
-                                    .disabled(!has_transcript)
-                                    .on_click(move |_, _, cx| {
-                                        let _ = e4.update(cx, |this, cx| {
-                                            if let Some(doc) = this.doc.clone() {
-                                                this.copy_text(
-                                                    model::transcript_text(&doc),
-                                                    getnotic_i18n::tr("Transcript copied."),
-                                                    cx,
-                                                );
-                                            }
-                                        });
-                                    }),
-                            )
-                            .separator();
+                        });
                         let follow_up = p.clone();
-                        let menu = menu
-                            .item(
-                                PopupMenuItem::new(getnotic_i18n::tr("Draft follow-up…"))
-                                    .disabled(!can_follow_up)
-                                    .on_click(move |_, window, cx| {
+                        let menu = menu.when(can_follow_up, |menu| {
+                            menu.item(
+                                PopupMenuItem::new(getnotic_i18n::tr("Draft follow-up…")).on_click(
+                                    move |_, window, cx| {
                                         let _ = follow_up
                                             .update(cx, |this, cx| this.open_follow_up(window, cx));
-                                    }),
+                                    },
+                                ),
                             )
-                            .separator();
-                        let boundaries = p.clone();
+                        });
                         let undo = p.clone();
-                        let menu = menu
-                            .item(
-                                PopupMenuItem::new(getnotic_i18n::tr("Meeting boundaries…"))
-                                    .disabled(!has_transcript || busy)
-                                    .on_click(move |_, window, cx| {
-                                        let _ = boundaries.update(cx, |this, cx| {
+                        let menu = menu.when(is_merged && !busy, |menu| {
+                            menu.item(
+                                PopupMenuItem::new(getnotic_i18n::tr("Undo merge…")).on_click(
+                                    move |_, window, cx| {
+                                        let _ = undo.update(cx, |this, cx| {
                                             if let Some(doc) = this.doc.clone() {
-                                                dialogs::BoundarySheet::open(
+                                                dialogs::confirm_undo_merge(
                                                     this.data.clone(),
-                                                    doc.meeting.clone(),
+                                                    &doc.meeting,
                                                     window,
                                                     cx,
                                                 );
                                             }
                                         });
-                                    }),
+                                    },
+                                ),
                             )
-                            .when(is_merged, |menu| {
-                                menu.item(
-                                    PopupMenuItem::new(getnotic_i18n::tr("Undo merge…"))
-                                        .disabled(busy)
-                                        .on_click(move |_, window, cx| {
-                                            let _ = undo.update(cx, |this, cx| {
-                                                if let Some(doc) = this.doc.clone() {
-                                                    dialogs::confirm_undo_merge(
-                                                        this.data.clone(),
-                                                        &doc.meeting,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                }
-                                            });
-                                        }),
-                                )
-                            });
-                        menu.item(item(
-                            getnotic_i18n::tr("Transcribe & Summarize"),
-                            |this, _, cx| this.process(true, true, cx),
-                        ))
-                        .item(item(getnotic_i18n::tr("Transcribe only"), |this, _, cx| {
-                            this.process(true, false, cx)
-                        }))
-                        .item(item(getnotic_i18n::tr("Summarize again"), |this, _, cx| {
-                            this.process(false, true, cx)
-                        }))
-                        .separator()
-                        .item(item(getnotic_i18n::tr("Show in Folder"), |this, _, cx| {
+                        });
+                        let menu = menu.when(!official_meeting, |menu| {
+                            menu.item(item(
+                                getnotic_i18n::tr("Transcribe & Summarize"),
+                                |this, _, cx| this.process(true, true, cx),
+                            ))
+                            .item(item(getnotic_i18n::tr("Transcribe only"), |this, _, cx| {
+                                this.process(true, false, cx)
+                            }))
+                            .item(item(getnotic_i18n::tr("Summarize again"), |this, _, cx| {
+                                this.process(false, true, cx)
+                            }))
+                            .separator()
+                        });
+                        menu.item(item(getnotic_i18n::tr("Show in Folder"), |this, _, cx| {
                             if let Some(doc) = this.doc.as_ref() {
                                 cx.reveal_path(&doc.folder);
                             }
                         }))
-                        .item(item(
-                            getnotic_i18n::tr("Copy Meeting Path"),
-                            |this, _, cx| {
-                                if let Some(path) =
-                                    this.doc.as_ref().map(|d| d.folder.display().to_string())
-                                {
-                                    this.copy_text(
-                                        path,
-                                        getnotic_i18n::tr("Meeting path copied."),
-                                        cx,
-                                    );
-                                }
-                            },
-                        ))
                         .separator()
                         .item(item(
                             getnotic_i18n::tr("Delete…"),

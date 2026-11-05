@@ -4,49 +4,107 @@
 
 use std::time::Duration;
 
-use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::component::{ActiveTheme as _, v_flex};
+use getnotic_engine::{LivePreviewCommand, LivePreviewState};
 use gpui_kit::component::button::Button;
+use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::Sizable as _;
+use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Div, Entity,
-    FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, px, relative,
+    AnyElement, App, AppContext as _, Context, Div, Entity, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, ListAlignment, ListState, ParentElement as _, Render,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, list, px, relative,
 };
-use getnotic_engine::{LivePreviewCommand, LivePreviewState};
 use uuid::Uuid;
 
 use crate::i18n::h_flex;
 use crate::pages::Page;
 use crate::state::{AppData, AppEvent, MeetingTab, RecordingState};
+use crate::theme::ty;
 use crate::ui::echo;
 use crate::ui::{self, Ico};
 
 /// Bar heights of EchoMind's level meter, on an 18 px scale.
 const WAVE: [f32; 7] = [6., 12., 18., 10., 16., 8., 14.];
-const LIVE_LANGUAGES: [(&str, &str); 24] = [
-    ("en", "English"), ("zh", "中文"), ("zh-Hant", "繁體中文"), ("yue", "粵語"),
-    ("ja", "日本語"), ("ko", "한국어"), ("es", "Español"), ("fr", "Français"),
-    ("de", "Deutsch"), ("pt", "Português"), ("pt-PT", "Português (Portugal)"),
-    ("ru", "Русский"), ("ar", "العربية"), ("hi", "हिन्दी"), ("it", "Italiano"),
-    ("nl", "Nederlands"), ("tr", "Türkçe"), ("pl", "Polski"), ("sv", "Svenska"),
-    ("da", "Dansk"), ("no", "Norsk"), ("nn", "Nynorsk"), ("th", "ไทย"),
-    ("vi", "Tiếng Việt"),
+const LIVE_LANGUAGES: [(&str, &str); 60] = [
+    ("en", "English"),
+    ("es", "Spanish"),
+    ("zh", "Chinese"),
+    ("ja", "Japanese"),
+    ("ko", "Korean"),
+    ("fr", "French"),
+    ("de", "German"),
+    ("ar", "Arabic"),
+    ("ms", "Malay"),
+    ("id", "Indonesian"),
+    ("vi", "Vietnamese"),
+    ("ru", "Russian"),
+    ("hi", "Hindi"),
+    ("af", "Afrikaans"),
+    ("sq", "Albanian"),
+    ("az", "Azerbaijani"),
+    ("eu", "Basque"),
+    ("be", "Belarusian"),
+    ("bn", "Bengali"),
+    ("bs", "Bosnian"),
+    ("bg", "Bulgarian"),
+    ("ca", "Catalan"),
+    ("hr", "Croatian"),
+    ("cs", "Czech"),
+    ("da", "Danish"),
+    ("nl", "Dutch"),
+    ("et", "Estonian"),
+    ("fi", "Finnish"),
+    ("gl", "Galician"),
+    ("el", "Greek"),
+    ("gu", "Gujarati"),
+    ("he", "Hebrew"),
+    ("hu", "Hungarian"),
+    ("it", "Italian"),
+    ("kn", "Kannada"),
+    ("kk", "Kazakh"),
+    ("lv", "Latvian"),
+    ("lt", "Lithuanian"),
+    ("mk", "Macedonian"),
+    ("ml", "Malayalam"),
+    ("mr", "Marathi"),
+    ("no", "Norwegian"),
+    ("fa", "Persian"),
+    ("pl", "Polish"),
+    ("pt", "Portuguese"),
+    ("pa", "Punjabi"),
+    ("ro", "Romanian"),
+    ("sr", "Serbian"),
+    ("sk", "Slovak"),
+    ("sl", "Slovenian"),
+    ("sw", "Swahili"),
+    ("sv", "Swedish"),
+    ("tl", "Tagalog"),
+    ("ta", "Tamil"),
+    ("te", "Telugu"),
+    ("th", "Thai"),
+    ("tr", "Turkish"),
+    ("uk", "Ukrainian"),
+    ("ur", "Urdu"),
+    ("cy", "Welsh"),
 ];
 
 fn language_label(code: &str) -> &'static str {
-    LIVE_LANGUAGES.iter().find(|(value, _)| *value == code).map(|(_, label)| *label).unwrap_or("中文")
+    LIVE_LANGUAGES
+        .iter()
+        .find(|(value, _)| *value == code)
+        .map(|(_, label)| *label)
+        .unwrap_or("中文")
 }
 
 pub struct LiveTranscriptionPage {
     data: Entity<AppData>,
     notes: Entity<TextareaState>,
     notes_minimized: bool,
-    scroll: ScrollHandle,
+    transcript_state: ListState,
     seen_lines: usize,
+    live_follow: bool,
     /// The meeting being recorded, so 结束 can open it once it is saved.
     recording: Option<Uuid>,
     preview_requested: bool,
@@ -77,12 +135,15 @@ impl LiveTranscriptionPage {
             }
         })
         .detach();
+        let transcript_state = ListState::new(0, ListAlignment::Bottom, px(600.));
+        transcript_state.set_follow_mode(gpui_kit::FollowMode::Tail);
         Self {
             data,
             notes,
             notes_minimized: false,
-            scroll: ScrollHandle::new(),
+            transcript_state: ListState::new(0, ListAlignment::Bottom, px(600.)),
             seen_lines: 0,
+            live_follow: true,
             recording: None,
             preview_requested: false,
             stop_requested: false,
@@ -91,16 +152,16 @@ impl LiveTranscriptionPage {
     }
 
     fn send(&self, command: LivePreviewCommand, cx: &mut Context<Self>) {
-        let data = self.data.clone();
-        cx.defer(move |cx| {
-            data.update(cx, |data, cx| data.request(AppEvent::LivePreview(command), cx))
+        log::info!("live transcript UI: sending command={command:?}");
+        self.data.update(cx, |data, cx| {
+            data.request(AppEvent::LivePreview(command), cx)
         });
     }
 
     /// Starts the live preview with each recording, opens the saved meeting
     /// after 结束, and keeps the newest line in view.
     fn sync(&mut self, cx: &mut Context<Self>) {
-        let (meeting, preview_off, lines) = {
+        let (meeting, preview_off, line_count) = {
             let data = self.data.read(cx);
             (
                 data.recording.meeting().map(|meeting| meeting.id),
@@ -113,7 +174,12 @@ impl LiveTranscriptionPage {
                 self.recording = Some(id);
                 if preview_off && !self.preview_requested {
                     self.preview_requested = true;
-                    self.send(LivePreviewCommand::Start { from_beginning: true }, cx);
+                    self.send(
+                        LivePreviewCommand::Start {
+                            from_beginning: true,
+                        },
+                        cx,
+                    );
                 }
             }
             None => {
@@ -131,10 +197,19 @@ impl LiveTranscriptionPage {
                 self.stop_requested = false;
             }
         }
-        if lines > self.seen_lines {
-            self.scroll.scroll_to_bottom();
+        if line_count != self.seen_lines {
+            if line_count > self.seen_lines {
+                self.transcript_state.splice(
+                    self.seen_lines..self.seen_lines,
+                    line_count - self.seen_lines,
+                );
+            } else {
+                self.transcript_state.splice(line_count..self.seen_lines, 0);
+            }
+            self.seen_lines = line_count;
+        } else if line_count > 0 {
+            self.transcript_state.splice(line_count - 1..line_count, 1);
         }
-        self.seen_lines = lines;
     }
 
     /// 开始 / 暂停 / 结束, the level meter and the timer.
@@ -144,7 +219,9 @@ impl LiveTranscriptionPage {
         let (recording, paused, elapsed) = {
             let data = self.data.read(cx);
             let elapsed = match &data.recording {
-                RecordingState::Recording { started, .. } => started.elapsed().as_secs_f64(),
+                RecordingState::Recording {
+                    elapsed_seconds, ..
+                } => *elapsed_seconds,
                 RecordingState::Idle => 0.0,
             };
             (
@@ -161,14 +238,16 @@ impl LiveTranscriptionPage {
                 .border_1()
                 .border_color(e.control_border)
                 .child(if paused {
-                    ui::icon(Ico::Play, px(12.), e.control_text).into_any_element()
+                    ui::icon(Ico::Play, px(14.), e.control_text).into_any_element()
                 } else {
                     pause_glyph(e.control_text).into_any_element()
                 })
-                .child(if paused { "继续" } else { "暂停" })
+                .child(if paused { "开始" } else { "暂停" })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let command = if paused {
-                        LivePreviewCommand::Start { from_beginning: false }
+                        LivePreviewCommand::Start {
+                            from_beginning: false,
+                        }
                     } else {
                         LivePreviewCommand::Pause
                     };
@@ -177,7 +256,7 @@ impl LiveTranscriptionPage {
         } else {
             pill("live-start", e.primary, e.primary_text)
                 .hover(move |style| style.bg(e.primary_hover))
-                .child(ui::icon(Ico::Play, px(12.), e.primary_text))
+                .child(ui::icon(Ico::Play, px(14.), e.primary_text))
                 .child("开始")
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.data.update(cx, |data, cx| data.start_recording(cx));
@@ -248,28 +327,38 @@ impl LiveTranscriptionPage {
         let source_current = source.clone();
         let target_current = target.clone();
         let source_menu = Button::new("live-source-language")
-            .outline().small().label(language_label(&source))
+            .outline()
+            .label(language_label(&source))
             .dropdown_menu(move |mut menu, _, _| {
                 for (code, label) in LIVE_LANGUAGES {
                     let data = data_source.clone();
                     let current = source_current.clone();
-                    menu = menu.item(PopupMenuItem::new(label).checked(code == current).on_click(move |_, _, cx| {
-                        data.update(cx, |data, cx| data.update_settings(|s| s.live_source_language = code.into(), cx));
-                    }));
+                    menu = menu.item(PopupMenuItem::new(label).checked(code == current).on_click(
+                        move |_, _, cx| {
+                            data.update(cx, |data, cx| {
+                                data.update_settings(|s| s.live_source_language = code.into(), cx)
+                            });
+                        },
+                    ));
                 }
-                menu
+                menu.max_h(px(360.)).scrollable(true)
             });
         let target_menu = Button::new("live-target-language")
-            .outline().small().label(language_label(&target))
+            .outline()
+            .label(language_label(&target))
             .dropdown_menu(move |mut menu, _, _| {
                 for (code, label) in LIVE_LANGUAGES {
                     let data = data_target.clone();
                     let current = target_current.clone();
-                    menu = menu.item(PopupMenuItem::new(label).checked(code == current).on_click(move |_, _, cx| {
-                        data.update(cx, |data, cx| data.update_settings(|s| s.live_target_language = code.into(), cx));
-                    }));
+                    menu = menu.item(PopupMenuItem::new(label).checked(code == current).on_click(
+                        move |_, _, cx| {
+                            data.update(cx, |data, cx| {
+                                data.update_settings(|s| s.live_target_language = code.into(), cx)
+                            });
+                        },
+                    ));
                 }
-                menu
+                menu.max_h(px(360.)).scrollable(true)
             });
         h_flex()
             .items_center()
@@ -334,23 +423,28 @@ impl Page for LiveTranscriptionPage {
 
 impl Render for LiveTranscriptionPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = cx.entity().downgrade();
+        self.transcript_state
+            .set_scroll_handler(move |event, _, cx| {
+                let following = event.is_following_tail;
+                let _ = page.update(cx, |this, cx| {
+                    if this.live_follow != following {
+                        this.live_follow = following;
+                        cx.notify();
+                    }
+                });
+            });
         self.sync(cx);
         let e = echo::echo(cx);
         let mono = cx.theme().mono_font_family.clone();
-        let show_translation = self.data.read(cx).settings.live_translation;
-        let (recording, running, notice, lines) = {
+        let (recording, notice, lines) = {
             let data = self.data.read(cx);
             let preview = &data.live_preview;
             let notice = match &preview.state {
                 LivePreviewState::Failed(message) => Some(message.clone()),
                 _ => preview.status.clone(),
             };
-            (
-                data.recording.is_active(),
-                preview.state == LivePreviewState::Running,
-                notice,
-                preview.lines.clone(),
-            )
+            (data.recording.is_active(), notice, preview.lines.clone())
         };
 
         let canvas = if lines.is_empty() {
@@ -391,66 +485,110 @@ impl Render for LiveTranscriptionPage {
                 })
                 .into_any_element()
         } else {
-            let last = lines.len() - 1;
-            v_flex()
+            div()
                 .id("live-transcript")
                 .size_full()
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll)
-                .px(px(40.))
-                .py(px(16.))
-                .gap(px(12.))
-                .children(lines.iter().enumerate().map(|(index, line)| {
-                    // The web client marks the incomplete segment as live.
-                    let current = running && (line.live || (index == last && line.speaker.is_empty()));
-                    let (name, color) = live_speaker(line);
-                    let translation = (show_translation && !line.translation.trim().is_empty())
-                        .then(|| line.translation.clone());
-                    v_flex()
-                        .gap(px(2.))
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap(px(8.))
+                .relative()
+                .child(
+                    list(
+                        self.transcript_state.clone(),
+                        cx.processor(move |this, ix: usize, _, cx| {
+                            let data = this.data.read(cx);
+                            let preview = &data.live_preview;
+                            let Some(line) = preview.lines.get(ix) else {
+                                return div().into_any_element();
+                            };
+                            let index = ix;
+                            let last = preview.lines.len().saturating_sub(1);
+                            let running = preview.state == LivePreviewState::Running;
+                            let show_translation = data.settings.live_translation;
+                            let name_color = live_speaker(line);
+                            let translation = (show_translation
+                                && !line.translation.trim().is_empty())
+                            .then(|| line.translation.clone());
+                            v_flex()
+                                .gap(px(2.))
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(name_color.1)
+                                                .child(name_color.0),
+                                        )
+                                        .child(
+                                            if running
+                                                && (line.live
+                                                    || (index == last && line.speaker.is_empty()))
+                                            {
+                                                div()
+                                                    .text_size(px(11.))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(e.live)
+                                                    .child("正在转录")
+                                            } else {
+                                                div()
+                                                    .text_size(px(11.))
+                                                    .font_family(mono.clone())
+                                                    .text_color(e.muted)
+                                                    .child(getnotic_core::time::timer(line.time))
+                                            },
+                                        ),
+                                )
                                 .child(
                                     div()
-                                        .text_size(px(12.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(color)
-                                        .child(name),
+                                        .min_w_0()
+                                        .text_size(px(15.))
+                                        .line_height(relative(1.5))
+                                        .text_color(e.transcript)
+                                        .child(line.text.clone()),
                                 )
-                                .child(if current {
-                                    div()
-                                        .text_size(px(11.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(e.live)
-                                        .child("正在转录")
-                                } else {
-                                    div()
-                                        .text_size(px(11.))
-                                        .font_family(mono.clone())
-                                        .text_color(e.muted)
-                                        .child(getnotic_core::time::timer(line.time))
-                                }),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .text_size(px(15.))
-                                .line_height(relative(1.5))
-                                .text_color(e.transcript)
-                                .child(line.text.clone()),
-                        )
-                        .when_some(translation, |this, text| {
-                            this.child(
-                                div()
-                                    .text_size(px(14.))
-                                    .line_height(relative(1.45))
-                                    .text_color(e.secondary)
-                                    .child(text),
-                            )
-                        })
-                }))
+                                .when_some(translation, |this, text| {
+                                    this.child(
+                                        div()
+                                            .text_size(px(14.))
+                                            .line_height(relative(1.45))
+                                            .text_color(e.secondary)
+                                            .child(text),
+                                    )
+                                })
+                                .into_any_element()
+                        }),
+                    )
+                    .size_full()
+                    .px(px(40.))
+                    .py(px(16.)),
+                )
+                .when(!self.transcript_state.is_following_tail(), |this| {
+                    this.child(
+                        div().absolute().bottom(px(12.)).right(px(16.)).child(
+                            h_flex()
+                                .id("live-follow")
+                                .min_h(px(36.))
+                                .px(px(12.))
+                                .gap(px(6.))
+                                .items_center()
+                                .rounded_full()
+                                .bg(e.card)
+                                .border_1()
+                                .border_color(e.border)
+                                .text_size(px(12.))
+                                .text_color(e.text)
+                                .cursor_pointer()
+                                .child(ui::icon(Ico::ArrowDown, px(14.), e.body))
+                                .child("跟随最新转录")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.live_follow = true;
+                                    this.transcript_state
+                                        .set_follow_mode(gpui_kit::FollowMode::Tail);
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                })
                 .into_any_element()
         };
 
@@ -541,19 +679,20 @@ impl Render for LiveTranscriptionPage {
     }
 }
 
-/// EchoMind's rounded header button.
+/// Header control sized to match the meeting history's 新建转录 action.
 fn pill(id: &'static str, bg: Hsla, fg: Hsla) -> Stateful<Div> {
     h_flex()
         .id(id)
         .flex_none()
-        .h(px(28.))
-        .px(px(16.))
+        .min_h(px(32.))
+        .px(px(14.))
+        .py(px(6.))
         .gap(px(6.))
         .items_center()
-        .rounded_full()
+        .rounded(px(8.))
         .bg(bg)
         .text_color(fg)
-        .text_size(px(12.))
+        .text_size(ty::CONTROL)
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
 }

@@ -15,6 +15,7 @@ fn main() -> anyhow::Result<()> {
         mic_device: None,
         capture_system: true,
         realtime_tx: None,
+        pause_gate: None,
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {

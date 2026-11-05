@@ -1,11 +1,13 @@
-use std::sync::Arc;
-use std::time::Duration;
-use base64::Engine as _;
-use gpui_kit::{Context, IntoElement, ParentElement, Render, RenderImage, Styled, Window, div, img, px};
-use gpui_kit::component::{button::Button, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use crate::state::AppData;
 use crate::theme::{LbThemeExt as _, ty};
+use base64::Engine as _;
+use gpui_kit::component::{button::Button, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    Context, IntoElement, ParentElement, Render, RenderImage, Styled, Window, div, img, px,
+};
+use std::sync::Arc;
+use std::time::Duration;
 
 pub struct LoginPage {
     qr_image: Option<Arc<RenderImage>>,
@@ -19,12 +21,20 @@ pub struct LoginPage {
 
 impl LoginPage {
     pub fn new() -> Self {
-        Self { qr_image: None, error: None, requested: false, session_id: None, generation: 0 }
+        Self {
+            qr_image: None,
+            error: None,
+            requested: false,
+            session_id: None,
+            generation: 0,
+        }
     }
 }
 
 fn decode_qr(value: &str) -> Result<RenderImage, String> {
-    let encoded = value.strip_prefix("data:image/png;base64,").unwrap_or(value);
+    let encoded = value
+        .strip_prefix("data:image/png;base64,")
+        .unwrap_or(value);
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(encoded)
         .map_err(|err| format!("invalid QR image: {err}"))?;
@@ -45,7 +55,10 @@ impl Render for LoginPage {
             self.requested = false;
             self.session_id = None;
         }
-        let logged_in = matches!(AppData::global(cx).read(cx).auth_state, crate::state::AuthState::LoggedIn);
+        let logged_in = matches!(
+            AppData::global(cx).read(cx).auth_state,
+            crate::state::AuthState::LoggedIn
+        );
         v_flex()
             .size_full()
             .items_center()

@@ -88,7 +88,6 @@ const fn text(
     sha256: &'static str,
     blurb: &'static str,
     think: bool,
-
 ) -> ModelEntry {
     ModelEntry {
         id,
@@ -134,7 +133,7 @@ static CATALOG: [ModelEntry; 15] = [
             "856aeee6d85ac684b1db8dee48795b44fc06731ecda03aee36ece682413a9b9a",
             "Lightweight, English-first alternative. Under 1 GB.",
             true,
-    )
+        )
     },
     ModelEntry {
         license: Some("Apache 2.0"),
@@ -149,7 +148,7 @@ static CATALOG: [ModelEntry; 15] = [
             "20f49b221691c71d955e1d5a840b6e26329db4a5e1626f702fa4226e80a9c629",
             "Default model for higher-quality summaries. 16 GB+ RAM.",
             false,
-    )
+        )
     },
     text(
         "qwen3.5-2b",
@@ -192,7 +191,7 @@ static CATALOG: [ModelEntry; 15] = [
             "79fdf00351b46cf26f020aead28d01889886be87c55fa0eb907e6f9b00bfee14",
             "Experimental compact reasoning model for summaries and extraction. 16 GB RAM.",
             true,
-    )
+        )
     },
     text(
         "granite-4.1-3b",
@@ -220,7 +219,7 @@ static CATALOG: [ModelEntry; 15] = [
             "9ed150d4367e68df0ac8e1540f6ddc65b42d0ee26378329d1ecbca60f93fc5f8",
             "Experimental 3B Think model with native JSON and long context. 16 GB RAM.",
             true,
-    )
+        )
     },
     text(
         "gemma4-e4b",
@@ -307,7 +306,7 @@ static CATALOG: [ModelEntry; 15] = [
             "2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135",
             "Search by meaning across your meetings.",
             false,
-    )
+        )
     },
 ];
 

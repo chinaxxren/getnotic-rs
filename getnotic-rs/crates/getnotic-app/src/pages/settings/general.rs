@@ -2,11 +2,11 @@
 
 use crate::i18n::h_flex;
 use crate::updates;
+use getnotic_core::settings::{AppTheme, TextSize};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{Context, IntoElement as _, ParentElement as _, SharedString, Styled as _, div, px};
-use getnotic_core::settings::{AppTheme, TextSize};
 
 use super::{Section, SettingsPage, catalog};
 use crate::theme::{LbThemeExt as _, ty};
@@ -192,9 +192,7 @@ impl SettingsPage {
                     .small()
                     .label("登出")
                     .disabled(recording)
-                    .on_click(move |_, _, cx| {
-                        logout_data.update(cx, |data, cx| data.log_out(cx))
-                    })
+                    .on_click(move |_, _, cx| logout_data.update(cx, |data, cx| data.log_out(cx)))
                     .into_any_element(),
                 false,
                 cx,

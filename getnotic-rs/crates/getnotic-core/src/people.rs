@@ -520,7 +520,11 @@ fn capitalize(word: &str) -> String {
 pub(crate) fn meeting_ref(meeting: &Meeting) -> MeetingRef {
     MeetingRef {
         id: meeting.id,
-        title: meeting.display_title(),
+        title: if meeting.title.trim().is_empty() {
+            "New Note".into()
+        } else {
+            meeting.title.clone()
+        },
         started_at: meeting.started_at,
         ended_at: meeting.ended_at,
         calendar_event_id: meeting.calendar_event_id.clone(),
@@ -1315,9 +1319,7 @@ pub fn recent_notes(
 impl Library {
     /// The user's own names, excluded from people.
     pub fn self_names(&self) -> Vec<String> {
-        user_full_name(None)
-            .into_iter()
-            .collect()
+        user_full_name(None).into_iter().collect()
     }
 
     pub fn people_curation(&self) -> Result<PeopleCuration> {
@@ -1377,6 +1379,23 @@ fn restrict(path: &std::path::Path, mode: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn meeting_ref_uses_the_returned_title() {
+        let meeting = Meeting::new(
+            "Meeting API title",
+            "Zoom",
+            chrono::Utc::now(),
+            "meetings/test",
+        );
+        assert_eq!(meeting_ref(&meeting).title, "Meeting API title");
+    }
+
+    #[test]
+    fn meeting_ref_defaults_an_empty_title_to_new_note() {
+        let meeting = Meeting::new("  ", "Zoom", chrono::Utc::now(), "meetings/test");
+        assert_eq!(meeting_ref(&meeting).title, "New Note");
+    }
 
     #[test]
     fn gecos_full_name() {

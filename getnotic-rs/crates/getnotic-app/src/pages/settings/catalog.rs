@@ -132,7 +132,9 @@ pub const ENTRIES: &[Entry] = &[
         aliases: "transcribe transcription local remote Deepgram Groq provider speech",
         value: |s| match s.transcription_config.resolve(&s.transcription_language) {
             getnotic_core::settings::TranscriptionProviderConfig::Local { .. } => "Local".into(),
-            getnotic_core::settings::TranscriptionProviderConfig::Remote { base_url, .. } => base_url.clone(),
+            getnotic_core::settings::TranscriptionProviderConfig::Remote { base_url, .. } => {
+                base_url.clone()
+            }
         },
     },
     Entry {
@@ -142,7 +144,9 @@ pub const ENTRIES: &[Entry] = &[
         aliases: "transcribe transcription model whisper Deepgram Groq speech",
         value: |s| match s.transcription_config.resolve(&s.transcription_language) {
             getnotic_core::settings::TranscriptionProviderConfig::Local { model, .. }
-            | getnotic_core::settings::TranscriptionProviderConfig::Remote { model, .. } => model.clone(),
+            | getnotic_core::settings::TranscriptionProviderConfig::Remote { model, .. } => {
+                model.clone()
+            }
         },
     },
     Entry {

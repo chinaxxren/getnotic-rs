@@ -5,8 +5,10 @@
 
 mod ask;
 mod calendar;
+pub mod cloud_transcription;
 mod detector;
 pub mod events;
+mod getnotic_realtime;
 mod indexing;
 pub mod library_ops;
 mod live;
@@ -15,10 +17,8 @@ mod models;
 mod pipeline;
 mod recording;
 mod retention;
-mod getnotic_realtime;
 pub mod secrets;
 mod speech;
-pub mod cloud_transcription;
 pub mod transcription_adapter;
 mod upcoming;
 
@@ -136,7 +136,7 @@ impl Engine {
     ) -> Result<Engine> {
         let runtime = getnotic_ai::runtime::RuntimeManager::new(library.paths().clone(), &settings);
         secrets::install_plan_store();
-    let shared = Arc::new(Shared {
+        let shared = Arc::new(Shared {
             library,
             settings: RwLock::new(settings),
             emit: Box::new(on_event),
@@ -232,7 +232,9 @@ fn dispatch(shared: Arc<Shared>, commands: Sender<Command>, receiver: Receiver<C
                     calendar,
                     source: StartSource::User,
                 });
-                if let Some(folder) = recording.active_folder() {
+                if !recording.uses_official_realtime()
+                    && let Some(folder) = recording.active_folder()
+                {
                     live.prepare(folder);
                 }
             }
@@ -243,7 +245,9 @@ fn dispatch(shared: Arc<Shared>, commands: Sender<Command>, receiver: Receiver<C
                     calendar: Some(*event),
                     source: StartSource::User,
                 });
-                if let Some(folder) = recording.active_folder() {
+                if !recording.uses_official_realtime()
+                    && let Some(folder) = recording.active_folder()
+                {
                     live.prepare(folder);
                 }
             }
@@ -258,12 +262,14 @@ fn dispatch(shared: Arc<Shared>, commands: Sender<Command>, receiver: Receiver<C
                     calendar: calendar.map(|event| *event),
                     source: StartSource::Detector,
                 });
-                if let Some(folder) = recording.active_folder() {
+                if !recording.uses_official_realtime()
+                    && let Some(folder) = recording.active_folder()
+                {
                     live.prepare(folder);
                 }
             }
             Command::CallEnded => {
-                if recording.is_automatic() {
+                if recording.is_automatic() && !recording.uses_official_realtime() {
                     live.stop();
                 }
                 recording.call_ended();
@@ -293,7 +299,9 @@ fn dispatch(shared: Arc<Shared>, commands: Sender<Command>, receiver: Receiver<C
             Command::RefreshCalendar => shared.calendar.reload(),
             Command::PrepareMeeting { event, generate } => preparation.prepare(*event, generate),
             Command::StopRecording => {
-                live.stop();
+                if !recording.uses_official_realtime() {
+                    live.stop();
+                }
                 recording.stop();
             }
             Command::ProcessMeeting {
@@ -333,8 +341,18 @@ fn dispatch(shared: Arc<Shared>, commands: Sender<Command>, receiver: Receiver<C
                 models.publish_status();
             }
             Command::LivePreview(command) => match command {
-                LivePreviewCommand::Start { from_beginning } => live.start(from_beginning),
-                LivePreviewCommand::Pause => live.pause(),
+                LivePreviewCommand::Start { from_beginning } => {
+                    log::info!("live transcript command: start from_beginning={from_beginning}");
+                    if !recording.resume() {
+                        live.start(from_beginning);
+                    }
+                }
+                LivePreviewCommand::Pause => {
+                    log::info!("live transcript command: pause");
+                    if !recording.pause() {
+                        live.pause();
+                    }
+                }
             },
             Command::CaptureScreenNow => shared.message("Screen capture is disabled."),
             Command::Shutdown => break,

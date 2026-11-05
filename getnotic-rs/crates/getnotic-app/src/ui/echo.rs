@@ -1,24 +1,23 @@
-//! EchoMind's look for the sidebar and the live transcription, meeting list
-//! and meeting detail pages. Colors are the Tailwind values the web design
-//! uses, so these pages match it instead of the macOS tokens in
-//! [`crate::theme`]. Settings keeps the macOS tokens.
+//! Theme-aware colors for the sidebar, live transcription and meeting pages.
+//! These pages share the surface and text tokens from [`crate::theme`] with
+//! settings while retaining their own control styling.
 
+use getnotic_core::settings::AppTheme;
 use gpui_kit::{
     App, Div, ElementId, Entity, Hsla, InteractiveElement as _, ParentElement as _, Stateful,
-    StatefulInteractiveElement as _, Styled as _, div, px, rgb, rgba,
+    StatefulInteractiveElement as _, Styled as _, div, px, rgb,
 };
-use getnotic_core::settings::AppTheme;
 
 use super::Ico;
 use crate::i18n::h_flex;
 use crate::state::AppData;
-use crate::theme::LbThemeExt as _;
+use crate::theme::{LbThemeExt as _, metric, ty};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Echo {
     /// Page background.
     pub page: Hsla,
-    /// The meeting detail page background (`#FAFAFA`).
+    /// The meeting detail surface.
     pub page_detail: Hsla,
     /// Page header and the notes header strip.
     pub header: Hsla,
@@ -31,15 +30,15 @@ pub struct Echo {
     pub nav_selected: Hsla,
     pub nav_hover: Hsla,
     pub nav_text: Hsla,
-    /// Headings and labels (neutral-900).
+    /// Headings and primary labels.
     pub text: Hsla,
     /// Transcript lines.
     pub transcript: Hsla,
-    /// Secondary labels (neutral-700).
+    /// Supporting body labels.
     pub body: Hsla,
-    /// neutral-500: menu icons and the timer.
+    /// Secondary labels.
     pub secondary: Hsla,
-    /// neutral-400: timestamps, hints and idle icons.
+    /// Lower-emphasis labels, timestamps and idle icons, kept readable in both themes.
     pub muted: Hsla,
     /// neutral-100 wells, like the empty state's play circle.
     pub well: Hsla,
@@ -47,8 +46,6 @@ pub struct Echo {
     pub control: Hsla,
     pub control_border: Hsla,
     pub control_text: Hsla,
-    pub flag: Hsla,
-    pub flag_border: Hsla,
     pub notes_border: Hsla,
     pub switch_off: Hsla,
     pub wave_idle: Hsla,
@@ -68,86 +65,43 @@ pub fn hex(value: u32) -> Hsla {
     rgb(value).into()
 }
 
-impl Echo {
-    pub fn light() -> Self {
-        Self {
-            page: hex(0xFFFFFF),
-            page_detail: hex(0xFAFAFA),
-            header: hex(0xF9FAFB),
-            border: hex(0xE5E7EB),
-            card: hex(0xFFFFFF),
-            sidebar: hex(0xEEEEF0),
-            sidebar_border: hex(0xE5E5E7),
-            nav_selected: hex(0xE5E5E6),
-            nav_hover: rgba(0x0000_000D).into(),
-            nav_text: hex(0x525252),
-            text: hex(0x171717),
-            transcript: hex(0x111827),
-            body: hex(0x404040),
-            secondary: hex(0x737373),
-            muted: hex(0xA3A3A3),
-            well: hex(0xF5F5F5),
-            control: hex(0xFFFFFF),
-            control_border: hex(0xD4D4D4),
-            control_text: hex(0x262626),
-            flag: hex(0xFFFFFF),
-            flag_border: hex(0xE5E5E5),
-            notes_border: hex(0xE5E5E5),
-            switch_off: hex(0xD4D4D4),
-            wave_idle: hex(0xD1D5DB),
-            wave_live: hex(0x18181B),
-            primary: hex(0x18181B),
-            primary_hover: hex(0x27272A),
-            primary_text: hex(0xFFFFFF),
-            live: hex(0x16A34A),
-            switch_on: hex(0x22C55E),
-            accent: hex(0x007AFF),
-            recording: hex(0xFF3B30),
-        }
-    }
-
-    pub fn dark() -> Self {
-        Self {
-            page: hex(0x161618),
-            page_detail: hex(0x161618),
-            header: hex(0x1C1C1E),
-            border: hex(0x27272A),
-            card: hex(0x1C1C1E),
-            sidebar: hex(0x232326),
-            sidebar_border: hex(0x2C2C2E),
-            nav_selected: hex(0x38383C),
-            nav_hover: rgba(0xFFFF_FF0D).into(),
-            nav_text: hex(0xA3A3A3),
-            text: hex(0xF5F5F5),
-            transcript: hex(0xF3F4F6),
-            body: hex(0xD4D4D4),
-            secondary: hex(0x737373),
-            muted: hex(0x737373),
-            well: hex(0x262626),
-            control: hex(0x27272A),
-            control_border: hex(0x404040),
-            control_text: hex(0xE5E5E5),
-            flag: hex(0x1E1E22),
-            flag_border: hex(0x404040),
-            notes_border: hex(0x262626),
-            switch_off: hex(0x404040),
-            wave_idle: hex(0x3F3F46),
-            wave_live: hex(0xE5E5E5),
-            // EchoMind's dark buttons invert, as its meeting list does.
-            primary: hex(0xF5F5F5),
-            primary_hover: hex(0xE5E5E5),
-            primary_text: hex(0x18181B),
-            live: hex(0x16A34A),
-            switch_on: hex(0x22C55E),
-            accent: hex(0x0A84FF),
-            recording: hex(0xFF453A),
-        }
-    }
-}
-
-/// The EchoMind palette for the current appearance.
+/// Semantic colors shared with settings and GPUI Kit across both appearances.
 pub fn echo(cx: &App) -> Echo {
-    if cx.lb().dark { Echo::dark() } else { Echo::light() }
+    let palette = cx.lb();
+    let dark = palette.dark;
+    Echo {
+        page: palette.window,
+        page_detail: palette.window,
+        header: palette.title_bar,
+        border: palette.separator,
+        card: palette.elevated,
+        sidebar: palette.sidebar,
+        sidebar_border: palette.separator,
+        nav_selected: palette.sidebar_selection,
+        nav_hover: palette.hover,
+        nav_text: palette.text_secondary,
+        text: palette.text,
+        transcript: palette.text,
+        body: palette.supporting,
+        secondary: if dark { hex(0xB0B0B2) } else { hex(0x626262) },
+        muted: if dark { hex(0x909094) } else { hex(0x6A6A6A) },
+        well: palette.group_fill,
+        control: palette.elevated,
+        control_border: palette.separator,
+        control_text: palette.text,
+        notes_border: palette.separator,
+        switch_off: if dark { hex(0x555559) } else { hex(0xC8C8CC) },
+        wave_idle: if dark { hex(0x57575A) } else { hex(0xD1D5DB) },
+        wave_live: palette.text,
+        // Keep the recording controls monochrome, with clear light/dark contrast.
+        primary: if dark { hex(0xF5F5F5) } else { hex(0x18181B) },
+        primary_hover: if dark { hex(0xE5E5E5) } else { hex(0x27272A) },
+        primary_text: if dark { hex(0x18181B) } else { hex(0xFFFFFF) },
+        live: palette.success_text,
+        switch_on: palette.success,
+        accent: palette.accent_text,
+        recording: palette.recording_text,
+    }
 }
 
 /// EchoMind's speaker colors: green, blue, purple, amber.
@@ -156,17 +110,20 @@ pub fn speaker(index: usize) -> Hsla {
     hex(COLORS[index % COLORS.len()])
 }
 
-/// A 14 px icon in a small rounded hit area.
+/// A 16 px icon in a 36 px rounded hit area.
 pub fn icon_button(id: impl Into<ElementId>, icon: Ico, color: Hsla, echo: &Echo) -> Stateful<Div> {
     let hover = echo.nav_hover;
     div()
         .id(id)
         .flex_none()
-        .p(px(6.))
+        .size(metric::ICON_CONTROL_SIZE)
+        .flex()
+        .items_center()
+        .justify_center()
         .rounded(px(6.))
         .cursor_pointer()
         .hover(move |style| style.bg(hover))
-        .child(super::icon(icon, px(14.), color))
+        .child(super::icon(icon, px(16.), color))
 }
 
 /// EchoMind's 36 × 20 switch. The owner flips the value in `on_click`.
@@ -192,7 +149,7 @@ pub fn switch(id: impl Into<ElementId>, on: bool, echo: &Echo) -> Stateful<Div> 
 }
 
 /// Height of [`segmented`].
-pub const SEGMENTED_HEIGHT: gpui_kit::Pixels = px(28.);
+pub const SEGMENTED_HEIGHT: gpui_kit::Pixels = metric::CONTROL_HEIGHT;
 /// Approximate width of [`segmented`] with [`DETAIL_TABS`], for centering it.
 pub const DETAIL_TABS_WIDTH: gpui_kit::Pixels = px(440.);
 
@@ -205,8 +162,7 @@ pub const DETAIL_TABS: [(&str, Ico); 5] = [
     ("思维导图", Ico::Network),
 ];
 
-/// EchoMind's Apple-style segmented control: a grey track with a white chip
-/// behind the selected tab.
+/// EchoMind's segmented control, with the active tab on an elevated surface.
 pub fn segmented(
     id: impl Into<ElementId>,
     tabs: &[(&'static str, Ico)],
@@ -216,13 +172,16 @@ pub fn segmented(
     cx: &App,
 ) -> Stateful<Div> {
     use gpui_kit::{FontWeight, MouseButton};
-    let dark = cx.lb().dark;
     let on_select = std::rc::Rc::new(on_select);
-    let (track, track_border, chip, idle, active, divider) = if dark {
-        (hex(0x252528), hex(0x2C2C2E), hex(0x323236), hex(0xA3A3A3), hex(0xF5F5F5), hex(0x404040))
-    } else {
-        (hex(0xE3E3E6), rgba(0xD1D1_D699).into(), hex(0xFFFFFF), hex(0x525252), hex(0x171717), hex(0xD4D4D4))
-    };
+    let palette = cx.lb();
+    let (track, track_border, chip, idle, active, divider) = (
+        palette.group_fill,
+        palette.separator,
+        palette.elevated,
+        palette.text_secondary,
+        palette.text,
+        palette.separator,
+    );
     let mut row = h_flex()
         .id(id)
         .h(SEGMENTED_HEIGHT)
@@ -244,18 +203,25 @@ pub fn segmented(
             .items_center()
             .rounded(px(6.))
             .cursor_pointer()
-            .text_size(px(12.));
+            .text_size(ty::CONTROL);
         let tab = if is_selected {
-            tab.bg(chip).text_color(active).font_weight(FontWeight::SEMIBOLD).shadow_sm()
+            tab.bg(chip)
+                .text_color(active)
+                .font_weight(FontWeight::SEMIBOLD)
+                .shadow_sm()
         } else {
             tab.text_color(idle)
                 .font_weight(FontWeight::MEDIUM)
                 .hover(move |style| style.text_color(active))
         };
         row = row.child(
-            tab.child(super::icon(*icon, px(14.), if is_selected { active } else { idle }))
-                .child(*label)
-                .on_click(move |_, window, cx| on_select(ix, window, cx)),
+            tab.child(super::icon(
+                *icon,
+                px(14.),
+                if is_selected { active } else { idle },
+            ))
+            .child(*label)
+            .on_click(move |_, window, cx| on_select(ix, window, cx)),
         );
         if divider_after == Some(ix) {
             row = row.child(div().mx(px(4.)).w(px(1.)).h(px(14.)).bg(divider));
@@ -287,7 +253,11 @@ pub fn utilities(data: &Entity<AppData>, cx: &App) -> Div {
                 appearance.update(cx, |data, cx| {
                     data.update_settings(
                         |settings| {
-                            settings.app_theme = if dark { AppTheme::Light } else { AppTheme::Dark };
+                            settings.app_theme = if dark {
+                                AppTheme::Light
+                            } else {
+                                AppTheme::Dark
+                            };
                         },
                         cx,
                     )

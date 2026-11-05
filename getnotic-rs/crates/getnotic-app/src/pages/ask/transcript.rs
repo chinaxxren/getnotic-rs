@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use crate::i18n::h_flex;
 use chrono::{DateTime, Local, Utc};
+use getnotic_core::{ChatActivity, ChatRole, settings::SummarizerBackend};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, v_flex};
@@ -15,7 +16,6 @@ use gpui_kit::{
     IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     Window, div, px, relative,
 };
-use getnotic_core::{ChatActivity, ChatRole, settings::SummarizerBackend};
 use uuid::Uuid;
 
 use super::AskPage;

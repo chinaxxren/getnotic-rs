@@ -10,19 +10,16 @@
 //! `uses_tool_loop` decides when to use it: a CPU-only model or a small
 //! context window keeps the single-turn, retrieve-first answer in `ask`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Result;
-use chrono::{DateTime, Duration, Local, NaiveDate, Utc};
+use chrono::{DateTime, Local, Utc};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use getnotic_core::actions::OutcomeProjection;
-use getnotic_core::model::{
-    ActionStatus, ChatActivity, ChatMessage, ChatRole, Meeting, Transcript,
-};
-use getnotic_core::search::{DocKind, SearchQuery};
+use getnotic_core::model::{ChatActivity, ChatMessage, ChatRole, Meeting, Transcript};
+use getnotic_core::search::{DocKind, MatchMode, SearchQuery};
 use getnotic_core::{Library, time};
 
 use crate::ask::{
@@ -479,46 +476,6 @@ const GET_MEETING: ToolSpec = ToolSpec {
         ),
     ],
 };
-const GET_ACTION_ITEMS: ToolSpec = ToolSpec {
-    name: "get_action_items",
-    summary: "Saved action items with completion status, decisions and open questions. Use status=done for completed work, active for outstanding work, or all for history. Give an id for one meeting, or scan recent days.",
-    arguments: &[
-        (
-            "id",
-            "Meeting id, or 'latest'. Omit to scan recent meetings.",
-            false,
-        ),
-        (
-            "days",
-            "When no id: how many days back to scan (default 7).",
-            false,
-        ),
-        (
-            "status",
-            "all (default), active (open or deferred), open, deferred, or done. Mixed threads include each source status.",
-            false,
-        ),
-    ],
-};
-const SEARCH_SCREEN: ToolSpec = ToolSpec {
-    name: "search_screen",
-    summary: "Search text the user has SEEN on screen (from on-device screen captures, outside of meetings too). Returns app, window and a snippet with a timestamp.",
-    arguments: &[(
-        "query",
-        "What to look for, in natural language or keywords.",
-        true,
-    )],
-};
-const ACTIVITY_SUMMARY: ToolSpec = ToolSpec {
-    name: "activity_summary",
-    summary: "How the user spent their time in apps on a given day: per-app durations, top windows, and any recorded meetings.",
-    arguments: &[(
-        "day",
-        "'today' (default), 'yesterday', or a date like 2026-07-01.",
-        false,
-    )],
-};
-
 /// What a tool returned: the observation for the model, a short summary for
 /// the activity row, and the sources it showed.
 pub struct ToolResult {
@@ -543,7 +500,6 @@ pub struct Tools<'a> {
     library: &'a Library,
     embedder: Option<EmbeddingClient>,
     scope: AskScope,
-    now: DateTime<Utc>,
     meetings: Vec<Meeting>,
 }
 
@@ -552,7 +508,7 @@ impl<'a> Tools<'a> {
         library: &'a Library,
         embedder: Option<EmbeddingClient>,
         scope: AskScope,
-        now: DateTime<Utc>,
+        _now: DateTime<Utc>,
     ) -> Result<Self> {
         let meetings = library
             .list_meetings()?
@@ -567,7 +523,6 @@ impl<'a> Tools<'a> {
             library,
             embedder,
             scope,
-            now,
             meetings,
         })
     }
@@ -575,18 +530,7 @@ impl<'a> Tools<'a> {
     pub fn specs(&self) -> Vec<ToolSpec> {
         let mut specs = Vec::new();
         if self.scope.include_meetings {
-            specs.extend([
-                SEARCH_MEETINGS,
-                LIST_MEETINGS,
-                GET_MEETING,
-                GET_ACTION_ITEMS,
-            ]);
-        }
-        if self.scope.include_screen {
-            specs.push(SEARCH_SCREEN);
-        }
-        if self.scope.include_activity {
-            specs.push(ACTIVITY_SUMMARY);
+            specs.extend([SEARCH_MEETINGS, LIST_MEETINGS, GET_MEETING]);
         }
         specs
     }
@@ -624,9 +568,6 @@ impl<'a> Tools<'a> {
             "search_meetings" if self.scope.include_meetings => self.search(call),
             "list_meetings" if self.scope.include_meetings => Ok(self.list(call)),
             "get_meeting" if self.scope.include_meetings => self.get(call),
-            "get_action_items" if self.scope.include_meetings => self.action_items(call),
-            "search_screen" if self.scope.include_screen => self.search_screen(call),
-            "activity_summary" if self.scope.include_activity => self.activity_summary(call),
             name => Ok(ToolResult::plain(
                 format!("Unknown tool '{name}'."),
                 "unknown tool",
@@ -682,7 +623,7 @@ impl<'a> Tools<'a> {
         };
         let keyword: Vec<_> = self
             .library
-            .search(&search)?
+            .search_with_mode(&search, MatchMode::All)?
             .into_iter()
             .filter(|h| allowed.contains(&h.meeting_id))
             .take(8)
@@ -892,306 +833,6 @@ impl<'a> Tools<'a> {
             evidence,
         })
     }
-
-    fn action_items(&self, call: &ToolCall) -> Result<ToolResult> {
-        let filter = call.string("status").unwrap_or("all").to_lowercase();
-        let keep = |status: ActionStatus| match filter.as_str() {
-            "all" => Some(true),
-            "active" => Some(status != ActionStatus::Done),
-            "open" => Some(status == ActionStatus::Open),
-            "deferred" => Some(status == ActionStatus::Deferred),
-            "done" => Some(status == ActionStatus::Done),
-            _ => None,
-        };
-        if keep(ActionStatus::Open).is_none() {
-            return Ok(ToolResult::plain(
-                "Choose status: all, active, open, deferred, or done.",
-                "invalid status filter",
-            ));
-        }
-        let (scoped, label): (Vec<&Meeting>, String) = match call.string("id") {
-            Some(reference) => match self.resolve(reference) {
-                Some(meeting) => (vec![meeting], meeting.display_title()),
-                None => {
-                    return Ok(ToolResult::plain(
-                        format!("No meeting matches '{reference}'. Use list_meetings to see ids."),
-                        format!("no match for {reference}"),
-                    ));
-                }
-            },
-            None if !self.scope.meeting_ids.is_empty() => {
-                (self.meetings.iter().collect(), "Selected meetings".into())
-            }
-            None if self.scope.since.is_some() || self.scope.until.is_some() => {
-                (self.meetings.iter().collect(), "the chosen dates".into())
-            }
-            None => {
-                let days = call.int("days").unwrap_or(7).clamp(1, 90);
-                let cutoff = self.now - Duration::days(days);
-                (
-                    self.meetings
-                        .iter()
-                        .filter(|m| m.started_at >= cutoff)
-                        .collect(),
-                    format!("last {days} days"),
-                )
-            }
-        };
-        let projections: Vec<OutcomeProjection> = scoped
-            .iter()
-            .filter_map(|m| self.library.outcome_projection(m).ok().flatten())
-            .collect();
-        let threads: Vec<_> = getnotic_core::actions::cluster_threads(
-            projections
-                .iter()
-                .flat_map(|p| p.action_references())
-                .collect(),
-        )
-        .into_iter()
-        .filter(|t| keep(t.status()) == Some(true))
-        .collect();
-        let mut evidence = Sources::default();
-        let mut sections = Vec::new();
-        if !threads.is_empty() {
-            let mut lines = vec!["# Action threads".to_string()];
-            for thread in &threads {
-                let mut notes = Vec::new();
-                if let Some(owner) = thread.owner.as_deref().filter(|_| !thread.is_for_user()) {
-                    notes.push(format!("owner: {owner}"));
-                }
-                if let Some(due) = &thread.due {
-                    notes.push(format!("due: {due}"));
-                }
-                notes.push(format!("status: {}", thread.status_label().to_lowercase()));
-                let mut sources: Vec<String> = Vec::new();
-                for reference in &thread.references {
-                    evidence.add_meeting(reference.meeting_id, &reference.meeting_title, None);
-                    let short = format!("[{}]", &reference.meeting_id.simple().to_string()[..8]);
-                    if !sources.contains(&short) {
-                        sources.push(short);
-                    }
-                }
-                notes.push(format!("sources: {}", sources.join(", ")));
-                if thread.is_mixed() {
-                    notes.push(
-                        thread
-                            .references
-                            .iter()
-                            .map(|r| {
-                                format!(
-                                    "[{}]: {}",
-                                    &r.meeting_id.simple().to_string()[..8],
-                                    r.status.label().to_lowercase()
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                    );
-                }
-                lines.push(format!("- {} ({})", thread.text, notes.join(", ")));
-            }
-            sections.push(lines.join("\n"));
-        }
-        for projection in &projections {
-            let outcomes = projection.corrected_outcomes();
-            if outcomes.decision_records.is_empty() && outcomes.open_questions.is_empty() {
-                continue;
-            }
-            let meeting = &projection.meeting;
-            evidence.add_meeting(meeting.id, &meeting.display_title(), None);
-            let mut lines = vec![format!(
-                "# [{}] {} — {}",
-                meeting.short_id(),
-                meeting.display_title(),
-                date_label(meeting.started_at)
-            )];
-            if !outcomes.decision_records.is_empty() {
-                lines.push("Decisions:".into());
-                lines.extend(
-                    outcomes
-                        .decision_records
-                        .iter()
-                        .map(|d| format!("- {}", d.text)),
-                );
-            }
-            if !outcomes.open_questions.is_empty() {
-                lines.push("Open questions:".into());
-                lines.extend(outcomes.open_questions.iter().map(|q| format!("- {q}")));
-            }
-            sections.push(lines.join("\n"));
-        }
-        let text = if !sections.is_empty() {
-            sections.join("\n\n")
-        } else if !projections.is_empty() {
-            let status = if filter == "all" {
-                String::new()
-            } else {
-                format!("{filter} ")
-            };
-            format!("No {status}action items found in this scope.")
-        } else {
-            "No structured outcomes found. Outcomes are extracted when a meeting is summarized, so meetings that were never summarized have none.".into()
-        };
-        Ok(ToolResult {
-            text,
-            summary: format!(
-                "{label} — {} action item{}",
-                threads.len(),
-                if threads.len() == 1 { "" } else { "s" }
-            ),
-            evidence,
-        })
-    }
-
-    fn search_screen(&self, call: &ToolCall) -> Result<ToolResult> {
-        let Some(query) = call.string("query") else {
-            return Ok(ToolResult::plain(
-                "Provide a 'query' argument.",
-                "missing query",
-            ));
-        };
-        let hits: Vec<_> = self
-            .library
-            .search_screen_hits(query, None, None, 40)?
-            .into_iter()
-            .filter(|h| {
-                self.scope.since.is_none_or(|s| h.moment.ts >= s)
-                    && self.scope.until.is_none_or(|u| h.moment.ts < u)
-            })
-            .take(12)
-            .collect();
-        let mut evidence = Sources::default();
-        let text = if hits.is_empty() {
-            format!(
-                "No screen-text matches for “{query}”. Screen text is only kept for the configured retention window."
-            )
-        } else {
-            let mut lines =
-                vec!["Screen-text matches (from on-device screen captures):".to_string()];
-            for hit in &hits {
-                let moment = &hit.moment;
-                evidence.screens.insert(moment.id);
-                let window = if moment.window_title.is_empty() {
-                    String::new()
-                } else {
-                    format!(" · {}", clean(&moment.window_title))
-                };
-                lines.push(format!(
-                    "- [screen:{}] [{}{window}] {}: {}",
-                    moment.id,
-                    moment.app,
-                    date_label(moment.ts),
-                    clean(&hit.snippet)
-                ));
-            }
-            lines.join("\n")
-        };
-        Ok(ToolResult {
-            text,
-            summary: format!(
-                "“{query}” — {} screen match{}",
-                hits.len(),
-                if hits.len() == 1 { "" } else { "es" }
-            ),
-            evidence,
-        })
-    }
-
-    fn activity_summary(&self, call: &ToolCall) -> Result<ToolResult> {
-        let (start, end, label) = match (self.scope.since, self.scope.until) {
-            (Some(since), Some(until)) => (since, until, "the chosen dates".to_string()),
-            _ => {
-                let argument = call.string("day").unwrap_or("today");
-                let Some(day) = parse_day(argument, self.now) else {
-                    return Ok(ToolResult::plain(
-                        format!("Could not understand day '{argument}'."),
-                        "bad day argument",
-                    ));
-                };
-                let (start, end) = time::local_day_bounds(day);
-                (start, end, day.format("%A, %b %-d, %Y").to_string())
-            }
-        };
-        let blocks = self.library.activity_blocks(start, end)?;
-        let meetings: Vec<&Meeting> = self
-            .meetings
-            .iter()
-            .filter(|m| m.started_at >= start && m.started_at < end)
-            .collect();
-        let mut evidence = Sources::default();
-        if blocks.is_empty() {
-            return Ok(ToolResult {
-                text: format!("No app activity tracked on {label}."),
-                summary: format!("{label} — 0 activity blocks"),
-                evidence,
-            });
-        }
-        let mut totals: HashMap<&str, f64> = HashMap::new();
-        let mut titles: HashMap<&str, HashMap<&str, f64>> = HashMap::new();
-        for block in &blocks {
-            let seconds = (block.end.min(end) - block.start.max(start))
-                .num_milliseconds()
-                .max(0) as f64
-                / 1000.0;
-            *totals.entry(&block.app).or_default() += seconds;
-            if !block.title.is_empty() {
-                *titles
-                    .entry(&block.app)
-                    .or_default()
-                    .entry(&block.title)
-                    .or_default() += seconds;
-            }
-        }
-        let tracked: f64 = totals.values().sum();
-        let mut lines = vec![
-            format!("# Activity on {label}"),
-            format!(
-                "Tracked {} across {} app{}.",
-                activity_duration(tracked),
-                totals.len(),
-                if totals.len() == 1 { "" } else { "s" }
-            ),
-        ];
-        let mut apps: Vec<(&&str, &f64)> = totals.iter().collect();
-        apps.sort_by(|a, b| b.1.total_cmp(a.1).then(a.0.cmp(b.0)));
-        for (app, seconds) in apps.into_iter().take(10) {
-            let mut top: Vec<(&&str, &f64)> = titles
-                .get(*app)
-                .map(|t| t.iter().collect())
-                .unwrap_or_default();
-            top.sort_by(|a, b| b.1.total_cmp(a.1).then(a.0.cmp(b.0)));
-            let detail: Vec<String> = top.iter().take(3).map(|(t, _)| clean(t)).collect();
-            let detail = if detail.is_empty() {
-                String::new()
-            } else {
-                format!(" — {}", detail.join("; "))
-            };
-            lines.push(format!("- {app}: {}{detail}", activity_duration(*seconds)));
-        }
-        if !meetings.is_empty() {
-            lines.push(String::new());
-            lines.push("Recorded meetings that day:".into());
-            for meeting in &meetings {
-                evidence.add_meeting(meeting.id, &meeting.display_title(), None);
-                lines.push(format!(
-                    "- [{}] {} — {}, {}",
-                    meeting.short_id(),
-                    meeting.display_title(),
-                    date_label(meeting.started_at),
-                    time::meeting_duration_label(meeting.duration_seconds())
-                ));
-            }
-        }
-        Ok(ToolResult {
-            text: lines.join("\n"),
-            summary: format!(
-                "{label} — {} activity block{}",
-                blocks.len(),
-                if blocks.len() == 1 { "" } else { "s" }
-            ),
-            evidence,
-        })
-    }
 }
 
 /// One window of a transcript from `start`: whole lines up to `limit`
@@ -1304,29 +945,6 @@ fn date_label(at: DateTime<Utc>) -> String {
         .to_string()
 }
 
-/// "2h 05m", "12m", "40s".
-fn activity_duration(seconds: f64) -> String {
-    let total = seconds.max(0.0) as u64;
-    let (hours, minutes) = (total / 3_600, (total % 3_600) / 60);
-    if hours > 0 {
-        format!("{hours}h {minutes:02}m")
-    } else if minutes > 0 {
-        format!("{minutes}m")
-    } else {
-        format!("{total}s")
-    }
-}
-
-/// 'today', 'yesterday' or `YYYY-MM-DD`.
-fn parse_day(argument: &str, now: DateTime<Utc>) -> Option<NaiveDate> {
-    let today = now.with_timezone(&Local).date_naive();
-    match argument.trim().to_lowercase().as_str() {
-        "" | "today" => Some(today),
-        "yesterday" => today.pred_opt(),
-        other => NaiveDate::parse_from_str(other, "%Y-%m-%d").ok(),
-    }
-}
-
 // ---------------------------------------------------------------- prompt
 
 /// `ChatPrompt.systemPrompt`: the tool catalogue, how to call tools and
@@ -1363,14 +981,14 @@ pub fn system_prompt(tools: &[ToolSpec], overview: &str, inference_privacy: &str
   {\"tool\": \"search_meetings\", \"arguments\": {\"query\": \"pricing decision\"}}
 • You then receive a line starting with \"Observation:\" with the result.
 • Call one tool at a time. When you have enough information, reply with your final answer in plain language — no JSON, no tool call.
-• Prefer search_meetings for questions about what was said or decided. Use get_meeting to read a specific meeting's summary or transcript. Use list_meetings to enumerate meetings. Use get_action_items for to-dos, decisions, or follow-ups. Use search_screen for things the user read or saw on screen (docs, sites, code, messages). Use activity_summary for how a day was spent across apps."
+• Prefer search_meetings for questions about what was said or decided. Use get_meeting to read a specific meeting's summary or transcript. Use list_meetings to enumerate meetings."
             .into(),
     );
     lines.push(String::new());
     lines.push(
         "Citing sources:
 • When part of your final answer comes from a specific meeting, append a citation marker right after that sentence: [meeting:ID], or [meeting:ID@HH:MM:SS] to point at a moment in the transcript. Use the exact meeting id a tool returned — never invent one. Use only a timestamp explicitly returned in an observation. The app renders markers as links; don't explain them.
-• When part of your final answer comes from search_screen, append the exact [screen:ID] marker that search_screen returned. The app renders it as a private, local thumbnail linking to that captured moment. Never invent a screen id."
+"
             .into(),
     );
     if !overview.is_empty() {
@@ -1430,9 +1048,6 @@ fn icon(tool: &str) -> &'static str {
         "search_meetings" => "magnifyingglass",
         "list_meetings" => "list.bullet",
         "get_meeting" => "doc.text",
-        "get_action_items" => "checklist",
-        "search_screen" => "rectangle.on.rectangle",
-        "activity_summary" => "calendar.day.timeline.left",
         _ => "wrench.and.screwdriver",
     }
 }
@@ -1449,18 +1064,6 @@ fn start_label(call: &ToolCall) -> String {
             .map(|q| format!("Listing meetings matching “{q}”"))
             .unwrap_or_else(|| "Listing meetings".into()),
         "get_meeting" => format!("Reading meeting {}", call.string("id").unwrap_or("latest")),
-        "get_action_items" => call
-            .string("id")
-            .map(|id| format!("Collecting outcomes from meeting {id}"))
-            .unwrap_or_else(|| "Collecting recent outcomes".into()),
-        "search_screen" => format!(
-            "Searching screen text for “{}”",
-            call.string("query").unwrap_or("")
-        ),
-        "activity_summary" => format!(
-            "Summarising activity for {}",
-            call.string("day").unwrap_or("today")
-        ),
         other => format!("Running {other}"),
     }
 }
@@ -1471,9 +1074,6 @@ fn finish_label(tool: &str, summary: &str) -> String {
         "search_meetings" => format!("Searched meetings — {summary}"),
         "list_meetings" => format!("Listed {summary}"),
         "get_meeting" => format!("Read “{summary}”"),
-        "get_action_items" => format!("Collected outcomes — {summary}"),
-        "search_screen" => format!("Searched screen text — {summary}"),
-        "activity_summary" => format!("Summarised {summary}"),
         _ => summary.to_string(),
     }
 }
@@ -1626,16 +1226,9 @@ mod tests {
     use std::sync::Arc;
 
     fn names() -> BTreeSet<&'static str> {
-        [
-            "search_meetings",
-            "list_meetings",
-            "get_meeting",
-            "get_action_items",
-            "search_screen",
-            "activity_summary",
-        ]
-        .into_iter()
-        .collect()
+        ["search_meetings", "list_meetings", "get_meeting"]
+            .into_iter()
+            .collect()
     }
 
     fn call(name: &str, arguments: &[(&str, &str)]) -> Action {
@@ -1671,13 +1264,6 @@ mod tests {
                 &tools
             ),
             call("get_meeting", &[("id", "latest"), ("include", "all")])
-        );
-        assert_eq!(
-            parse(
-                r#"<think>maybe {"tool":"x"}</think>{"tool_name": "search_screen", "parameters": {"query": "{brace}"}}"#,
-                &tools
-            ),
-            call("search_screen", &[("query", "{brace}")])
         );
         // An unknown name, or prose quoting JSON, stays an answer.
         assert_eq!(
@@ -2031,13 +1617,11 @@ mod tests {
         };
         let scope = AskScope {
             include_meetings: false,
-            include_screen: true,
-            include_activity: true,
             ..AskScope::default()
         };
         let tools = Tools::new(&library, None, scope, Utc::now()).unwrap();
         let specs: Vec<&str> = tools.specs().iter().map(|s| s.name).collect();
-        assert_eq!(specs, ["search_screen", "activity_summary"]);
+        assert!(specs.is_empty());
         assert!(tools.library_overview().is_empty());
         let refused = tools.run(&ToolCall {
             name: "list_meetings".into(),

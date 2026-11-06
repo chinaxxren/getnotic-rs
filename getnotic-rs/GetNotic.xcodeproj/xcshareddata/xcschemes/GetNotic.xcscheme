@@ -69,7 +69,7 @@
       debugServiceExtension = "internal"
       allowLocationSimulation = "YES">
       <PathRunnable
-         FilePath = "/Users/chinaxxren/Desktop/Voice/lokalbot/getnotic-rs/dist/GetNotic.app/Contents/MacOS/getnotic"
+         FilePath = "/Users/chinaxxren/Desktop/Voice/lokalbot/getnotic-rs/dist/GetNotic.app"
          runnableDebuggingMode = "0">
       </PathRunnable>
    </LaunchAction>

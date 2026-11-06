@@ -18,7 +18,7 @@ foreach ($file in 'getnotic.exe', 'getnotic-cli.exe', 'LICENSE.txt', 'THIRD_PART
 if (-not (Test-Path $shortcut)) { throw 'no Start menu shortcut' }
 $folder = (New-Object -ComObject Shell.Application).NameSpace((Split-Path $shortcut))
 $appId = $folder.ParseName('GetNotic.lnk').ExtendedProperty('System.AppUserModel.ID')
-if ($appId -ne 'com.getnotic.GetNotic') { throw "the shortcut's app id is '$appId'" }
+if ($appId -ne 'com.getnotic.desktopapp') { throw "the shortcut's app id is '$appId'" }
 
 $entry = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' |
   ForEach-Object { Get-ItemProperty $_.PSPath } |

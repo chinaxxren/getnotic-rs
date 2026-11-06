@@ -2,10 +2,10 @@
 //! (`MeetingListView.swift`, `MeetingWorkspaceView.swift`,
 //! `LiveMeetingDetailView.swift`).
 
+mod ask_ai;
 mod detail;
 mod detail_echo;
 pub(crate) mod dialogs;
-mod follow_up;
 mod history;
 pub(crate) mod list;
 mod live;
@@ -15,7 +15,6 @@ pub mod model;
 mod official;
 mod pdf;
 mod playback;
-mod speaker_suggestions;
 mod transcript;
 
 use std::cell::Cell;
@@ -23,7 +22,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use crate::i18n::h_flex;
-use getnotic_core::{ActionStatus, Meeting};
+use getnotic_core::Meeting;
+use getnotic_core::settings::ModelSource;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -31,15 +31,15 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, ClipboardItem, Context, Entity, FocusHandle,
     IntoElement, ListAlignment, ListOffset, ListState, ParentElement as _, Pixels, Render,
-    SharedString, Styled as _, Subscription, Task, Window, anchored, canvas, deferred, div, point,
-    px,
+    ScrollAnchor, ScrollHandle, SharedString, Styled as _, Subscription, Task, Window, anchored,
+    canvas, deferred, div, point, px,
 };
 use uuid::Uuid;
 
 use self::model::MeetingDoc;
 use crate::pages::Page;
-use crate::state::{AppData, AppEvent, AskRequest, MeetingTab, RecordingState};
-use crate::theme::metric;
+use crate::state::{AppData, AppEvent, MeetingTab, RecordingState};
+use crate::theme::{LbThemeExt as _, metric};
 use crate::ui::{self, Ico};
 
 // EchoMind's detail navigation is five visual modes. Modes without a native
@@ -48,8 +48,9 @@ use crate::ui::{self, Ico};
 fn tab_index(tab: MeetingTab) -> usize {
     match tab {
         MeetingTab::Transcript => 0,
-        MeetingTab::Summary => 3,
-        MeetingTab::Notes => 4,
+        MeetingTab::ManualNotes => 3,
+        MeetingTab::Summary => 4,
+        MeetingTab::Notes => 5,
         MeetingTab::Review => 2,
     }
 }
@@ -57,7 +58,8 @@ fn tab_index(tab: MeetingTab) -> usize {
 fn tab_at(index: usize) -> MeetingTab {
     match index {
         0 | 1 | 2 => MeetingTab::Transcript,
-        3 => MeetingTab::Summary,
+        3 => MeetingTab::ManualNotes,
+        4 => MeetingTab::Summary,
         _ => MeetingTab::Notes,
     }
 }
@@ -89,10 +91,10 @@ pub(crate) struct NotesEditor {
 
 pub(crate) struct FindBar {
     pub input: Entity<InputState>,
-    /// Opened with Find; on the Transcript tab the bar is always shown.
+    /// Opened with Find and kept visible while switching detail tabs.
     pub open: bool,
     pub query: String,
-    /// (row, byte range) of every occurrence.
+    /// (visible text segment, byte range) of every occurrence in the active tab.
     pub matches: Vec<(usize, std::ops::Range<usize>)>,
     pub current: usize,
 }
@@ -111,6 +113,7 @@ pub struct MeetingsPage {
     list_state: ListState,
     /// The meeting the workspace shows.
     selected: Option<Uuid>,
+    model_source: ModelSource,
     /// Every selected meeting, for merging and deleting several at once;
     /// just `selected` unless Ctrl- or Shift-clicked.
     selection: Vec<Uuid>,
@@ -135,6 +138,8 @@ pub struct MeetingsPage {
     speakers_expanded: bool,
     transcript_state: ListState,
     find: FindBar,
+    detail_scroll: ScrollHandle,
+    find_anchors: Rc<std::cell::RefCell<Vec<Option<ScrollAnchor>>>>,
     notes: NotesEditor,
     live_notes: NotesEditor,
     /// The live transcript list: follows new lines until the user scrolls up.
@@ -152,19 +157,23 @@ pub struct MeetingsPage {
     tick: Option<Task<()>>,
     /// The meeting list page, starting at 1.
     history_page: usize,
-    /// Titles returned by the GetNotic meetings API, keyed by server meeting ID.
-    remote_titles: Option<std::collections::HashMap<String, String>>,
-    remote_titles_loading: bool,
+    /// Official meetings returned by the API, projected into the existing
+    /// detail model so transcript and summary data can load remotely.
+    remote_meetings: Option<Vec<Meeting>>,
+    remote_meetings_loading: bool,
+    remote_meetings_error: Option<String>,
+    ask_ai: ask_ai::Panel,
     _subscriptions: Vec<Subscription>,
 }
 
 impl MeetingsPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let data = AppData::global(cx);
+        let model_source = data.read(cx).settings.model_source;
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索我的笔记..."));
         let find_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(crate::i18n::placeholder(
-                "Search Transcript",
+                "Search current tab",
                 window,
                 cx,
             ))
@@ -200,13 +209,15 @@ impl MeetingsPage {
             cx.subscribe_in(
                 &find_input,
                 window,
-                |this, input, event: &InputEvent, _, cx| match event {
+                |this, input, event: &InputEvent, window, cx| match event {
                     InputEvent::Change => {
                         this.find.query = input.read(cx).value().to_string();
-                        this.update_find_matches(true, cx);
+                        this.update_find_matches();
+                        this.move_find(0, window, cx);
+                        cx.notify();
                     }
                     InputEvent::PressEnter { shift, .. } => {
-                        this.move_find(if *shift { -1 } else { 1 }, cx)
+                        this.move_find(if *shift { -1 } else { 1 }, window, cx)
                     }
                     _ => {}
                 },
@@ -243,6 +254,7 @@ impl MeetingsPage {
             content_task: None,
             list_state: ListState::new(0, ListAlignment::Top, px(400.)),
             selected: None,
+            model_source,
             selection: Vec::new(),
             selection_anchor: None,
             doc: None,
@@ -259,6 +271,7 @@ impl MeetingsPage {
             full_notes_expanded: false,
             speakers_expanded: false,
             transcript_state: ListState::new(0, ListAlignment::Top, px(600.)),
+            detail_scroll: ScrollHandle::new(),
             find: FindBar {
                 input: find_input,
                 open: false,
@@ -266,6 +279,7 @@ impl MeetingsPage {
                 matches: Vec::new(),
                 current: 0,
             },
+            find_anchors: Rc::default(),
             notes: NotesEditor {
                 input: notes_input,
                 meeting: None,
@@ -295,8 +309,10 @@ impl MeetingsPage {
             page_bounds: Rc::new(Cell::new(None)),
             tick: None,
             history_page: 1,
-            remote_titles: None,
-            remote_titles_loading: false,
+            remote_meetings: None,
+            remote_meetings_loading: false,
+            remote_meetings_error: None,
+            ask_ai: ask_ai::Panel::new(window, cx),
             _subscriptions: subscriptions,
         };
         this.on_data_changed(window, cx);
@@ -307,6 +323,21 @@ impl MeetingsPage {
 
     /// Applies navigation requests and reloads after library changes.
     fn on_data_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let model_source = self.data.read(cx).settings.model_source;
+        if model_source != self.model_source {
+            self.flush_notes(cx);
+            self.stop_playback();
+            self.selected = None;
+            self.selection.clear();
+            self.selection_anchor = None;
+            self.doc = None;
+            self.doc_loading = false;
+            self.load_generation += 1;
+            self.official = Default::default();
+            self.model_source = model_source;
+            self.history_page = 1;
+            cx.notify();
+        }
         let show_list = self.data.update(cx, |data, _| {
             std::mem::take(&mut data.meeting_list_requested)
         });
@@ -337,6 +368,7 @@ impl MeetingsPage {
             if focus.tab == MeetingTab::Transcript && focus.at.is_some() {
                 self.find.open = false;
             }
+            self.update_find_matches();
             cx.notify();
         }
         if self.playing && self.data.read(cx).section != crate::state::Section::Meetings {
@@ -357,11 +389,24 @@ impl MeetingsPage {
             return;
         }
         let live = data.recording.meeting().map(|m| m.id);
-        self.selection
-            .retain(|id| data.meeting(*id).is_some() || Some(*id) == live);
-        let exists = self
-            .selected
-            .is_some_and(|id| data.meeting(id).is_some() || Some(id) == live);
+        self.selection.retain(|id| {
+            data.meeting(*id).is_some()
+                || Some(*id) == live
+                || (self.model_source.is_official()
+                    && self
+                        .remote_meetings
+                        .as_ref()
+                        .is_some_and(|meetings| meetings.iter().any(|meeting| meeting.id == *id)))
+        });
+        let exists = self.selected.is_some_and(|id| {
+            data.meeting(id).is_some()
+                || Some(id) == live
+                || (self.model_source.is_official()
+                    && self
+                        .remote_meetings
+                        .as_ref()
+                        .is_some_and(|meetings| meetings.iter().any(|meeting| meeting.id == id)))
+        });
         if !exists && self.selected.is_some() {
             // EchoMind opens on the meeting list; a deleted meeting returns there.
             self.selected = None;
@@ -380,6 +425,17 @@ impl MeetingsPage {
             .meeting()
             .filter(|m| m.id == id)
             .cloned()
+            .or_else(|| {
+                if self.model_source.is_official() {
+                    self.remote_meetings
+                        .as_ref()?
+                        .iter()
+                        .find(|meeting| meeting.id == id)
+                        .cloned()
+                } else {
+                    None
+                }
+            })
             .or_else(|| data.meeting(id).cloned())
     }
 
@@ -450,6 +506,9 @@ impl MeetingsPage {
 
     /// The selected meetings that exist, in list order.
     pub(crate) fn selected_meetings(&self, cx: &App) -> Vec<Meeting> {
+        if self.model_source.is_official() {
+            return Vec::new();
+        }
         let data = self.data.read(cx);
         data.meetings
             .iter()
@@ -512,7 +571,7 @@ impl MeetingsPage {
                 if switched || audio_changed {
                     this.open_player(cx);
                 }
-                this.update_find_matches(false, cx);
+                this.update_find_matches();
                 this.reveal_focus();
                 this.load_official(cx);
                 cx.notify();
@@ -546,27 +605,15 @@ impl MeetingsPage {
 
     pub(crate) fn set_tab(&mut self, tab: MeetingTab, cx: &mut Context<Self>) {
         if self.tab == tab {
+            self.update_find_matches();
+            cx.notify();
             return;
         }
         if self.tab == MeetingTab::Transcript && tab != MeetingTab::Transcript && !self.find.open {
             self.find.matches.clear();
         }
         self.tab = tab;
-        self.reveal_focus();
-        cx.notify();
-    }
-
-    /// Opens the transcript at `seconds`, highlighting that passage.
-    pub(crate) fn show_evidence(&mut self, seconds: f64, cx: &mut Context<Self>) {
-        self.tab = MeetingTab::Transcript;
-        self.focus_at = Some(seconds);
-        self.pending_reveal = true;
-        if let Some(doc) = self.doc.as_ref() {
-            let duration = doc.meeting.duration_seconds();
-            if duration > 0. {
-                self.playhead = (seconds / duration).clamp(0., 1.) as f32;
-            }
-        }
+        self.update_find_matches();
         self.reveal_focus();
         cx.notify();
     }
@@ -715,11 +762,15 @@ impl MeetingsPage {
     // ----------------------------------------------------------------- find
 
     pub(crate) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab == MeetingTab::Review || self.shown_tab() > 4 {
+            return;
+        }
         self.find.open = true;
-        self.tab = MeetingTab::Transcript;
         self.find
             .input
             .update(cx, |input, cx| input.focus(window, cx));
+        self.update_find_matches();
+        self.move_find(0, window, cx);
         cx.notify();
     }
 
@@ -733,62 +784,81 @@ impl MeetingsPage {
         cx.notify();
     }
 
-    fn update_find_matches(&mut self, reveal: bool, cx: &mut Context<Self>) {
-        let needle = self.find.query.trim().to_lowercase();
+    pub(super) fn update_find_matches(&mut self) {
+        let needle = self.find.query.trim();
         self.find.matches.clear();
         self.find.current = 0;
-        if let (false, Some(doc)) = (needle.is_empty(), self.doc.as_ref()) {
-            for (row_ix, row) in doc.rows.iter().enumerate() {
-                let haystack = row.text.to_lowercase();
-                // Lowercasing can change byte lengths for some scripts; only
-                // highlight when the offsets still line up.
-                if haystack.len() != row.text.len() {
-                    if haystack.contains(&needle) {
-                        self.find.matches.push((row_ix, 0..0));
-                    }
-                    continue;
-                }
-                let mut from = 0;
-                while let Some(found) = haystack[from..].find(&needle) {
-                    let start = from + found;
-                    self.find
-                        .matches
-                        .push((row_ix, start..start + needle.len()));
-                    from = start + needle.len().max(1);
-                }
+        if !needle.is_empty() {
+            for (segment_ix, text) in self.selected_search_segments().iter().enumerate() {
+                self.find.matches.extend(
+                    find_occurrences(text, self.find.query.trim())
+                        .into_iter()
+                        .map(|range| (segment_ix, range)),
+                );
             }
         }
-        if reveal && let Some((row, _)) = self.find.matches.first() {
-            self.transcript_state.scroll_to_reveal_item(row + 1);
-        }
-        cx.notify();
     }
 
-    pub(crate) fn move_find(&mut self, by: isize, cx: &mut Context<Self>) {
+    pub(super) fn highlighted_find_text(
+        &self,
+        text: &str,
+        segment: usize,
+        cx: &App,
+    ) -> gpui_kit::StyledText {
+        use gpui_kit::{FontWeight, HighlightStyle, StyledText};
+
+        let palette = cx.lb();
+        let highlights = self
+            .find
+            .matches
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (at, range))| {
+                (*at == segment).then(|| {
+                    let active = index == self.find.current;
+                    (
+                        range.clone(),
+                        HighlightStyle {
+                            background_color: Some(if active {
+                                palette.accent_fill.opacity(0.28)
+                            } else {
+                                palette.accent_wash
+                            }),
+                            font_weight: Some(FontWeight::SEMIBOLD),
+                            ..Default::default()
+                        },
+                    )
+                })
+            });
+        StyledText::new(text.to_string()).with_highlights(highlights)
+    }
+
+    pub(super) fn find_anchor(&self, segment: usize) -> Option<ScrollAnchor> {
+        let mut anchors = self.find_anchors.borrow_mut();
+        anchors.resize_with(segment + 1, || None);
+        if anchors[segment].is_none() {
+            anchors[segment] = Some(ScrollAnchor::for_handle(self.detail_scroll.clone()));
+        }
+        anchors[segment].clone()
+    }
+
+    pub(crate) fn move_find(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
         let count = self.find.matches.len();
         if count == 0 {
             return;
         }
-        self.find.current = (self.find.current as isize + by).rem_euclid(count as isize) as usize;
-        let row = self.find.matches[self.find.current].0;
-        self.transcript_state.scroll_to_reveal_item(row + 1);
-        cx.notify();
-    }
-
-    // -------------------------------------------------------------- actions
-
-    pub(crate) fn set_action_status(
-        &mut self,
-        action_id: String,
-        status: ActionStatus,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(meeting_id) = self.doc.as_ref().map(|d| d.meeting.id) else {
-            return;
-        };
-        self.data.update(cx, |data, cx| {
-            data.set_action_status(meeting_id, action_id, status, cx)
-        });
+        if by != 0 {
+            self.find.current =
+                (self.find.current as isize + by).rem_euclid(count as isize) as usize;
+        }
+        if let Some((segment, _)) = self.find.matches.get(self.find.current)
+            && let Some(Some(anchor)) = self.find_anchors.borrow().get(*segment)
+        {
+            anchor.scroll_to(window, cx);
+        }
+        if by != 0 {
+            cx.notify();
+        }
     }
 
     pub(crate) fn process(&mut self, transcribe: bool, summarize: bool, cx: &mut Context<Self>) {
@@ -807,25 +877,15 @@ impl MeetingsPage {
         });
     }
 
-    fn open_follow_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(doc) = self.doc.clone() else { return };
-        follow_up::FollowUpSheet::open(self.data.clone(), doc.meeting.clone(), window, cx);
-    }
-
     fn ask_meeting(&mut self, cx: &mut Context<Self>) {
-        let Some(meeting_id) = self.selected else {
+        let Some(meeting_id) = self
+            .doc
+            .as_ref()
+            .and_then(|doc| doc.meeting.getnotic_meeting_id())
+        else {
             return;
         };
-        self.data.update(cx, |data, cx| {
-            data.ask(
-                AskRequest {
-                    question: getnotic_i18n::tr("Help me understand this meeting").into(),
-                    meeting_ids: vec![meeting_id],
-                    submit: false,
-                },
-                cx,
-            )
-        });
+        self.ask_ai.open_for(meeting_id, cx);
     }
 
     fn copy_text(&self, text: String, message: &str, cx: &mut Context<Self>) {
@@ -833,6 +893,44 @@ impl MeetingsPage {
         let message = message.to_string();
         self.data
             .update(cx, |data, cx| data.show_message(message, cx));
+    }
+
+    fn share_meeting(&self, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc.clone() else { return };
+        let Some(id) = doc.meeting.getnotic_meeting_id() else {
+            self.data.update(cx, |data, cx| {
+                data.show_message(getnotic_i18n::tr("This meeting cannot be shared."), cx)
+            });
+            return;
+        };
+        let Some(token) = getnotic_engine::secrets::getnotic_token() else {
+            self.data.update(cx, |data, cx| {
+                data.show_message(getnotic_i18n::tr("Sign in to share this meeting."), cx)
+            });
+            return;
+        };
+        let base = getnotic_core::config::Config::global().base_url();
+        let data = self.data.clone();
+        cx.spawn(async move |_, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let api = getnotic_ai::getnotic_api::GetNoticApi::new(base.clone(), token);
+                    let share_token = api.create_share_token(&id)?;
+                    Ok::<String, anyhow::Error>(format!(
+                        "{}/share/meeting/{id}?st={share_token}",
+                        base.trim_end_matches('/')
+                    ))
+                })
+                .await;
+            let _ = data.update(cx, |data, cx| match result {
+                Ok(url) => {
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(url));
+                    data.show_message(getnotic_i18n::tr("Share link copied."), cx);
+                }
+                Err(err) => data.show_message(format!("无法生成分享链接：{err}"), cx),
+            });
+        })
+        .detach();
     }
 
     fn export_markdown(&mut self, cx: &mut Context<Self>) {
@@ -845,6 +943,7 @@ impl MeetingsPage {
             0 => "transcript",
             1 => "translation",
             2 => "transcript-and-translation",
+            3 => "manual-notes",
             _ => "summary",
         };
         let name = format!(
@@ -991,6 +1090,50 @@ impl MeetingsPage {
     }
 }
 
+fn find_occurrences(text: &str, needle: &str) -> Vec<std::ops::Range<usize>> {
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let mut folded = String::new();
+    let mut source_starts = Vec::new();
+    let mut source_ends = Vec::new();
+    for (start, ch) in text.char_indices() {
+        let end = start + ch.len_utf8();
+        for folded_ch in ch.to_lowercase() {
+            folded.push(folded_ch);
+            for _ in 0..folded_ch.len_utf8() {
+                source_starts.push(start);
+                source_ends.push(end);
+            }
+        }
+    }
+    let needle = needle.to_lowercase();
+    let mut matches = Vec::new();
+    let mut from = 0;
+    while let Some(found) = folded[from..].find(&needle) {
+        let start = from + found;
+        let end = start + needle.len();
+        matches.push(source_starts[start]..source_ends[end - 1]);
+        from = end;
+    }
+    matches
+}
+
+#[cfg(test)]
+mod find_tests {
+    use super::find_occurrences;
+
+    #[test]
+    fn maps_case_insensitive_matches_to_original_utf8_ranges() {
+        assert_eq!(
+            find_occurrences("Meeting 会议 meeting", "MEETING"),
+            [0..7, 15..22]
+        );
+        assert_eq!(find_occurrences("你好，会议记录", "会议"), [9..15]);
+        assert_eq!(find_occurrences("İstanbul", "i"), [0..2]);
+    }
+}
+
 /// A toolbar menu symbol with a small chevron, like macOS menu buttons.
 fn menu_glyph(icon: Ico, chevron: bool, cx: &App) -> impl IntoElement {
     use crate::theme::LbThemeExt as _;
@@ -1016,20 +1159,7 @@ impl Page for MeetingsPage {
         let Some(meeting) = self.selected_meeting(cx) else {
             return getnotic_i18n::tr("My notes").into();
         };
-        let title = meeting.display_title();
-        // Keep the title clear of the tabs.
-        let budget = match (self.page_bounds.get(), self.tabs_geometry()) {
-            (Some(page), Some((x, _))) => {
-                (f32::from(x - page.origin.x - px(36.)) / 9.2).max(8.) as usize
-            }
-            _ => 40,
-        };
-        if title.chars().count() > budget {
-            let cut: String = title.chars().take(budget.saturating_sub(1)).collect();
-            format!("{}…", cut.trim_end()).into()
-        } else {
-            title.into()
-        }
+        meeting.display_title().into()
     }
 
     fn toolbar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1054,21 +1184,6 @@ impl Page for MeetingsPage {
             .page_bounds
             .get()
             .is_some_and(|b| b.size.width < px(900.));
-        // `Draft follow-up…` needs outcomes that are not being rewritten right
-        // now; a queued or waiting meeting keeps its current outcomes.
-        let can_follow_up = self.doc.as_ref().is_some_and(|d| {
-            use crate::state::ProcessingStage as Stage;
-            d.outcomes.as_ref().is_some_and(|o| !o.is_empty())
-                && !matches!(
-                    self.data.read(cx).processing.get(&d.meeting.id),
-                    Some(
-                        Stage::PreparingModel(_)
-                            | Stage::Transcribing
-                            | Stage::IdentifyingSpeakers
-                            | Stage::Summarizing
-                    )
-                )
-        });
         let busy = self
             .doc
             .as_ref()
@@ -1080,15 +1195,16 @@ impl Page for MeetingsPage {
         let official_meeting = self.official.meeting.is_some();
         let summary_label = self.summary_menu_label();
         let summary_enabled = self.can_open_summary_dialog();
-        let has_exportable_tab = self.shown_tab() <= 3 && self.selected_tab_content().is_some();
-        let summary_pdf_enabled = self.shown_tab() == 3
+        let searchable_tab = self.tab != MeetingTab::Review && self.shown_tab() <= 4;
+        let has_exportable_tab = self.shown_tab() <= 4 && self.selected_tab_content().is_some();
+        let summary_pdf_enabled = self.shown_tab() == 4
             && (matches!(self.official.summary, official::Load::Ready(_))
                 || (matches!(self.official.summary, official::Load::Off)
                     && self.doc.as_ref().is_some_and(|doc| {
                         doc.summary.as_ref().is_some_and(|s| !s.trim().is_empty())
                     })));
         let mindmap_pdf_enabled =
-            self.shown_tab() == 4 && matches!(self.official.mindmap, official::Load::Ready(_));
+            self.shown_tab() == 5 && matches!(self.official.mindmap, official::Load::Ready(_));
         let page = cx.entity().downgrade();
         let export_page = page.clone();
         let pdf_page = page.clone();
@@ -1133,14 +1249,18 @@ impl Page for MeetingsPage {
                                 ))
                                 .separator()
                             })
-                            .item(item(
-                                getnotic_i18n::tr("Ask This Meeting"),
-                                |this, _, cx| this.ask_meeting(cx),
-                            ))
-                            .item(item(
-                                getnotic_i18n::tr("Find on this meeting page (Ctrl+F)"),
-                                |this, window, cx| this.open_find(window, cx),
-                            ))
+                            .when(official_meeting, |menu| {
+                                menu.item(item(
+                                    getnotic_i18n::tr("Ask This Meeting"),
+                                    |this, _, cx| this.ask_meeting(cx),
+                                ))
+                            })
+                            .when(searchable_tab, |menu| {
+                                menu.item(item(
+                                    getnotic_i18n::tr("Find on this meeting page (Ctrl+F)"),
+                                    |this, window, cx| this.open_find(window, cx),
+                                ))
+                            })
                             .when(has_exportable_tab, |menu| {
                                 menu.separator()
                                     .item(
@@ -1190,17 +1310,6 @@ impl Page for MeetingsPage {
                                     }),
                             )
                         });
-                        let follow_up = p.clone();
-                        let menu = menu.when(can_follow_up, |menu| {
-                            menu.item(
-                                PopupMenuItem::new(getnotic_i18n::tr("Draft follow-up…")).on_click(
-                                    move |_, window, cx| {
-                                        let _ = follow_up
-                                            .update(cx, |this, cx| this.open_follow_up(window, cx));
-                                    },
-                                ),
-                            )
-                        });
                         let undo = p.clone();
                         let menu = menu.when(is_merged && !busy, |menu| {
                             menu.item(
@@ -1239,22 +1348,45 @@ impl Page for MeetingsPage {
                             }
                         }))
                         .separator()
-                        .item(item(
-                            getnotic_i18n::tr("Delete…"),
-                            |this, window, cx| {
-                                if let Some(id) = this.selected {
-                                    dialogs::confirm_delete(
-                                        this.data.clone(),
-                                        vec![id],
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            },
-                        ))
+                        .item({
+                            let delete_page = more_page.clone();
+                            PopupMenuItem::new(getnotic_i18n::tr("Delete…")).on_click(
+                                move |_, window, cx| {
+                                    let _ = delete_page.update(cx, |this, cx| {
+                                        if let Some(doc) = this.doc.clone() {
+                                            if official_meeting {
+                                                history::open_delete(
+                                                    cx.entity(),
+                                                    this.data.clone(),
+                                                    &doc.meeting,
+                                                    window,
+                                                    cx,
+                                                );
+                                            } else {
+                                                dialogs::confirm_delete(
+                                                    this.data.clone(),
+                                                    vec![doc.meeting.id],
+                                                    window,
+                                                    cx,
+                                                );
+                                            }
+                                        }
+                                    });
+                                },
+                            )
+                        })
+                        .item({
+                            let share_page = more_page.clone();
+                            PopupMenuItem::new(getnotic_i18n::tr("Share")).on_click(
+                                move |_, _, cx| {
+                                    let _ =
+                                        share_page.update(cx, |this, cx| this.share_meeting(cx));
+                                },
+                            )
+                        })
                     }),
             )
-            .child(crate::ui::echo::utilities(&self.data, cx));
+            .child(crate::ui::echo::utilities(&self.data, false, cx));
         Some(toolbar.into_any_element())
     }
 }

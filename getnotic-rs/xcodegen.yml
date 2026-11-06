@@ -6,7 +6,7 @@ options:
   createIntermediateGroups: true
 settings:
   base:
-    PRODUCT_BUNDLE_IDENTIFIER: com.getnotic.GetNotic
+    PRODUCT_BUNDLE_IDENTIFIER: com.getnotic.desktopapp
     MACOSX_DEPLOYMENT_TARGET: "13.0"
 fileGroups:
   - crates
@@ -37,7 +37,7 @@ schemes:
           settingsTarget: GetNotic
     run:
       config: Debug
-      executable: dist/GetNotic.app/Contents/MacOS/getnotic
+      executable: dist/GetNotic.app
       workingDirectory: $(SRCROOT)
     archive:
       config: Release

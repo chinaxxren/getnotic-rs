@@ -6,13 +6,13 @@ use std::time::Instant;
 
 use getnotic_engine::{
     AskUpdate, BackgroundKind as EngineBackgroundKind, Command, Engine, EngineEvent,
-    FollowUpUpdate, RecordingUpdate, Stage,
+    RecordingUpdate, Stage,
 };
 use gpui_kit::{App, Context, Entity, Global, SharedString};
 
 use crate::state::{
-    AppData, AppEvent, AskStream, BackgroundItem, BackgroundKind, DownloadProgress,
-    FollowUpWriting, ModelStatus, ProcessingStage, RecordingState,
+    AppData, AppEvent, AskStream, BackgroundItem, BackgroundKind, DownloadProgress, ModelStatus,
+    ProcessingStage, RecordingState,
 };
 
 /// Signed in with both a token and a user id; logins saved before the user
@@ -59,6 +59,7 @@ pub fn start(data: &Entity<AppData>, cx: &mut App) -> anyhow::Result<()> {
         while let Ok(event) = receiver.recv().await {
             cx.update(|cx| {
                 data.update(cx, |data, cx| apply(data, event, cx));
+                crate::hud::sync(cx);
             });
         }
     })
@@ -70,9 +71,10 @@ pub fn start(data: &Entity<AppData>, cx: &mut App) -> anyhow::Result<()> {
 /// the app handles itself.
 pub fn handle_request(event: &AppEvent, cx: &mut App) -> bool {
     let command = match event {
-        AppEvent::StartRecording => Command::StartRecording {
+        AppEvent::StartRecording(audio_source) => Command::StartRecording {
             title: None,
             app_name: None,
+            audio_source: *audio_source,
         },
         AppEvent::StopRecording => Command::StopRecording,
         AppEvent::ProcessMeeting {
@@ -105,11 +107,7 @@ pub fn handle_request(event: &AppEvent, cx: &mut App) -> bool {
         AppEvent::CancelDownload(id) => Command::CancelDownload(id.clone()),
         AppEvent::DeleteModel(id) => Command::DeleteModel(id.clone()),
         AppEvent::PrepareModels => Command::PrepareModels,
-        AppEvent::WriteProjectNote(id) => Command::WriteProjectNote(id.clone()),
-        AppEvent::WriteFollowUp(meeting_id) => Command::WriteFollowUp(*meeting_id),
         AppEvent::LivePreview(command) => Command::LivePreview(*command),
-        AppEvent::SetCalendarLinks(links) => Command::SetCalendarLinks(links.clone()),
-        AppEvent::RefreshCalendar => Command::RefreshCalendar,
         AppEvent::SettingsChanged => {
             let settings = AppData::global(cx).read(cx).settings.clone();
             Command::UpdateSettings(Box::new(settings))
@@ -273,15 +271,6 @@ fn apply(data: &mut AppData, event: EngineEvent, cx: &mut Context<AppData>) {
             };
         }
         EngineEvent::Digest { running } => data.digest_running = running,
-        EngineEvent::ProjectNote {
-            project_id,
-            running,
-        } => {
-            data.project_notes_running.retain(|id| id != &project_id);
-            if running {
-                data.project_notes_running.push(project_id);
-            }
-        }
         EngineEvent::Background(items) => {
             data.background = items
                 .into_iter()
@@ -306,9 +295,6 @@ fn apply(data: &mut AppData, event: EngineEvent, cx: &mut Context<AppData>) {
                 data.show_message(text, cx);
             }
         }
-        EngineEvent::MeetingDetected { app_name, title } => {
-            cx.emit(AppEvent::MeetingDetected { app_name, title });
-        }
         EngineEvent::LivePreview(preview) => {
             if data.live_preview.state != preview.state {
                 log::info!(
@@ -320,32 +306,6 @@ fn apply(data: &mut AppData, event: EngineEvent, cx: &mut Context<AppData>) {
             data.live_preview = preview;
         }
         EngineEvent::Screen(status) => data.screen = status,
-        EngineEvent::Calendar(snapshot) => data.calendar = snapshot,
-        EngineEvent::MeetingPreparation(preparation) => {
-            data.meeting_preparation = Some(preparation)
-        }
-        EngineEvent::FollowUp(update) => {
-            data.follow_up = Some(match update {
-                FollowUpUpdate::Writing { meeting_id } => (meeting_id, FollowUpWriting::Writing),
-                FollowUpUpdate::Written {
-                    meeting_id,
-                    subject,
-                    body,
-                    model,
-                } => (
-                    meeting_id,
-                    FollowUpWriting::Written {
-                        subject: subject.into(),
-                        body: body.into(),
-                        model: model.into(),
-                    },
-                ),
-                FollowUpUpdate::Failed {
-                    meeting_id,
-                    message,
-                } => (meeting_id, FollowUpWriting::Failed(message.into())),
-            });
-        }
     }
     cx.notify();
 }

@@ -17,7 +17,6 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, px, relative,
 };
-use std::collections::HashMap;
 
 use super::{Entry, MeetingsPage};
 use crate::i18n::h_flex;
@@ -25,6 +24,7 @@ use crate::state::AppData;
 use crate::theme::{LbThemeExt as _, metric, ty};
 use crate::ui::echo::{self, Echo};
 use crate::ui::{self, Ico};
+use uuid::Uuid;
 
 const PAGE_SIZE: usize = 10;
 
@@ -64,19 +64,32 @@ impl MeetingsPage {
                         super::list::choose_recordings(data.clone(), window, cx)
                     }),
             )
-            .child(echo::utilities(&self.data, cx))
+            .child(echo::utilities(&self.data, false, cx))
             .into_any_element()
     }
 
-    /// Finished meetings matching the search, newest first.
+    /// The selected model source decides whether this list comes from the
+    /// official server or the local library.
     fn history_meetings(&self) -> Vec<Meeting> {
+        if self.model_source.is_official() {
+            let query = self.query.to_lowercase();
+            return self
+                .remote_meetings
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|meeting| {
+                    query.is_empty() || note_title(&meeting.title).to_lowercase().contains(&query)
+                })
+                .collect();
+        }
         self.entries
             .iter()
             .filter_map(|entry| match entry {
                 Entry::Meeting {
                     meeting,
                     live: false,
-                } => Some((**meeting).clone()),
+                } if is_nonofficial(meeting) => Some((**meeting).clone()),
                 _ => None,
             })
             .collect()
@@ -87,7 +100,9 @@ impl MeetingsPage {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.load_remote_titles(cx);
+        if self.model_source.is_official() {
+            self.load_remote_meetings(cx);
+        }
         let e = echo::echo(cx);
         let mono: SharedString = cx.theme().mono_font_family.clone();
         let meetings = self.history_meetings();
@@ -96,7 +111,14 @@ impl MeetingsPage {
         let page = self.history_page.clamp(1, pages);
         let (loaded, importing) = {
             let data = self.data.read(cx);
-            (data.meetings_loaded, data.importing.first().cloned())
+            (
+                if self.model_source.is_official() {
+                    self.remote_meetings.is_some()
+                } else {
+                    data.meetings_loaded
+                },
+                data.importing.first().cloned(),
+            )
         };
 
         let rows: Vec<AnyElement> = meetings
@@ -107,12 +129,11 @@ impl MeetingsPage {
             .map(|(ix, meeting)| self.render_history_row(ix, meeting, &e, mono.clone(), cx))
             .collect();
 
-        let column = |width: f32, icon: Ico, label: &'static str| {
+        let column = |width: f32, label: &'static str| {
             h_flex()
                 .w(relative(width))
-                .gap(px(6.))
+                .flex_none()
                 .items_center()
-                .child(ui::icon(icon, px(14.), e.muted))
                 .child(label)
         };
         let header = h_flex()
@@ -125,20 +146,42 @@ impl MeetingsPage {
             .text_size(px(12.))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(e.secondary)
-            .child(column(8. / 12., Ico::FileText, getnotic_i18n::tr("Title")))
-            .child(column(3. / 12., Ico::Calendar, "时间"))
-            .child(div().flex_1().flex().justify_end().child("操作"));
+            .child(column(5. / 10., getnotic_i18n::tr("Title")))
+            .child(
+                h_flex()
+                    .w(relative(3. / 10.))
+                    .flex_none()
+                    .justify_center()
+                    .child("时间"),
+            )
+            .child(
+                div()
+                    .w(relative(2. / 10.))
+                    .flex_none()
+                    .flex()
+                    .justify_end()
+                    .child("操作"),
+            );
 
         let body: AnyElement = if rows.is_empty() {
-            let message = if !loaded {
-                "正在读取我的笔记…"
-            } else if self.query.is_empty() {
-                "暂无我的笔记"
-            } else {
-                "未找到匹配的我的笔记"
-            };
+            let message =
+                if self.remote_meetings_error.is_some() && self.model_source.is_official() {
+                    self.remote_meetings_error.as_deref().unwrap_or_default()
+                } else if !loaded {
+                    if self.model_source.is_official() {
+                        "正在加载官方会议…"
+                    } else {
+                        "正在读取我的笔记…"
+                    }
+                } else if self.query.is_empty() {
+                    "暂无我的笔记"
+                } else {
+                    "未找到匹配的我的笔记"
+                }
+                .to_string();
             v_flex()
-                .h(px(256.))
+                .flex_1()
+                .min_h_0()
                 .items_center()
                 .justify_center()
                 .gap(px(8.))
@@ -146,18 +189,35 @@ impl MeetingsPage {
                 .text_color(e.muted)
                 .child(ui::icon(Ico::FileText, px(32.), e.muted.opacity(0.6)))
                 .child(message)
+                .when(
+                    self.model_source.is_official() && self.remote_meetings_error.is_some(),
+                    |this| {
+                        this.child(
+                            Button::new("history-retry-official")
+                                .outline()
+                                .small()
+                                .label("重试")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.remote_meetings = None;
+                                    this.remote_meetings_error = None;
+                                    this.load_remote_meetings(cx);
+                                    cx.notify();
+                                })),
+                        )
+                    },
+                )
                 .into_any_element()
         } else {
             v_flex()
                 .id("history-rows")
                 .flex_1()
                 .min_h_0()
+                .w_full()
                 .overflow_y_scroll()
                 .children(rows)
                 .into_any_element()
         };
 
-        let chip_hover = e.nav_hover;
         let footer = h_flex()
             .flex_none()
             .h(px(48.))
@@ -191,35 +251,20 @@ impl MeetingsPage {
                         cx,
                     ))
                     .child(
-                        h_flex()
-                            .gap(px(4.))
-                            .px(px(4.))
-                            .children((1..=pages).map(|n| {
-                                let active = n == page;
-                                div()
-                                    .id(("history-page", n))
-                                    .size(metric::CONTROL_HEIGHT)
-                                    .rounded(px(6.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .font_family(mono.clone())
-                                    .cursor_pointer()
-                                    .when(active, |this| {
-                                        this.bg(e.primary)
-                                            .text_color(e.primary_text)
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                    })
-                                    .when(!active, |this| {
-                                        this.text_color(e.nav_text)
-                                            .hover(move |style| style.bg(chip_hover))
-                                    })
-                                    .child(n.to_string())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.history_page = n;
-                                        cx.notify();
-                                    }))
-                            })),
+                        h_flex().px(px(4.)).child(
+                            div()
+                                .id("history-current-page")
+                                .size(metric::CONTROL_HEIGHT)
+                                .rounded(px(6.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .font_family(mono.clone())
+                                .bg(e.primary)
+                                .text_color(e.primary_text)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(page.to_string()),
+                        ),
                     )
                     .child(step_button(
                         "history-next",
@@ -303,23 +348,23 @@ impl MeetingsPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = meeting.id;
-        let title = history_title(meeting, self.remote_titles.as_ref());
-        let date = meeting
-            .started_at
-            .with_timezone(&Local)
-            .format("%Y-%m-%d %H:%M")
-            .to_string();
+        let title = history_title(meeting);
+        let date = self.history_date(meeting);
         let stage = self.data.read(cx).processing.get(&id).cloned();
         let hover = echo::hex(if cx.lb().dark { 0x242428 } else { 0xF5F7FA });
         let accent = e.accent;
         let group = SharedString::from(format!("history-row-{ix}"));
         let data = self.data.clone();
+        let page = cx.entity();
         let menu_meeting = meeting.clone();
         let badge = stage.map(|stage| super::list::stage_badge(&stage, id, self.data.clone(), cx));
 
         h_flex()
             .id(("history-row", ix))
             .group(group.clone())
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .px(px(24.))
             .py(px(14.))
             .items_center()
@@ -331,18 +376,11 @@ impl MeetingsPage {
             .hover(move |style| style.bg(hover))
             .child(
                 h_flex()
-                    .w(relative(8. / 12.))
+                    .w(relative(5. / 10.))
+                    .flex_none()
                     .min_w_0()
                     .pr(px(16.))
-                    .gap(px(12.))
                     .items_center()
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(px(8.))
-                            .rounded_full()
-                            .bg(accent.opacity(0.8)),
-                    )
                     .child(
                         div()
                             .min_w_0()
@@ -354,8 +392,11 @@ impl MeetingsPage {
                     ),
             )
             .child(
-                div()
-                    .w(relative(3. / 12.))
+                h_flex()
+                    .w(relative(3. / 10.))
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
                     .text_size(px(11.5))
                     .font_family(mono)
                     .text_color(e.secondary)
@@ -363,7 +404,8 @@ impl MeetingsPage {
             )
             .child(
                 h_flex()
-                    .flex_1()
+                    .w(relative(2. / 10.))
+                    .flex_none()
                     .justify_end()
                     .gap(px(8.))
                     .items_center()
@@ -379,6 +421,8 @@ impl MeetingsPage {
                             .dropdown_menu(move |menu, _, _| {
                                 let rename_data = data.clone();
                                 let delete_data = data.clone();
+                                let rename_page = page.clone();
+                                let delete_page = page.clone();
                                 let rename_meeting = menu_meeting.clone();
                                 let delete_meeting = menu_meeting.clone();
                                 menu.item(
@@ -386,6 +430,7 @@ impl MeetingsPage {
                                         .icon(Icon::new(Ico::Pencil))
                                         .on_click(move |_, window, cx| {
                                             open_rename(
+                                                rename_page.clone(),
                                                 rename_data.clone(),
                                                 &rename_meeting,
                                                 window,
@@ -399,6 +444,7 @@ impl MeetingsPage {
                                         .icon(Icon::new(Ico::Trash))
                                         .on_click(move |_, window, cx| {
                                             open_delete(
+                                                delete_page.clone(),
                                                 delete_data.clone(),
                                                 &delete_meeting,
                                                 window,
@@ -413,34 +459,60 @@ impl MeetingsPage {
             .into_any_element()
     }
 
-    fn load_remote_titles(&mut self, cx: &mut Context<Self>) {
-        if self.remote_titles.is_some() || self.remote_titles_loading {
+    fn history_date(&self, meeting: &Meeting) -> String {
+        meeting
+            .started_at
+            .with_timezone(&Local)
+            .format_localized("%m-%d %A, %H:%M", getnotic_i18n::date_locale())
+            .to_string()
+    }
+
+    fn load_remote_meetings(&mut self, cx: &mut Context<Self>) {
+        if self.remote_meetings.is_some()
+            || self.remote_meetings_loading
+            || self.remote_meetings_error.is_some()
+        {
             return;
         }
         let Some(token) = getnotic_engine::secrets::getnotic_token() else {
+            self.remote_meetings_error = Some("请登录后查看官方会议".into());
             return;
         };
-        self.remote_titles_loading = true;
+        self.remote_meetings_loading = true;
+        self.remote_meetings_error = None;
         let base = getnotic_core::config::Config::global().base_url();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    getnotic_ai::getnotic_api::GetNoticApi::new(base, token)
-                        .list_meetings()
-                        .map(|meetings| {
-                            meetings
-                                .into_iter()
-                                .map(|meeting| (meeting.id.to_string(), meeting.title))
-                                .collect::<HashMap<_, _>>()
-                        })
+                    getnotic_ai::getnotic_api::GetNoticApi::new(base, token).list_meetings()
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.remote_titles = Some(result.unwrap_or_else(|err| {
-                    log::warn!("could not load GetNotic meeting titles: {err:#}");
-                    HashMap::new()
-                }));
-                this.remote_titles_loading = false;
+                this.remote_meetings = Some(match result {
+                    Ok(meetings) => {
+                        let local = this.data.read(cx).meetings.clone();
+                        meetings
+                            .into_iter()
+                            .map(|meeting| {
+                                remote_meeting(
+                                    meeting.id,
+                                    meeting.title,
+                                    meeting.created_at,
+                                    &local,
+                                )
+                            })
+                            .collect()
+                    }
+                    Err(err) => {
+                        log::warn!("could not load official meetings: {err:#}");
+                        this.remote_meetings_error =
+                            Some("无法加载官方会议，请检查网络或登录状态".into());
+                        this.remote_meetings_loading = false;
+                        cx.notify();
+                        return;
+                    }
+                });
+                this.remote_meetings_loading = false;
                 cx.notify();
             });
         })
@@ -448,13 +520,45 @@ impl MeetingsPage {
     }
 }
 
-fn history_title(meeting: &Meeting, remote_titles: Option<&HashMap<String, String>>) -> String {
-    match meeting.getnotic_meeting_id() {
-        Some(id) => remote_titles
-            .and_then(|titles| titles.get(&id))
-            .map_or_else(|| "New Note".into(), |title| note_title(title)),
-        None => note_title(&meeting.title),
+fn remote_meeting(
+    id: String,
+    title: String,
+    created_at: Option<i64>,
+    local: &[Meeting],
+) -> Meeting {
+    let started_at = created_at
+        .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0))
+        .unwrap_or_else(chrono::Utc::now);
+    if let Some(mut meeting) = local
+        .iter()
+        .find(|meeting| meeting.getnotic_meeting_id().as_deref() == Some(id.as_str()))
+        .cloned()
+    {
+        meeting.title = note_title(&title);
+        meeting.started_at = started_at;
+        return meeting;
     }
+    let id_hash = getnotic_core::ids::fnv1a64(&id) as u128;
+    let namespace_hash = getnotic_core::ids::fnv1a64(&format!("getnotic-official:{id}")) as u128;
+    let local_id = Uuid::from_u128(namespace_hash << 64 | id_hash);
+    let mut meeting = Meeting::new(
+        &note_title(&title),
+        "GetNotic",
+        started_at,
+        &format!("meetings/official/{local_id}"),
+    );
+    meeting.id = local_id;
+    meeting.ended_at = Some(meeting.started_at);
+    meeting.set_getnotic_meeting_id(&id);
+    meeting
+}
+
+fn is_nonofficial(meeting: &Meeting) -> bool {
+    meeting.getnotic_meeting_id().is_none()
+}
+
+fn history_title(meeting: &Meeting) -> String {
+    note_title(&meeting.title)
 }
 
 fn note_title(title: &str) -> String {
@@ -479,18 +583,40 @@ fn note_title(title: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{history_title, note_title};
+    use super::{history_title, is_nonofficial, note_title, remote_meeting};
     use getnotic_core::Meeting;
-    use std::collections::HashMap;
+    #[test]
+    fn official_meeting_uses_the_server_title_and_id() {
+        let meeting = remote_meeting("42".into(), "Server title".into(), None, &[]);
+        assert_eq!(history_title(&meeting), "Server title");
+        assert_eq!(meeting.getnotic_meeting_id().as_deref(), Some("42"));
+    }
 
     #[test]
-    fn history_prefers_api_title_and_defaults_missing_remote_title() {
-        let mut meeting = Meeting::new("Local name", "Zoom", chrono::Utc::now(), "meeting");
-        meeting.set_getnotic_meeting_id("42");
-        let titles = HashMap::from([("42".into(), "Server title".into())]);
+    fn official_meeting_without_a_title_defaults_to_new_note() {
+        let meeting = remote_meeting("42".into(), "  ".into(), None, &[]);
+        assert_eq!(history_title(&meeting), "New Note");
+        assert!(!is_nonofficial(&meeting));
+        assert_eq!(
+            meeting.id,
+            remote_meeting("42".into(), "Other title".into(), None, &[]).id
+        );
+    }
 
-        assert_eq!(history_title(&meeting, Some(&titles)), "Server title");
-        assert_eq!(history_title(&meeting, None), "New Note");
+    #[test]
+    fn local_database_meetings_without_server_ids_are_nonofficial() {
+        let meeting = Meeting::new("Local", "Zoom", chrono::Utc::now(), "meeting");
+        assert!(is_nonofficial(&meeting));
+    }
+
+    #[test]
+    fn server_meeting_uses_existing_local_identity_when_available() {
+        let mut local = Meeting::new("Local title", "Zoom", chrono::Utc::now(), "meeting");
+        local.set_getnotic_meeting_id("42");
+        let official = remote_meeting("42".into(), "Server title".into(), None, &[local.clone()]);
+        assert_eq!(official.id, local.id);
+        assert_eq!(official.relative_path, local.relative_path);
+        assert_eq!(history_title(&official), "Server title");
     }
 
     #[test]
@@ -498,6 +624,18 @@ mod tests {
         assert_eq!(note_title("Recording at 02:31"), "New Note");
         assert_eq!(note_title("  "), "New Note");
         assert_eq!(note_title("Client planning"), "Client planning");
+    }
+
+    #[test]
+    fn official_meeting_uses_api_start_time_in_unix_seconds() {
+        let meeting = remote_meeting("42".into(), "Server title".into(), Some(1793804554), &[]);
+        assert_eq!(meeting.started_at.timestamp(), 1793804554);
+    }
+
+    #[test]
+    fn official_meeting_uses_api_created_at_for_the_web_date_column() {
+        let meeting = remote_meeting("42".into(), "Server title".into(), Some(1793804554), &[]);
+        assert_eq!(meeting.started_at.timestamp(), 1793804554);
     }
 }
 
@@ -544,8 +682,15 @@ fn step_button(
 }
 
 /// 修改会议名称.
-fn open_rename(data: Entity<AppData>, meeting: &Meeting, window: &mut Window, cx: &mut App) {
+fn open_rename(
+    page: Entity<MeetingsPage>,
+    data: Entity<AppData>,
+    meeting: &Meeting,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let id = meeting.id;
+    let server_id = meeting.getnotic_meeting_id();
     let current = meeting.display_title();
     let input = cx.new(|cx| {
         InputState::new(window, cx)
@@ -597,10 +742,57 @@ fn open_rename(data: Entity<AppData>, meeting: &Meeting, window: &mut Window, cx
                             .primary()
                             .label("保存")
                             .disabled(empty)
-                            .on_click(move |_, window, cx| {
-                                let title = save_input.read(cx).value().to_string();
-                                save_data.update(cx, |data, cx| data.rename_meeting(id, title, cx));
-                                window.close_dialog(cx);
+                            .on_click({
+                                let server_id = server_id.clone();
+                                let page = page.clone();
+                                move |_, window, cx| {
+                                    let title = save_input.read(cx).value().to_string();
+                                    if let Some(server_id) = server_id.clone() {
+                                        if let Some(token) =
+                                            getnotic_engine::secrets::getnotic_token()
+                                        {
+                                            let base =
+                                                getnotic_core::config::Config::global().base_url();
+                                            let page = page.clone();
+                                            cx.spawn(async move |cx| {
+                                                let result = cx
+                                                    .background_spawn(async move {
+                                                        getnotic_ai::getnotic_api::GetNoticApi::new(
+                                                            base, token,
+                                                        )
+                                                        .rename_meeting(&server_id, &title)
+                                                    })
+                                                    .await;
+                                                match result {
+                                                    Ok(()) => {
+                                                        let _ = page.update(cx, |page, cx| {
+                                                            if page.selected == Some(id) {
+                                                                page.selected = None;
+                                                                page.selection.clear();
+                                                                page.selection_anchor = None;
+                                                                page.doc = None;
+                                                                page.doc_loading = false;
+                                                            }
+                                                            page.remote_meetings = None;
+                                                            page.remote_meetings_error = None;
+                                                            page.load_remote_meetings(cx);
+                                                            cx.notify();
+                                                        });
+                                                    }
+                                                    Err(err) => log::warn!(
+                                                        "could not rename official meeting: {err:#}"
+                                                    ),
+                                                }
+                                            })
+                                            .detach();
+                                        }
+                                    } else {
+                                        save_data.update(cx, |data, cx| {
+                                            data.rename_meeting(id, title, cx)
+                                        });
+                                    }
+                                    window.close_dialog(cx);
+                                }
                             }),
                     ),
             )
@@ -608,8 +800,15 @@ fn open_rename(data: Entity<AppData>, meeting: &Meeting, window: &mut Window, cx
 }
 
 /// 确认删除我的笔记？
-fn open_delete(data: Entity<AppData>, meeting: &Meeting, window: &mut Window, cx: &mut App) {
+pub(crate) fn open_delete(
+    page: Entity<MeetingsPage>,
+    data: Entity<AppData>,
+    meeting: &Meeting,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let id = meeting.id;
+    let server_id = meeting.getnotic_meeting_id();
     let title = meeting.display_title();
     window.open_dialog(cx, move |dialog, _, cx| {
         let e = echo::echo(cx);
@@ -666,9 +865,47 @@ fn open_delete(data: Entity<AppData>, meeting: &Meeting, window: &mut Window, cx
                         Button::new("history-delete-confirm")
                             .danger()
                             .label("确认删除")
-                            .on_click(move |_, window, cx| {
-                                data.update(cx, |data, cx| data.delete_meeting(id, cx));
-                                window.close_dialog(cx);
+                            .on_click({
+                                let server_id = server_id.clone();
+                                let page = page.clone();
+                                move |_, window, cx| {
+                                    if let Some(server_id) = server_id.clone() {
+                                        if let Some(token) =
+                                            getnotic_engine::secrets::getnotic_token()
+                                        {
+                                            let base =
+                                                getnotic_core::config::Config::global().base_url();
+                                            let page = page.clone();
+                                            cx.spawn(async move |cx| {
+                                                let result = cx
+                                                    .background_spawn(async move {
+                                                        getnotic_ai::getnotic_api::GetNoticApi::new(
+                                                            base, token,
+                                                        )
+                                                        .delete_meeting(&server_id)
+                                                    })
+                                                    .await;
+                                                match result {
+                                                    Ok(()) => {
+                                                        let _ = page.update(cx, |page, cx| {
+                                                            page.remote_meetings = None;
+                                                            page.remote_meetings_error = None;
+                                                            page.load_remote_meetings(cx);
+                                                            cx.notify();
+                                                        });
+                                                    }
+                                                    Err(err) => log::warn!(
+                                                        "could not delete official meeting: {err:#}"
+                                                    ),
+                                                }
+                                            })
+                                            .detach();
+                                        }
+                                    } else {
+                                        data.update(cx, |data, cx| data.delete_meeting(id, cx));
+                                    }
+                                    window.close_dialog(cx);
+                                }
                             }),
                     ),
             )

@@ -21,10 +21,17 @@ impl MeetingsPage {
             Some(getnotic_i18n::tr("No matches").to_string())
         } else {
             Some(getnotic_i18n::format(
-                "{0} of {total} · Transcript",
+                "{0} of {total} · {tab}",
                 &[
                     ("0", format!("{}", self.find.current + 1)),
                     ("total", format!("{}", total)),
+                    (
+                        "tab",
+                        crate::ui::echo::DETAIL_TABS
+                            .get(self.shown_tab())
+                            .map_or("", |(label, _)| *label)
+                            .to_string(),
+                    ),
                 ],
             ))
         };
@@ -69,7 +76,9 @@ impl MeetingsPage {
                             .icon(Icon::new(Ico::ChevronUp))
                             .tooltip(getnotic_i18n::tr("Previous match"))
                             .disabled(!has_matches)
-                            .on_click(cx.listener(|this, _, _, cx| this.move_find(-1, cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.move_find(-1, window, cx)),
+                            ),
                     )
                     .child(
                         Button::new("find-next")
@@ -78,7 +87,9 @@ impl MeetingsPage {
                             .icon(Icon::new(Ico::ChevronDown))
                             .tooltip(getnotic_i18n::tr("Next match"))
                             .disabled(!has_matches)
-                            .on_click(cx.listener(|this, _, _, cx| this.move_find(1, cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.move_find(1, window, cx)),
+                            ),
                     )
                     .when(self.find.open, |this| {
                         this.child(

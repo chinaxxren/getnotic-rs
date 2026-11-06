@@ -51,10 +51,10 @@ impl Palette {
     pub fn light() -> Self {
         Self {
             dark: false,
-            window: rgb(0xF5F5F7).into(),
-            sidebar: rgb(0xECECEE).into(),
+            window: rgb(0xF7F8FA).into(),
+            sidebar: rgb(0xEEF0F3).into(),
             sidebar_selection: rgba(0x0000_0014).into(),
-            title_bar: rgb(0xFFFFFF).into(),
+            title_bar: rgb(0xEEF0F3).into(),
             elevated: rgb(0xFFFFFF).into(),
             text: rgb(0x1D1D1F).into(),
             text_secondary: rgba(0x0000_008C).into(),
@@ -91,11 +91,11 @@ impl Palette {
     pub fn dark() -> Self {
         Self {
             dark: true,
-            window: rgb(0x1E1E1F).into(),
-            sidebar: rgb(0x262628).into(),
+            window: rgb(0x17191D).into(),
+            sidebar: rgb(0x181B20).into(),
             sidebar_selection: rgba(0xFFFF_FF1A).into(),
-            title_bar: rgb(0x1E1E1F).into(),
-            elevated: rgb(0x2A2A2C).into(),
+            title_bar: rgb(0x181B20).into(),
+            elevated: rgb(0x24272D).into(),
             text: rgba(0xFFFF_FFE0).into(),
             text_secondary: rgba(0xFFFF_FF8C).into(),
             text_tertiary: rgba(0xFFFF_FF59).into(),
@@ -214,9 +214,7 @@ pub mod metric {
     /// Comfortable hit area for toolbar icon buttons.
     pub const ICON_CONTROL_SIZE: Pixels = px(36.);
     pub const READING_MAX_WIDTH: Pixels = px(720.);
-    pub const CONTENT_MAX_WIDTH: Pixels = px(1360.);
     pub const COMPOSER_RADIUS: Pixels = px(18.);
-    pub const ACTION_TOGGLE: Pixels = px(18.);
 }
 
 pub const FONT_FAMILY: &str = "Inter";

@@ -11,6 +11,7 @@ mod bridge;
 mod component_i18n;
 mod desktop;
 mod i18n;
+mod hud;
 mod pages;
 mod shell;
 mod state;
@@ -148,8 +149,6 @@ fn section_named(name: &str) -> Option<Section> {
     Some(match name.to_ascii_lowercase().as_str() {
         "meetings" => Section::Meetings,
         "live" | "live-transcription" | "transcription" => Section::LiveTranscription,
-        "people" => Section::People,
-        "projects" => Section::Projects,
         "ask" => Section::Ask,
         "settings" | "settings-models" => Section::Settings,
         _ => return None,
@@ -233,9 +232,9 @@ fn main() {
             assets::load_fonts(cx);
             cx.set_app_identity(
                 if cfg!(debug_assertions) {
-                    "com.getnotic.GetNotic.Dev"
+                    "com.getnotic.desktopapp.Dev"
                 } else {
-                    "com.getnotic.GetNotic"
+                    "com.getnotic.desktopapp"
                 },
                 "GetNotic",
             );
@@ -326,7 +325,12 @@ fn bind_actions(cx: &mut App) {
 
 pub(crate) fn open_main_window(data: Entity<AppData>, cx: &mut App) {
     let display_size = cx.primary_display().map(|display| display.bounds().size);
-    let (window_size, min_window_size) = window_sizes(display_size);
+    let config = getnotic_core::config::Config::global();
+    let configured_size = size(
+        px(config.window.width.unwrap_or(960) as f32),
+        px(config.window.height.unwrap_or(640) as f32),
+    );
+    let (window_size, min_window_size) = window_sizes(display_size, configured_size);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
@@ -339,9 +343,9 @@ pub(crate) fn open_main_window(data: Entity<AppData>, cx: &mut App) {
         // otherwise share the same macOS application identity and window.
         app_id: Some(
             if cfg!(debug_assertions) {
-                "com.getnotic.GetNotic.Dev"
+                "com.getnotic.desktopapp.Dev"
             } else {
-                "com.getnotic.GetNotic"
+                "com.getnotic.desktopapp"
             }
             .into(),
         ),
@@ -390,8 +394,9 @@ pub(crate) fn open_main_window(data: Entity<AppData>, cx: &mut App) {
 
 fn window_sizes(
     display_size: Option<Size<gpui_kit::Pixels>>,
+    configured_size: Size<gpui_kit::Pixels>,
 ) -> (Size<gpui_kit::Pixels>, Size<gpui_kit::Pixels>) {
-    let mut window = size(px(1280.), px(820.));
+    let mut window = configured_size;
     let mut minimum = size(px(960.), px(640.));
     if let Some(display) = display_size {
         let available = size(
@@ -415,11 +420,18 @@ mod window_size_tests {
     #[test]
     fn minimum_never_exceeds_the_display_constraint() {
         let display = size(px(800.), px(600.));
-        let (window, minimum) = window_sizes(Some(display));
+        let (window, minimum) = window_sizes(Some(display), size(px(960.), px(640.)));
         assert!(window.width <= display.width * 0.92);
         assert!(window.height <= display.height * 0.92);
         assert!(minimum.width <= window.width);
         assert!(minimum.height <= window.height);
+    }
+
+    #[test]
+    fn configured_size_is_used_when_it_fits_the_display() {
+        let display = size(px(1600.), px(1000.));
+        let configured = size(px(1180.), px(760.));
+        assert_eq!(window_sizes(Some(display), configured).0, configured);
     }
 }
 
@@ -436,9 +448,6 @@ fn handle_event(data: &Entity<AppData>, event: &AppEvent, window: &mut Window, c
             bridge::handle_request(event, cx);
             desktop::sync_shortcuts_later(cx);
             apply_launch_at_login(data, cx);
-        }
-        AppEvent::MeetingDetected { app_name, title } => {
-            desktop::notify_meeting_detected(app_name.clone(), title.clone(), cx)
         }
         AppEvent::SaveApiKey(key) => {
             let key = key.clone();

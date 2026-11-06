@@ -4,8 +4,6 @@
 pub mod ask;
 pub mod live_transcription;
 pub mod meetings;
-pub mod people;
-pub mod projects;
 pub mod settings;
 
 use gpui_kit::{AnyElement, App, Context, Render, SharedString, Window};

@@ -125,6 +125,10 @@ impl MeetingsPage {
             "up" => self.move_selection(-1, window, cx),
             "down" => self.move_selection(1, window, cx),
             "delete" => {
+                if self.model_source.is_official() {
+                    cx.stop_propagation();
+                    return;
+                }
                 let ids: Vec<_> = self.selected_meetings(cx).iter().map(|m| m.id).collect();
                 if !ids.is_empty() {
                     dialogs::confirm_delete(self.data.clone(), ids, window, cx);

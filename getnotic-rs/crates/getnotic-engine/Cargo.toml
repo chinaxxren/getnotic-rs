@@ -1,5 +1,6 @@
 [package]
 name = "getnotic-engine"
+build = "build.rs"
 description = "Background work: recording, processing pipeline, digests, day memory, dictation."
 version.workspace = true
 edition.workspace = true

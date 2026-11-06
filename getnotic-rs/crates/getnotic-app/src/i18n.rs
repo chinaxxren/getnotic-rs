@@ -15,7 +15,6 @@ pub fn apply(preference: &str, cx: &mut App) {
     cx.set_global(InterfaceLocale);
     cx.refresh_windows();
 }
-
 pub trait LocalizedPlaceholder: Sized + 'static {
     fn update_placeholder(
         &mut self,
@@ -117,22 +116,5 @@ pub fn content_alignment(text: &str) -> TextAlign {
         TextAlign::Right
     } else {
         TextAlign::Left
-    }
-}
-
-pub fn compact_duration(seconds: f64) -> String {
-    let minutes = (seconds / 60.0).floor() as u64;
-    if minutes == 0 {
-        tr("<1m").into()
-    } else if minutes < 60 {
-        getnotic_i18n::format("{minutes}m", &[("minutes", minutes.to_string())])
-    } else {
-        getnotic_i18n::format(
-            "{hours}h {minutes}m",
-            &[
-                ("hours", (minutes / 60).to_string()),
-                ("minutes", (minutes % 60).to_string()),
-            ],
-        )
     }
 }

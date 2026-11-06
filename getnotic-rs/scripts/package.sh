@@ -31,7 +31,7 @@ case "$(uname -s)" in
     STAGE="dist/$NAME"
     rm -rf "$STAGE" && mkdir -p "$STAGE/icons"
     cp "$TARGET/release/getnotic" "$TARGET/release/getnotic-cli" "$STAGE/"
-    cp packaging/linux/com.getnotic.GetNotic.desktop packaging/linux/install.sh "$STAGE/"
+    cp packaging/linux/com.getnotic.desktopapp.desktop packaging/linux/install.sh "$STAGE/"
     cp packaging/icons/getnotic-*.png "$STAGE/icons/"
     cp ../LICENSE "$STAGE/LICENSE" 2>/dev/null || true
     # The third-party notices and every license text they name (including

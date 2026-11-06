@@ -3,7 +3,6 @@ import ApplicationServices
 import CoreGraphics
 import ImageIO
 import ScreenCaptureKit
-import EventKit
 import Network
 
 @available(macOS 13.0, *)
@@ -114,16 +113,94 @@ public func getnotic_macos_audio_stream_running() -> Bool {
     return audioStreamRunning
 }
 private var statusItem: NSStatusItem?
+private var applicationIcon: NSImage?
+private var recordingPanel: NSPanel?
+private var recordingPanelLabel: NSTextField?
 private var eventTap: CFMachPort?
 private var eventTapSource: CFRunLoopSource?
 private var keyCallback: (@convention(c) (UInt16) -> Bool)?
 
-private func getnoticIcon() -> NSImage? {
-    guard let image = NSImage(systemSymbolName: "waveform.and.mic", accessibilityDescription: "GetNotic") else {
-        return nil
+private func setRecordingPanelVisible(_ visible: Bool) {
+    let update = {
+        if visible {
+            if recordingPanel == nil {
+                let size = NSSize(width: 220, height: 52)
+                let panel = NSPanel(
+                    contentRect: NSRect(origin: .zero, size: size),
+                    styleMask: [.borderless, .nonactivatingPanel],
+                    backing: .buffered,
+                    defer: false
+                )
+                panel.level = .floating
+                panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+                panel.hidesOnDeactivate = false
+                panel.isOpaque = false
+                panel.backgroundColor = .clear
+                panel.hasShadow = true
+                panel.isMovableByWindowBackground = true
+                let view = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
+                view.material = .hudWindow
+                view.state = .active
+                view.wantsLayer = true
+                view.layer?.cornerRadius = 16
+                view.layer?.masksToBounds = true
+                let label = NSTextField(labelWithString: "正在录音")
+                label.font = .systemFont(ofSize: 14, weight: .medium)
+                label.textColor = .labelColor
+                label.alignment = .center
+                label.frame = NSRect(x: 12, y: 16, width: 196, height: 20)
+                view.addSubview(label)
+                panel.contentView = view
+                recordingPanel = panel
+                recordingPanelLabel = label
+            }
+            recordingPanelLabel?.stringValue = "正在录音"
+            if let panel = recordingPanel, !panel.isVisible {
+                let screen = NSScreen.main?.visibleFrame ?? .zero
+                let origin = NSPoint(x: screen.midX - 110, y: screen.maxY - 90)
+                panel.setFrameOrigin(origin)
+                panel.orderFrontRegardless()
+            }
+        } else {
+            recordingPanel?.orderOut(nil)
+        }
     }
-    image.isTemplate = true
-    return image
+    if Thread.isMainThread { update() } else { DispatchQueue.main.async(execute: update) }
+}
+
+@_cdecl("getnotic_macos_recording_panel_toggle")
+public func getnotic_macos_recording_panel_toggle() {
+    let toggle = {
+        setRecordingPanelVisible(!(recordingPanel?.isVisible ?? false))
+    }
+    if Thread.isMainThread { toggle() } else { DispatchQueue.main.async(execute: toggle) }
+}
+
+@_cdecl("getnotic_macos_recording_panel")
+public func getnotic_macos_recording_panel(_ visible: Bool) {
+    setRecordingPanelVisible(visible)
+}
+
+private func getnoticIcon(size: NSSize? = nil, recording: Bool = false) -> NSImage? {
+    guard let image = applicationIcon else { return nil }
+    image.isTemplate = false
+    guard let size else { return image }
+
+    let recorded = NSImage(size: size)
+    recorded.lockFocus()
+    image.draw(in: NSRect(origin: .zero, size: size))
+    if recording {
+        let diameter = size.width * 0.34
+        let dot = NSRect(x: size.width - diameter, y: 0, width: diameter, height: diameter)
+        NSColor.white.setStroke()
+        let border = NSBezierPath(ovalIn: dot.insetBy(dx: 0.5, dy: 0.5))
+        border.lineWidth = 1
+        border.stroke()
+        NSColor.systemRed.setFill()
+        NSBezierPath(ovalIn: dot.insetBy(dx: 1, dy: 1)).fill()
+    }
+    recorded.unlockFocus()
+    return recorded
 }
 
 @_cdecl("getnotic_macos_key_tap_start")
@@ -162,6 +239,7 @@ private var menuCallback: (@convention(c) (UnsafePointer<CChar>) -> Void)?
 private final class MenuActionTarget: NSObject {
     @objc func selected(_ sender: NSMenuItem) {
         guard let callback = menuCallback else { return }
+        NSApplication.shared.activate(ignoringOtherApps: true)
         sender.identifier?.rawValue.withCString { callback($0) }
     }
 }
@@ -171,60 +249,22 @@ private let menuActionTarget = MenuActionTarget()
 public func getnotic_macos_menu_bar_set_callback(_ callback: (@convention(c) (UnsafePointer<CChar>) -> Void)?) {
     menuCallback = callback
 }
-private let eventStore = EKEventStore()
-
-@_cdecl("getnotic_macos_calendar_access")
-public func getnotic_macos_calendar_access() -> Int32 {
-    switch EKEventStore.authorizationStatus(for: .event) {
-    case .authorized: return 1
-    case .denied, .restricted: return -1
-    default: return 0
-    }
-}
-
-@_cdecl("getnotic_macos_request_calendar_access")
-public func getnotic_macos_request_calendar_access() {
-    if #available(macOS 14.0, *) {
-        eventStore.requestFullAccessToEvents { _, _ in }
-    } else {
-        eventStore.requestAccess(to: .event) { _, _ in }
-    }
-}
-
-@_cdecl("getnotic_macos_calendar_events_json")
-public func getnotic_macos_calendar_events_json() -> UnsafeMutablePointer<CChar>? {
-    guard EKEventStore.authorizationStatus(for: .event) == .authorized else { return copyCString("[]") }
-    let start = Date().addingTimeInterval(-24 * 60 * 60)
-    let end = Date().addingTimeInterval(24 * 60 * 60)
-    let events = eventStore.events(matching: eventStore.predicateForEvents(withStart: start, end: end, calendars: nil))
-    let values: [[String: Any]] = events.map {
-        [
-            "id": $0.eventIdentifier ?? "",
-            "title": $0.title ?? "",
-            "start": $0.startDate.timeIntervalSince1970,
-            "end": $0.endDate.timeIntervalSince1970,
-            "location": $0.location ?? "",
-            "url": $0.url?.absoluteString ?? "",
-            "calendar": $0.calendar?.title ?? "",
-            "notes": $0.notes ?? "",
-            "attendees": ($0.attendees ?? []).compactMap { participant in
-                ["name": participant.name ?? "", "url": participant.url.absoluteString]
-            },
-        ]
-    }
-    guard let data = try? JSONSerialization.data(withJSONObject: values), let json = String(data: data, encoding: .utf8) else { return copyCString("[]") }
-    return copyCString(json)
-}
-
 @_cdecl("getnotic_macos_menu_bar_start")
-public func getnotic_macos_menu_bar_start() -> Bool {
+public func getnotic_macos_menu_bar_start(_ iconPNG: UnsafePointer<UInt8>?, _ length: Int) -> Bool {
+    guard let iconPNG, length > 0,
+          let icon = NSImage(data: Data(bytes: iconPNG, count: length)) else {
+        NSLog("GetNotic could not decode its embedded app icon")
+        return false
+    }
+    icon.isTemplate = false
     let install = {
+        applicationIcon = icon
         guard statusItem == nil else { return }
         if let icon = getnoticIcon() {
             NSApplication.shared.applicationIconImage = icon
         }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = getnoticIcon()
+        item.button?.image = getnoticIcon(size: NSSize(width: 18, height: 18))
         item.button?.imagePosition = .imageOnly
         item.button?.toolTip = "GetNotic"
         let menu = NSMenu()
@@ -253,8 +293,8 @@ public func getnotic_macos_menu_bar_stop() {
 @_cdecl("getnotic_macos_menu_bar_recording")
 public func getnotic_macos_menu_bar_recording(_ recording: Bool) {
     DispatchQueue.main.async {
-        statusItem?.button?.title = recording ? "●" : "L"
-        statusItem?.button?.contentTintColor = recording ? .systemRed : nil
+        statusItem?.button?.title = ""
+        statusItem?.button?.image = getnoticIcon(size: NSSize(width: 18, height: 18), recording: recording)
     }
 }
 

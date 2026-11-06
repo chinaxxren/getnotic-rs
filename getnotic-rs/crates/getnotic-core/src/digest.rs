@@ -141,7 +141,7 @@ fn strip_list_marker(line: &str) -> &str {
 /// "The user did X" → "Did X", keeping the journal's facts in the user's voice.
 fn direct_voice(value: &str) -> String {
     let clean = value.trim();
-    let first_name = crate::people::user_full_name(None)
+    let first_name = crate::identity::user_full_name(None)
         .and_then(|n| n.split_whitespace().next().map(|f| format!("{f} ")));
     let mut prefixes: Vec<String> = ["The user ", "the user ", "User ", "user "]
         .iter()

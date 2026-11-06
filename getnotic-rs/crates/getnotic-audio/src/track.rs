@@ -80,6 +80,8 @@ pub(crate) struct TrackState {
     frames: AtomicU64,
     audible_frames: AtomicU64,
     dropped_buffers: AtomicU64,
+    realtime_direct_dropped_buffers: AtomicU64,
+    realtime_mix_dropped_buffers: AtomicU64,
     /// The capture stream exists and has not reported a fatal error.
     pub running: AtomicBool,
     /// The source was attached at least once.
@@ -103,6 +105,8 @@ impl TrackState {
             frames: AtomicU64::new(0),
             audible_frames: AtomicU64::new(0),
             dropped_buffers: AtomicU64::new(0),
+            realtime_direct_dropped_buffers: AtomicU64::new(0),
+            realtime_mix_dropped_buffers: AtomicU64::new(0),
             running: AtomicBool::new(false),
             attached: AtomicBool::new(false),
             recovering_attempt: AtomicU32::new(0),
@@ -147,8 +151,21 @@ impl TrackState {
         self.last_audio_ms.load(Ordering::Relaxed) != NEVER
     }
 
+    pub(crate) fn reset_audio_observation(&self) {
+        self.last_audio_ms.store(NEVER, Ordering::Relaxed);
+        self.last_audible_ms.store(NEVER, Ordering::Relaxed);
+    }
+
     pub fn dropped_buffers(&self) -> u64 {
         self.dropped_buffers.load(Ordering::Relaxed)
+    }
+
+    pub fn realtime_direct_dropped_buffers(&self) -> u64 {
+        self.realtime_direct_dropped_buffers.load(Ordering::Relaxed)
+    }
+
+    pub fn realtime_mix_dropped_buffers(&self) -> u64 {
+        self.realtime_mix_dropped_buffers.load(Ordering::Relaxed)
     }
 }
 
@@ -158,7 +175,15 @@ pub(crate) struct ChunkSink {
     tx: Sender<TrackMessage>,
     state: Arc<TrackState>,
     realtime_tx: Option<Sender<(Vec<f32>, u32)>>,
+    realtime_mix_tx: Option<(Sender<RealtimeMixInput>, bool)>,
     paused: Arc<AtomicBool>,
+}
+
+pub(crate) struct RealtimeMixInput {
+    pub samples: Vec<f32>,
+    pub rate: u32,
+    pub received: Instant,
+    pub system: bool,
 }
 
 impl ChunkSink {
@@ -167,6 +192,7 @@ impl ChunkSink {
             tx,
             state,
             realtime_tx: None,
+            realtime_mix_tx: None,
             paused,
         }
     }
@@ -181,6 +207,23 @@ impl ChunkSink {
             tx,
             state,
             realtime_tx: Some(realtime_tx),
+            realtime_mix_tx: None,
+            paused,
+        }
+    }
+
+    fn with_realtime_mix(
+        tx: Sender<TrackMessage>,
+        state: Arc<TrackState>,
+        realtime_mix_tx: Sender<RealtimeMixInput>,
+        system: bool,
+        paused: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            tx,
+            state,
+            realtime_tx: None,
+            realtime_mix_tx: Some((realtime_mix_tx, system)),
             paused,
         }
     }
@@ -201,15 +244,39 @@ impl ChunkSink {
         if samples.is_empty() || rate == 0 || self.paused.load(Ordering::Relaxed) {
             return;
         }
-        if let Some(tx) = &self.realtime_tx {
-            let _ = tx.try_send((samples.clone(), rate));
-        }
         let now = Instant::now();
         let length = Duration::from_secs_f64(samples.len() as f64 / rate as f64);
         let received = match latency.filter(|l| *l < Duration::from_secs(10)) {
             Some(latency) => (now.checked_sub(latency).unwrap_or(now) + length).min(now),
             None => now,
         };
+        if let Some(tx) = &self.realtime_tx {
+            match tx.try_send((samples.clone(), rate)) {
+                Ok(()) => {}
+                Err(crossbeam_channel::TrySendError::Full(_)) => {
+                    self.state
+                        .realtime_direct_dropped_buffers
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+                Err(crossbeam_channel::TrySendError::Disconnected(_)) => {}
+            }
+        }
+        if let Some((tx, system)) = &self.realtime_mix_tx {
+            match tx.try_send(RealtimeMixInput {
+                samples: samples.clone(),
+                rate,
+                received,
+                system: *system,
+            }) {
+                Ok(()) => {}
+                Err(crossbeam_channel::TrySendError::Full(_)) => {
+                    self.state
+                        .realtime_mix_dropped_buffers
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+                Err(crossbeam_channel::TrySendError::Disconnected(_)) => {}
+            }
+        }
         let chunk = Chunk {
             samples,
             rate,
@@ -369,6 +436,15 @@ impl TrackWriter {
         ChunkSink::with_realtime(self.tx.clone(), Arc::clone(&self.state), tx, paused)
     }
 
+    pub fn realtime_mix_sink(
+        &self,
+        tx: Sender<RealtimeMixInput>,
+        system: bool,
+        paused: Arc<AtomicBool>,
+    ) -> ChunkSink {
+        ChunkSink::with_realtime_mix(self.tx.clone(), Arc::clone(&self.state), tx, system, paused)
+    }
+
     /// Pads to `end`, closes the file and returns its length in frames.
     pub fn finish(mut self, end: Instant) -> io::Result<u64> {
         let _ = self.tx.send(TrackMessage::Finish { end });
@@ -484,6 +560,57 @@ fn write_segment(writer: &mut WavWriter, segment: Segment<'_>) -> io::Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reports_realtime_queue_overflow() {
+        let (track_tx, _track_rx) = crossbeam_channel::bounded(1);
+        let (realtime_tx, _realtime_rx) = crossbeam_channel::bounded(0);
+        let state = Arc::new(TrackState::new(Instant::now()));
+        let sink = ChunkSink::with_realtime(
+            track_tx,
+            Arc::clone(&state),
+            realtime_tx,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        sink.push_captured(vec![0.1; 160], 16_000, None);
+
+        assert_eq!(state.realtime_direct_dropped_buffers(), 1);
+        assert_eq!(state.realtime_mix_dropped_buffers(), 0);
+        assert_eq!(state.dropped_buffers(), 0);
+    }
+
+    #[test]
+    fn reports_realtime_mixer_input_overflow() {
+        let (track_tx, _track_rx) = crossbeam_channel::bounded(1);
+        let (mixer_tx, _mixer_rx) = crossbeam_channel::bounded(0);
+        let state = Arc::new(TrackState::new(Instant::now()));
+        let sink = ChunkSink::with_realtime_mix(
+            track_tx,
+            Arc::clone(&state),
+            mixer_tx,
+            false,
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        sink.push_captured(vec![0.1; 160], 16_000, None);
+
+        assert_eq!(state.realtime_direct_dropped_buffers(), 0);
+        assert_eq!(state.realtime_mix_dropped_buffers(), 1);
+        assert_eq!(state.dropped_buffers(), 0);
+    }
+
+    #[test]
+    fn reset_audio_observation_clears_stale_stall_timestamps() {
+        let state = TrackState::new(Instant::now());
+        state.last_audio_ms.store(100, Ordering::Relaxed);
+        state.last_audible_ms.store(100, Ordering::Relaxed);
+
+        state.reset_audio_observation();
+
+        assert_eq!(state.since_audio_ms(), None);
+        assert_eq!(state.since_audible_ms(), None);
+    }
 
     struct Collector {
         samples: Vec<f32>,

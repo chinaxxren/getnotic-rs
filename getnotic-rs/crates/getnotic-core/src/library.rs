@@ -24,8 +24,11 @@ pub const TRANSCRIPT_FILE: &str = "transcript.json";
 pub const TRANSCRIPT_MD_FILE: &str = "transcript.md";
 pub const SUMMARY_FILE: &str = "summary.md";
 pub const NOTES_FILE: &str = "notes.md";
-pub const OUTCOMES_FILE: &str = "outcomes.json";
-pub const OUTCOME_STATE_FILE: &str = "outcome-state.json";
+const REMOVED_ACTION_FILES: &[&str] = &[
+    "outcomes.json",
+    "outcome-state.json",
+    "outcomes.partial.json",
+];
 pub const MIC_TRACK: &str = "mic.wav";
 pub const SYSTEM_TRACK: &str = "system.wav";
 
@@ -44,35 +47,6 @@ CREATE TABLE IF NOT EXISTS deleted_meetings (meeting_id TEXT PRIMARY KEY, delete
 CREATE TABLE IF NOT EXISTS embeddings (meeting_id TEXT NOT NULL, start REAL NOT NULL, text TEXT NOT NULL, vec BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS embedded_meetings (meeting_id TEXT PRIMARY KEY, source_mtime REAL NOT NULL, model_id TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS idx_embeddings_meeting_id ON embeddings(meeting_id);
-
-CREATE TABLE IF NOT EXISTS activity_blocks (id INTEGER PRIMARY KEY AUTOINCREMENT,
-    app TEXT NOT NULL, title TEXT NOT NULL, start REAL NOT NULL, end REAL NOT NULL);
-CREATE INDEX IF NOT EXISTS idx_activity_start ON activity_blocks(start);
-CREATE TABLE IF NOT EXISTS screenshots (id INTEGER PRIMARY KEY AUTOINCREMENT,
-    ts REAL NOT NULL, path TEXT NOT NULL, app TEXT NOT NULL,
-    window_title TEXT NOT NULL DEFAULT '', capture_trigger TEXT NOT NULL DEFAULT 'interval',
-    perceptual_hash TEXT NOT NULL DEFAULT '', similarity_group INTEGER NOT NULL DEFAULT 0,
-    source_url TEXT NOT NULL DEFAULT '', document_name TEXT NOT NULL DEFAULT '',
-    meeting_id TEXT NOT NULL DEFAULT '', privacy_redactions INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS screen_bookmarks (snapshot_id INTEGER PRIMARY KEY,
-    note TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL,
-    FOREIGN KEY(snapshot_id) REFERENCES screenshots(id) ON DELETE CASCADE);
-CREATE INDEX IF NOT EXISTS idx_screenshot_ts ON screenshots(ts);
-CREATE INDEX IF NOT EXISTS idx_screenshot_app_ts ON screenshots(app, ts);
-CREATE INDEX IF NOT EXISTS idx_screen_bookmarks_created ON screen_bookmarks(created_at);
-CREATE TABLE IF NOT EXISTS coding_agent_bursts (id TEXT PRIMARY KEY, agent TEXT NOT NULL,
-    start REAL NOT NULL, end REAL NOT NULL, payload TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS idx_coding_agent_bursts_start ON coding_agent_bursts(start);
-CREATE VIRTUAL TABLE IF NOT EXISTS ocr_fts USING fts5(
-    text, window_title, ts UNINDEXED, app UNINDEXED,
-    text_source UNINDEXED, snapshot_id UNINDEXED,
-    tokenize='unicode61 remove_diacritics 2');
-CREATE TABLE IF NOT EXISTS screen_embeddings (
-    snapshot_id INTEGER PRIMARY KEY, ts REAL NOT NULL, app TEXT NOT NULL, text TEXT NOT NULL,
-    vec BLOB NOT NULL, model_id TEXT NOT NULL DEFAULT '',
-    FOREIGN KEY(snapshot_id) REFERENCES screenshots(id) ON DELETE CASCADE);
-CREATE INDEX IF NOT EXISTS idx_screen_embeddings_ts ON screen_embeddings(ts);
-CREATE INDEX IF NOT EXISTS idx_screen_embeddings_app_ts ON screen_embeddings(app, ts);
 
 CREATE TABLE IF NOT EXISTS pipeline_jobs (meeting_id TEXT PRIMARY KEY, transcribe INTEGER NOT NULL,
     transcription_completed INTEGER NOT NULL DEFAULT 0, summarize INTEGER NOT NULL,
@@ -114,16 +88,16 @@ impl Library {
         fs::create_dir_all(paths.root())
             .with_context(|| format!("creating {}", paths.root().display()))?;
         fs::create_dir_all(paths.meetings_dir())?;
+        migrate_removed_storage(&paths);
         let db = Connection::open(paths.database()).context("opening getnoticv3.sqlite")?;
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;",
         )?;
         db.execute_batch(SCHEMA).context("creating schema")?;
+        migrate_removed_feature_data(&db, &paths);
         // Older pipeline_jobs tables predate last_error.
         let _ = db.execute("ALTER TABLE pipeline_jobs ADD COLUMN last_error TEXT", []);
-        crate::screen::migrate(&db).context("updating the screen context tables")?;
-        migrate_ocr_metadata(&db).context("indexing screen text metadata")?;
         crate::search::migrate(&db).context("migrating the search index")?;
         Ok(Self {
             inner: Arc::new(Inner {
@@ -498,41 +472,24 @@ impl Library {
     /// transcript's SHA-256 (over Swift's exact JSON bytes) as stale. This
     /// port cannot reproduce those bytes, so it treats outcomes as current.
     pub fn outcomes(&self, meeting: &Meeting) -> Result<Option<MeetingOutcomes>> {
-        Ok(
-            read_json::<MeetingOutcomes>(&self.meeting_dir(meeting).join(OUTCOMES_FILE))?
-                .map(MeetingOutcomes::prioritized),
-        )
+        let _ = meeting;
+        Ok(None)
     }
 
     pub fn save_outcomes(&self, meeting: &Meeting, outcomes: &MeetingOutcomes) -> Result<()> {
-        crate::evidence::with_meeting_mutation(self.paths().root(), &[meeting], || {
-            write_json(&self.meeting_dir(meeting).join(OUTCOMES_FILE), outcomes)
-        })
+        let _ = (meeting, outcomes);
+        Ok(())
     }
 
     pub fn outcome_state(&self, meeting: &Meeting) -> Result<OutcomeState> {
-        Ok(read_json(&self.meeting_dir(meeting).join(OUTCOME_STATE_FILE))?.unwrap_or_default())
+        let _ = meeting;
+        Ok(OutcomeState::default())
     }
 
     /// Status and corrections are evidence too (`OutcomeIndex.mutateEvidence`).
     pub fn save_outcome_state(&self, meeting: &Meeting, state: &OutcomeState) -> Result<()> {
-        crate::evidence::with_meeting_mutation(self.paths().root(), &[meeting], || {
-            write_json(&self.meeting_dir(meeting).join(OUTCOME_STATE_FILE), state)
-        })
-    }
-
-    /// The saved follow-up draft (`follow-up-draft.json`), if any.
-    pub fn follow_up_draft(&self, meeting: &Meeting) -> Result<Option<FollowUpDraft>> {
-        read_json(&self.meeting_dir(meeting).join(FOLLOW_UP_FILE))
-    }
-
-    /// Saves the draft the user reviewed, as macOS does (`saveFollowUp`).
-    pub fn save_follow_up_draft(&self, meeting: &Meeting, draft: &FollowUpDraft) -> Result<()> {
-        let mut draft = draft.clone();
-        draft.updated_at = crate::time::now_millis();
-        draft.seeded = false;
-        draft.source_meeting_id = Some(meeting.id);
-        write_json(&self.meeting_dir(meeting).join(FOLLOW_UP_FILE), &draft)
+        let _ = (meeting, state);
+        Ok(())
     }
 
     /// Marks one extracted action open, done or deferred.
@@ -652,36 +609,6 @@ impl Library {
 /// Present while generated notes predate the transcript (`MeetingAttributionArtifacts`).
 pub const REFRESH_MARKER: &str = "attribution-refresh-needed.json";
 
-/// `MeetingAttributionArtifacts.invalidate`: summary, claims and outcomes
-/// move to their `*.previous.*` names, the refresh marker is written and
-/// unfinished notes are dropped.
-fn invalidate_generated_notes(dir: &Path) -> Result<()> {
-    for (current, previous) in [
-        (SUMMARY_FILE, "summary.previous.md"),
-        ("summary-claims.json", "summary-claims.previous.json"),
-        (OUTCOMES_FILE, "outcomes.previous.json"),
-    ] {
-        let path = dir.join(current);
-        if path.is_file() {
-            write_atomic(&dir.join(previous), &fs::read(&path)?)?;
-            fs::remove_file(&path)?;
-        }
-    }
-    write_atomic(&dir.join(REFRESH_MARKER), br#"{"needs_refresh":true}"#)?;
-    for partial in [
-        "notes.parts.partial.json",
-        "summary.parts.partial.json",
-        "outcomes.parts.partial.json",
-        "summary.partial.md",
-        "outcomes.partial.json",
-        "summary.claims.partial.json",
-        "notes.partial.json",
-    ] {
-        let _ = fs::remove_file(dir.join(partial));
-    }
-    Ok(())
-}
-
 /// `Meeting.resolvingMergeRelationships`: the merged meeting each meeting is
 /// folded into, in the same order. A source marker holds only while its
 /// merged meeting still lists it; otherwise whichever merged meeting lists it
@@ -720,29 +647,6 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(sha2::Sha256::digest(bytes))
 }
 
-/// Creates and backfills `ocr_metadata` once (`OCRMetadataIndex.migrate`).
-fn migrate_ocr_metadata(db: &Connection) -> Result<()> {
-    let exists = db
-        .query_row(
-            "SELECT 1 FROM sqlite_master WHERE name = 'ocr_metadata'",
-            [],
-            |_| Ok(()),
-        )
-        .is_ok();
-    if exists {
-        return Ok(());
-    }
-    db.execute_batch(
-        "BEGIN IMMEDIATE;
-         CREATE TABLE ocr_metadata (rowid INTEGER PRIMARY KEY, snapshot_id INTEGER NOT NULL, ts REAL NOT NULL);
-         CREATE INDEX idx_ocr_metadata_snapshot ON ocr_metadata(snapshot_id, rowid);
-         CREATE INDEX idx_ocr_metadata_ts ON ocr_metadata(ts, snapshot_id);
-         INSERT INTO ocr_metadata SELECT rowid, CAST(snapshot_id AS INTEGER), CAST(ts AS REAL) FROM ocr_fts;
-         COMMIT;",
-    )?;
-    Ok(())
-}
-
 /// `meetings/YYYY/MM/<folder>/meta.json` paths.
 fn meeting_meta_files(meetings_dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -766,6 +670,71 @@ fn meeting_meta_files(meetings_dir: &Path) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+/// Removes storage owned by features removed from the current app and rewrites
+/// old meeting metadata so deleted calendar/participant fields do not persist.
+fn migrate_removed_storage(paths: &LibraryPaths) {
+    for dir in ["people", "projects", "calendar"] {
+        let path = paths.root().join(dir);
+        if path.is_dir() {
+            if let Err(err) = fs::remove_dir_all(&path) {
+                log::warn!("could not remove retired {dir} storage: {err}");
+            }
+        }
+    }
+    for meta in meeting_meta_files(&paths.meetings_dir()) {
+        let Ok(Some(meeting)) = read_json::<Meeting>(&meta) else {
+            continue;
+        };
+        if let Err(err) = write_json(&meta, &meeting) {
+            log::warn!(
+                "could not rewrite retired meeting metadata {}: {err}",
+                meta.display()
+            );
+        }
+        if let Some(dir) = meta.parent() {
+            for file in ["follow-up-draft.json", "speaker-suggestions.json"] {
+                let path = dir.join(file);
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+}
+
+/// Deletes persisted screen/activity/action data from older installations.
+fn migrate_removed_feature_data(db: &Connection, paths: &LibraryPaths) {
+    for table in [
+        "screen_embeddings",
+        "ocr_metadata",
+        "ocr_fts",
+        "screen_bookmarks",
+        "screenshots",
+        "activity_blocks",
+        "coding_agent_bursts",
+    ] {
+        if let Err(err) = db.execute_batch(&format!("DROP TABLE IF EXISTS {table};")) {
+            log::warn!("could not remove retired {table} table: {err}");
+        }
+    }
+    let activity = paths.root().join("activity");
+    if activity.is_dir()
+        && let Err(err) = fs::remove_dir_all(&activity)
+    {
+        log::warn!("could not remove retired screen captures: {err}");
+    }
+    for meta in meeting_meta_files(&paths.meetings_dir()) {
+        if let Some(dir) = meta.parent() {
+            for file in REMOVED_ACTION_FILES {
+                let path = dir.join(file);
+                if let Err(err) = fs::remove_file(path)
+                    && err.kind() != std::io::ErrorKind::NotFound
+                {
+                    log::warn!("could not remove retired meeting action data: {err}");
+                }
+            }
+        }
+    }
 }
 
 pub fn read_text(path: &Path) -> Result<Option<String>> {
@@ -838,6 +807,61 @@ mod tests {
     }
 
     #[test]
+    fn opening_library_removes_retired_screen_activity_and_action_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("activity/2026-11-06/shots")).unwrap();
+        fs::write(root.join("activity/2026-11-06/shots/frame.jpg.enc"), b"old").unwrap();
+        let meeting_dir = root.join("meetings/2026/11/demo");
+        fs::create_dir_all(&meeting_dir).unwrap();
+        fs::write(meeting_dir.join(META_FILE), b"{}\n").unwrap();
+        for file in REMOVED_ACTION_FILES {
+            fs::write(meeting_dir.join(file), b"old").unwrap();
+        }
+        let db = Connection::open(root.join("getnoticv3.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE activity_blocks(id INTEGER);
+             CREATE TABLE screenshots(id INTEGER);
+             CREATE TABLE screen_bookmarks(id INTEGER);
+             CREATE TABLE coding_agent_bursts(id INTEGER);
+             CREATE VIRTUAL TABLE ocr_fts USING fts5(text);
+             CREATE TABLE ocr_metadata(id INTEGER);
+             CREATE TABLE screen_embeddings(id INTEGER);",
+        )
+        .unwrap();
+        drop(db);
+
+        let library = Library::open(LibraryPaths::new(root)).unwrap();
+        library
+            .with_db(|db| {
+                for table in [
+                    "activity_blocks",
+                    "screenshots",
+                    "screen_bookmarks",
+                    "coding_agent_bursts",
+                    "ocr_fts",
+                    "ocr_metadata",
+                    "screen_embeddings",
+                ] {
+                    let exists: bool = db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = ?1)",
+                        [table],
+                        |row| row.get(0),
+                    )?;
+                    assert!(!exists, "retired table {table} remains");
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert!(!root.join("activity").exists());
+        assert!(
+            REMOVED_ACTION_FILES
+                .iter()
+                .all(|file| !meeting_dir.join(file).exists())
+        );
+    }
+
+    #[test]
     fn reads_the_macos_upgrade_fixture() {
         let root = fixture_root();
         if !root.is_dir() {
@@ -867,7 +891,7 @@ mod tests {
     }
 
     #[test]
-    fn macos_meta_keys_survive_a_save_here() {
+    fn removed_meeting_metadata_is_dropped_on_save() {
         let dir = tempfile::tempdir().unwrap();
         let library = Library::open(LibraryPaths::new(dir.path())).unwrap();
         let folder = dir.path().join("meetings/2026/10/17-pricing-review");
@@ -893,7 +917,7 @@ mod tests {
             "scheduledStartAt": "2026-10-17T04:30:00Z",
             "startedAt": "2026-10-17T04:36:56Z",
             "title": "Pricing review",
-            "aKeyFromANewerMac": {"nested": [1, 2]}
+            "getnoticMeetingId": "remote-123"
         });
         fs::write(folder.join(META_FILE), written.to_string()).unwrap();
 
@@ -902,7 +926,22 @@ mod tests {
         library.save_meeting(&meeting).unwrap();
         let saved: serde_json::Value =
             serde_json::from_slice(&fs::read(folder.join(META_FILE)).unwrap()).unwrap();
-        assert_eq!(saved, written);
+        for removed in [
+            "calendarAgenda",
+            "calendarEventID",
+            "calendarParticipantIdentities",
+            "calendarProvider",
+            "calendarTitle",
+            "captureIntent",
+            "meetingURL",
+            "participantNameHints",
+            "scheduledEndAt",
+            "scheduledStartAt",
+        ] {
+            assert!(saved.get(removed).is_none(), "{removed} was retained");
+        }
+        assert_eq!(saved["getnoticMeetingId"], "remote-123");
+        assert_eq!(saved["title"], "Pricing review");
     }
 
     fn library_with_merge(dir: &Path) -> (Library, Meeting, Meeting, Meeting) {
@@ -1029,7 +1068,7 @@ mod tests {
     }
 
     #[test]
-    fn transcript_and_outcome_writes_withdraw_memory() {
+    fn transcript_is_kept_but_structured_action_writes_are_noops() {
         let dir = tempfile::tempdir().unwrap();
         let library = Library::open(LibraryPaths::new(dir.path())).unwrap();
         let meeting = library
@@ -1038,15 +1077,9 @@ mod tests {
         library
             .save_transcript(&meeting, &Transcript::default())
             .unwrap();
-        library
-            .set_action_status(&meeting, "a1", ActionStatus::Done)
-            .unwrap();
-        let state = crate::evidence::read_state(dir.path()).unwrap();
-        assert_eq!(state.revision, 2);
-        assert_eq!(
-            state.invalidated_meetings.unwrap()[&ids::uuid_upper(&meeting.id)],
-            2
-        );
+        assert!(library.outcomes(&meeting).unwrap().is_none());
+        assert!(library.outcome_state(&meeting).unwrap().actions.is_empty());
+        assert!(library.transcript(&meeting).unwrap().is_some());
     }
 
     #[test]

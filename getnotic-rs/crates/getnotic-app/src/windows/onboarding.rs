@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::i18n::h_flex;
 use getnotic_core::ScreenContextMode;
-use getnotic_core::settings::{AutoRecordMode, SummarizerBackend};
+use getnotic_core::settings::SummarizerBackend;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
@@ -71,7 +71,7 @@ fn open_window(kind: WindowKind, cx: &mut App) {
         kind,
         is_resizable: false,
         is_minimizable: false,
-        app_id: Some("com.getnotic.GetNotic".into()),
+        app_id: Some("com.getnotic.desktopapp".into()),
         #[cfg(target_os = "linux")]
         window_decorations: Some(gpui_kit::WindowDecorations::Client),
         ..TitleBar::window_options()
@@ -113,7 +113,6 @@ impl Step {
 /// `CaptureSetupDraft`: applied only on the last step.
 #[derive(Clone, Copy)]
 struct Draft {
-    meeting_mode: AutoRecordMode,
     day_memory: bool,
     context_mode: ScreenContextMode,
 }
@@ -147,7 +146,6 @@ impl Onboarding {
             step: Step::Capture,
             forward: true,
             draft: Draft {
-                meeting_mode: settings.auto_record_mode,
                 day_memory: settings.tracking_enabled,
                 context_mode: settings.screen_context_capture_mode,
             },
@@ -166,7 +164,6 @@ impl Onboarding {
         self.data.update(cx, |data, cx| {
             data.update_settings(
                 |s| {
-                    s.auto_record_mode = draft.meeting_mode;
                     s.tracking_enabled = draft.day_memory;
                     s.screen_context_capture_mode = draft.screen_context();
                     s.onboarding_completed = true;
@@ -196,34 +193,12 @@ impl Onboarding {
         let lb = cx.lb().clone();
         let draft = self.draft;
         let page = cx.entity();
-        let mode_page = page.clone();
         let detail_page = page.clone();
         let memory_page = page.clone();
         let retention = match self.data.read(cx).settings.retention_days {
             1 => getnotic_i18n::tr("1 day").to_string(),
             days => getnotic_i18n::format("{days} days", &[("days", format!("{}", days))]),
         };
-        let meeting_picker = Button::new("onboarding-meeting-mode")
-            .outline()
-            .small()
-            .label(getnotic_i18n::tr(draft.meeting_mode.label()))
-            .dropdown_caret(true)
-            .dropdown_menu(move |mut menu, _, _| {
-                for mode in AutoRecordMode::ALL {
-                    let page = mode_page.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(getnotic_i18n::tr(mode.label()))
-                            .checked(mode == draft.meeting_mode)
-                            .on_click(move |_, _, cx| {
-                                page.update(cx, |this, cx| {
-                                    this.draft.meeting_mode = mode;
-                                    cx.notify();
-                                })
-                            }),
-                    );
-                }
-                menu
-            });
         let detail_picker = Button::new("onboarding-context-mode")
             .outline()
             .small()
@@ -265,13 +240,8 @@ impl Onboarding {
                                         h_flex()
                                             .gap(px(12.))
                                             .items_center()
-                                            .child(div().flex_1().min_w_0().text_size(ty::BODY).text_color(lb.text).child(crate::ui::text::paragraph(getnotic_i18n::tr("Detected Meetings"))))
-                                            .child(meeting_picker),
+                                            .child(div().flex_1().min_w_0().text_size(ty::BODY).text_color(lb.text).child(crate::ui::text::paragraph(getnotic_i18n::tr("Detected Meetings")))),
                                     )
-                                    .child(text(
-                                        getnotic_i18n::tr("Ask via notification waits for you to start recording. Manual mode keeps Record Now available."),
-                                        lb.text_secondary,
-                                    )),
                             )
                             .child(ui::divider(cx))
                             .child(
@@ -334,7 +304,7 @@ impl Onboarding {
         let lb = cx.lb().clone();
         let (microphones, system_audio) = {
             let data = self.data.read(cx);
-            (data.audio_inputs.clone(), data.settings.record_system_audio)
+            (data.audio_inputs.clone(), true)
         };
         let microphone_status = match microphones.first() {
             Some(name) => (
@@ -388,7 +358,7 @@ impl Onboarding {
                 Ico::Volume2,
                 getnotic_i18n::tr("System audio"),
                 system_detail,
-                if system_audio { getnotic_i18n::tr("On").into() } else { getnotic_i18n::tr("Off — microphone only").into() },
+                if system_audio { getnotic_i18n::tr("Available when you start").into() } else { getnotic_i18n::tr("Unavailable").into() },
                 system_audio,
                 cx,
             ))
@@ -579,8 +549,6 @@ impl Onboarding {
                 ui::panel(cx).child(
                     v_flex()
                         .gap(px(12.))
-                        .child(row(getnotic_i18n::tr("Meeting recording"), getnotic_i18n::tr(draft.meeting_mode.label()).into()))
-                        .child(ui::divider(cx))
                         .child(row(getnotic_i18n::tr("Day memory"), day_memory))
                         .child(ui::divider(cx))
                         .child(row(getnotic_i18n::tr("Think model"), composer_inference(cx).label))

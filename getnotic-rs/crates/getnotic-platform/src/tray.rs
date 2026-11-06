@@ -46,9 +46,8 @@ pub struct TrayMenuState {
     /// "MM:SS" while recording.
     pub timer: Option<String>,
     /// Second status line: the meeting title, "Zoom detected — ready",
-    /// "Asks before recording meetings", …
+    /// "Manual recording only", …
     pub subtitle: String,
-    pub day_memory_paused: bool,
     /// Screen context is on: offer "Capture Screen Now".
     pub screen_capture: bool,
     /// A newer GetNotic is on offer.
@@ -82,8 +81,6 @@ pub mod item_ids {
     pub const ASK: &str = "ask";
     pub const OPEN: &str = "open";
     pub const SETTINGS: &str = "settings";
-    pub const PAUSE_DAY_MEMORY: &str = "pause-day-memory";
-    pub const RESUME_DAY_MEMORY: &str = "resume-day-memory";
     pub const CAPTURE_SCREEN: &str = "capture-screen";
     pub const INSTALL_UPDATE: &str = "install-update";
     pub const DOWNLOAD_UPDATE: &str = "download-update";
@@ -91,20 +88,13 @@ pub mod item_ids {
     pub const QUIT: &str = "quit";
 }
 
-/// The macOS menu bar extra as a menu: status, Record Now / Stop Recording,
-/// Copy last dictation once there is one, Ask, Open GetNotic, Settings…, Pause/Resume day memory, Capture Screen
-/// Now while screen context is on, the update on offer, Quit GetNotic.
+/// The macOS menu bar extra as a menu: Show Main Window,
+/// Record Now / Stop Recording, Ask, Settings, Capture Screen Now while
+/// screen context is on, the update on offer, Quit.
 pub fn standard_items(state: &TrayMenuState) -> Vec<TrayItem> {
     use getnotic_i18n::tr;
     use item_ids::*;
-    let status = match (&state.timer, state.recording) {
-        (Some(timer), true) => {
-            getnotic_i18n::format("Recording · {timer}", &[("timer", timer.clone())])
-        }
-        (None, true) => tr("Recording").to_string(),
-        _ => tr("Not recording").to_string(),
-    };
-    let mut items = vec![TrayItem::Status(status)];
+    let mut items = vec![TrayItem::action(OPEN, tr("Show Main Window"))];
     if !state.subtitle.is_empty() {
         items.push(TrayItem::Status(state.subtitle.clone()));
     }
@@ -116,14 +106,8 @@ pub fn standard_items(state: &TrayMenuState) -> Vec<TrayItem> {
     });
     items.push(TrayItem::Separator);
     items.push(TrayItem::action(ASK, tr("Ask")));
-    items.push(TrayItem::action(OPEN, tr("Open GetNotic")));
-    items.push(TrayItem::action(SETTINGS, tr("Settings…")));
-    items.push(if state.day_memory_paused {
-        TrayItem::action(RESUME_DAY_MEMORY, tr("Resume day memory"))
-    } else {
-        TrayItem::action(PAUSE_DAY_MEMORY, tr("Pause day memory"))
-    });
-    if state.screen_capture && !state.day_memory_paused {
+    items.push(TrayItem::action(SETTINGS, tr("Settings")));
+    if state.screen_capture {
         items.push(TrayItem::action(CAPTURE_SCREEN, tr("Capture Screen Now")));
     }
     items.push(TrayItem::Separator);
@@ -149,7 +133,7 @@ pub fn standard_items(state: &TrayMenuState) -> Vec<TrayItem> {
             ),
         });
     }
-    items.push(TrayItem::action(QUIT, tr("Quit GetNotic")));
+    items.push(TrayItem::action(QUIT, tr("Quit")));
     items
 }
 
@@ -198,6 +182,7 @@ pub struct Tray {
 impl Tray {
     pub fn new(
         icon_rgba: TrayIcon,
+        app_icon_png: &[u8],
         tooltip: &str,
         items: Vec<TrayItem>,
         on_activate: Box<dyn Fn(TrayEvent) + Send>,
@@ -208,7 +193,13 @@ impl Tray {
             "the tray icon must be {width}×{height} RGBA pixels"
         );
         Ok(Tray {
-            inner: backend::Tray::new(icon_rgba, tooltip.to_string(), items, on_activate)?,
+            inner: backend::Tray::new(
+                icon_rgba,
+                app_icon_png,
+                tooltip.to_string(),
+                items,
+                on_activate,
+            )?,
         })
     }
 
@@ -325,6 +316,7 @@ mod backend {
     impl Tray {
         pub(super) fn new(
             icon: TrayIcon,
+            _: &[u8],
             tooltip: String,
             items: Vec<TrayItem>,
             on_event: Box<dyn Fn(TrayEvent) + Send>,
@@ -529,6 +521,7 @@ mod backend {
     impl Tray {
         pub(super) fn new(
             icon: TrayIcon,
+            _: &[u8],
             tooltip: String,
             items: Vec<TrayItem>,
             on_event: Box<dyn Fn(TrayEvent) + Send>,
@@ -611,6 +604,7 @@ mod backend {
     impl Tray {
         pub(super) fn new(
             _: TrayIcon,
+            app_icon_png: &[u8],
             _: String,
             _: Vec<TrayItem>,
             on_event: Box<dyn Fn(TrayEvent) + Send>,
@@ -620,7 +614,7 @@ mod backend {
                 .lock()
                 .replace(Arc::new(Mutex::new(on_event)));
             crate::macos_bridge::menu_bar_set_callback(Some(deliver));
-            if !crate::macos_bridge::menu_bar_start() {
+            if !crate::macos_bridge::menu_bar_start(app_icon_png) {
                 anyhow::bail!("macOS menu bar could not be started")
             }
             Ok(Self)
@@ -674,6 +668,7 @@ mod backend {
     impl Tray {
         pub(super) fn new(
             _: TrayIcon,
+            _: &[u8],
             _: String,
             _: Vec<TrayItem>,
             _: Box<dyn Fn(TrayEvent) + Send>,
@@ -699,7 +694,8 @@ mod tests {
     #[test]
     fn standard_menu_mirrors_the_menu_bar_extra() {
         let idle = standard_items(&TrayMenuState {
-            subtitle: "Asks before recording meetings".into(),
+            interface_language: "en".into(),
+            subtitle: "Manual recording only".into(),
             ..Default::default()
         });
         let labels: Vec<String> = idle
@@ -713,44 +709,40 @@ mod tests {
         assert_eq!(
             labels,
             [
-                "Not recording",
-                "Asks before recording meetings",
-                "Record Now",
-                "Ask",
-                "Open GetNotic",
-                "Settings…",
-                "Pause day memory",
-                "Quit GetNotic"
+                getnotic_i18n::tr("Show Main Window"),
+                "Manual recording only",
+                getnotic_i18n::tr("Record Now"),
+                getnotic_i18n::tr("Ask"),
+                getnotic_i18n::tr("Settings"),
+                getnotic_i18n::tr("Quit")
             ]
         );
         let live = standard_items(&TrayMenuState {
             recording: true,
             timer: Some("12:04".into()),
             subtitle: "Weekly sync".into(),
-            day_memory_paused: true,
             screen_capture: true,
             ..Default::default()
         });
-        assert_eq!(live[0], TrayItem::Status("Recording · 12:04".into()));
         assert!(live.contains(&TrayItem::action(
             item_ids::STOP_RECORDING,
-            "Stop Recording"
+            getnotic_i18n::tr("Stop Recording")
         )));
+        assert_eq!(
+            live[0],
+            TrayItem::action(item_ids::OPEN, getnotic_i18n::tr("Show Main Window"))
+        );
         assert!(live.contains(&TrayItem::action(
-            item_ids::RESUME_DAY_MEMORY,
-            "Resume day memory"
+            item_ids::CAPTURE_SCREEN,
+            getnotic_i18n::tr("Capture Screen Now")
         )));
-        // Nothing is captured while day memory is paused.
-        assert!(!live.iter().any(
-            |item| matches!(item, TrayItem::Action { id, .. } if id == item_ids::CAPTURE_SCREEN)
-        ));
         let capturing = standard_items(&TrayMenuState {
             screen_capture: true,
             ..Default::default()
         });
         assert!(capturing.contains(&TrayItem::action(
             item_ids::CAPTURE_SCREEN,
-            "Capture Screen Now"
+            getnotic_i18n::tr("Capture Screen Now")
         )));
     }
 
@@ -777,7 +769,7 @@ mod tests {
         );
         assert_eq!(
             items[count - 1],
-            TrayItem::action(item_ids::QUIT, "Quit GetNotic")
+            TrayItem::action(item_ids::QUIT, getnotic_i18n::tr("Quit"))
         );
         assert!(
             update(TrayUpdateAction::Download, false).contains(&TrayItem::action(
@@ -826,6 +818,7 @@ mod tests {
     fn bad_icon_sizes_are_refused() {
         let result = Tray::new(
             (vec![0; 10], 4, 4),
+            &[],
             "GetNotic",
             Vec::new(),
             Box::new(|_| {}),

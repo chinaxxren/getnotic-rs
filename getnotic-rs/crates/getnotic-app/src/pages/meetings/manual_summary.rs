@@ -353,6 +353,7 @@ impl MeetingsPage {
         self.official.summary = Load::Loading;
         self.official.mindmap = Load::Loading;
         self.official.mindmap_graph = None;
+        self.update_find_matches();
         let task = cx.spawn(async move |this, cx| {
             let summary = {
                 let (client, id) = (client.clone(), id.clone());
@@ -392,6 +393,7 @@ impl MeetingsPage {
                 if !ready {
                     this.official.mindmap = Load::Empty;
                 }
+                this.update_find_matches();
                 cx.notify();
             });
             if !ready {

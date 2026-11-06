@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use crossbeam_channel::{Receiver, Sender, bounded};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -40,7 +40,9 @@ impl GetNoticRealtimeTranscriber {
         meeting_id: u64,
         events: impl Fn(GetNoticRealtimeEvent) + Send + Sync + 'static,
     ) -> Result<Self> {
-        let (tx, rx) = bounded::<AudioInput>(32);
+        // Keep a few seconds of audio during short network/WebSocket stalls;
+        // capture remains non-blocking and the queue still has a fixed bound.
+        let (tx, rx) = bounded::<AudioInput>(256);
         let (control, control_rx) = bounded(4);
         let thread = std::thread::Builder::new()
             .name("getnotic-realtime-transcriber".into())
@@ -107,7 +109,7 @@ fn run(
     session.set_read_timeout(std::time::Duration::from_millis(20))?;
     let mut chunker = PcmChunker::new();
     let mut paused = false;
-    if let (_, Some(uuid), _) = drain_events(&mut session, &events)? {
+    if let (_, Some(uuid), _, _) = drain_events(&mut session, &events)? {
         session_config.session_uuid = Some(uuid);
     }
     loop {
@@ -115,7 +117,71 @@ fn run(
             match command {
                 Control::Stop => {
                     log::info!("realtime transcriber: processing stop");
-                    let _ = session.stop();
+                    if paused {
+                        if session_config.session_uuid.is_some() {
+                            stop_via_http(&session_config)?;
+                        } else {
+                            log::warn!(
+                                "realtime transcriber: paused stop has no session UUID; skipping HTTP stop"
+                            );
+                        }
+                        let _ = session.close();
+                        return Ok(());
+                    }
+                    while let Ok((samples, rate)) = rx.try_recv() {
+                        if rate == 0 {
+                            continue;
+                        }
+                        let samples = if rate == 16_000 {
+                            samples
+                        } else {
+                            getnotic_audio::resample(&samples, rate, 16_000)
+                        };
+                        for chunk in chunker.push(&samples) {
+                            session.send_audio(chunk)?;
+                            let (_, uuid, _, _) = drain_events(&mut session, &events)?;
+                            if let Some(uuid) = uuid {
+                                session_config.session_uuid = Some(uuid);
+                            }
+                        }
+                    }
+                    if let Some(tail) = chunker.finish() {
+                        session.send_audio(tail)?;
+                    }
+                    let stop_sent = match session.stop() {
+                        Ok(()) => true,
+                        Err(error) => {
+                            log::warn!("realtime transcriber: websocket stop failed: {error:#}");
+                            false
+                        }
+                    };
+                    let mut stopped = false;
+                    if stop_sent {
+                        let deadline =
+                            std::time::Instant::now() + std::time::Duration::from_secs(5);
+                        while !stopped && std::time::Instant::now() < deadline {
+                            let (_, uuid, _, server_stopped) = drain_events(&mut session, &events)?;
+                            if let Some(uuid) = uuid {
+                                session_config.session_uuid = Some(uuid);
+                            }
+                            stopped = server_stopped;
+                            if !stopped {
+                                std::thread::sleep(std::time::Duration::from_millis(20));
+                            }
+                        }
+                    }
+                    if !stopped {
+                        if session_config.session_uuid.is_some() {
+                            log::warn!(
+                                "realtime transcriber: websocket stop unconfirmed; using HTTP stop"
+                            );
+                            stop_via_http(&session_config)?;
+                        } else {
+                            log::warn!(
+                                "realtime transcriber: websocket stop unconfirmed and no session UUID; skipping HTTP stop"
+                            );
+                        }
+                    }
                     let _ = session.close();
                     return Ok(());
                 }
@@ -126,7 +192,7 @@ fn run(
                     );
                     // Capture a queued `started` event before closing the socket;
                     // otherwise an immediate pause cannot be resumed by UUID.
-                    let (_, uuid, _) = drain_events(&mut session, &events)?;
+                    let (_, uuid, _, _) = drain_events(&mut session, &events)?;
                     if let Some(uuid) = uuid {
                         session_config.session_uuid = Some(uuid);
                     }
@@ -156,7 +222,7 @@ fn run(
                     );
                     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
                     loop {
-                        let (_, uuid, confirmed) = drain_events(&mut resumed, &events)?;
+                        let (_, uuid, confirmed, _) = drain_events(&mut resumed, &events)?;
                         if let Some(uuid) = uuid {
                             session_config.session_uuid = Some(uuid);
                         }
@@ -187,7 +253,7 @@ fn run(
             std::thread::sleep(std::time::Duration::from_millis(50));
             continue;
         }
-        let (_, uuid, _) = drain_events(&mut session, &events)?;
+        let (_, uuid, _, _) = drain_events(&mut session, &events)?;
         if let Some(uuid) = uuid {
             session_config.session_uuid = Some(uuid);
         }
@@ -202,7 +268,7 @@ fn run(
                 };
                 for chunk in chunker.push(&samples) {
                     session.send_audio(chunk)?;
-                    let (_, uuid, _) = drain_events(&mut session, &events)?;
+                    let (_, uuid, _, _) = drain_events(&mut session, &events)?;
                     if let Some(uuid) = uuid {
                         session_config.session_uuid = Some(uuid);
                     }
@@ -226,13 +292,55 @@ fn run(
     Ok(())
 }
 
+fn stop_via_http(config: &GetNoticConfig) -> Result<()> {
+    let (endpoint, session_uuid) = http_stop_request(config)?;
+    log::info!("realtime transcriber: calling HTTP stop with session UUID");
+    let response: serde_json::Value = ureq::post(&endpoint)
+        .header("Authorization", &format!("Bearer {}", config.bearer_token))
+        .send_json(serde_json::json!({ "session_uuid": session_uuid }))
+        .context("sending GetNotic HTTP stop")?
+        .body_mut()
+        .read_json()
+        .context("reading GetNotic HTTP stop response")?;
+    if response.get("success").and_then(serde_json::Value::as_bool) != Some(true) {
+        bail!("GetNotic HTTP stop was not confirmed");
+    }
+    log::info!("realtime transcriber: HTTP stop confirmed");
+    Ok(())
+}
+
+fn http_stop_request(config: &GetNoticConfig) -> Result<(String, &str)> {
+    let session_uuid = config
+        .session_uuid
+        .as_deref()
+        .filter(|uuid| !uuid.trim().is_empty())
+        .ok_or_else(|| anyhow!("cannot stop GetNotic session without session UUID"))?;
+    let endpoint = config
+        .websocket_url
+        .split("/ws")
+        .next()
+        .and_then(|origin| {
+            origin
+                .strip_prefix("wss://")
+                .map(|rest| format!("https://{rest}"))
+                .or_else(|| {
+                    origin
+                        .strip_prefix("ws://")
+                        .map(|rest| format!("http://{rest}"))
+                })
+        })
+        .ok_or_else(|| anyhow!("cannot derive GetNotic HTTP stop endpoint"))?;
+    Ok((format!("{endpoint}/ws/stop"), session_uuid))
+}
+
 fn drain_events(
     session: &mut GetNoticSession,
     events: &Arc<dyn Fn(GetNoticRealtimeEvent) + Send + Sync>,
-) -> Result<(bool, Option<String>, bool)> {
+) -> Result<(bool, Option<String>, bool, bool)> {
     let mut received = false;
     let mut uuid = None;
     let mut resumed = false;
+    let mut stopped = false;
     while let Some(event) = session.recv_nonblocking()? {
         received = true;
         match event {
@@ -270,6 +378,7 @@ fn drain_events(
                 }
             }
             ServerEvent::Stopped { data } => {
+                stopped = true;
                 if let Some(id) = getnotic_ai::getnotic_realtime::server_meeting_id(&data) {
                     events(GetNoticRealtimeEvent::ServerMeeting(id));
                 }
@@ -284,5 +393,47 @@ fn drain_events(
             _ => {}
         }
     }
-    Ok((received, uuid, resumed))
+    Ok((received, uuid, resumed, stopped))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::http_stop_request;
+    use getnotic_ai::getnotic_realtime::GetNoticConfig;
+
+    fn config(websocket_url: &str, session_uuid: Option<&str>) -> GetNoticConfig {
+        GetNoticConfig {
+            websocket_url: websocket_url.into(),
+            bearer_token: "token".into(),
+            user_id: "user".into(),
+            language: None,
+            target_language: None,
+            sample_rate: 16_000,
+            channels: 1,
+            format: "pcm_s16le".into(),
+            session_uuid: session_uuid.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn http_stop_requires_session_uuid_and_uses_http_scheme() {
+        assert!(http_stop_request(&config("wss://example.test/ws/transcription", None)).is_err());
+        assert_eq!(
+            http_stop_request(&config(
+                "wss://example.test/ws/transcription",
+                Some("session-1")
+            ))
+            .unwrap(),
+            ("https://example.test/ws/stop".into(), "session-1")
+        );
+        assert_eq!(
+            http_stop_request(&config(
+                "ws://192.168.1.106:3000/ws/transcription",
+                Some("s")
+            ))
+            .unwrap()
+            .0,
+            "http://192.168.1.106:3000/ws/stop"
+        );
+    }
 }

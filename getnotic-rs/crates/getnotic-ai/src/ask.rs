@@ -1,4 +1,4 @@
-//! Ask: answers from the user's meetings and screen memory with citations
+//! Ask: answers from the user's meetings with citations
 //! (`Services/Chat/ChatAgent.swift`, `ChatCitation.swift`, `CLISupport/AskLibrary*`).
 //!
 //! The macOS agent lets the model call tools in a loop. Small local models
@@ -72,8 +72,6 @@ pub(crate) const NO_ANSWER: &str =
     "I couldn't find enough information in your meetings to answer that.";
 const MAX_MEETINGS: usize = 4;
 const MAX_MOMENTS_PER_MEETING: usize = 6;
-const MAX_SCREENS: usize = 5;
-const SUMMARY_CHARACTERS: usize = 1_800;
 const MOMENT_CHARACTERS: usize = 400;
 const HISTORY_MESSAGES: usize = 8;
 const HISTORY_CHARACTERS: usize = 4_000;
@@ -128,14 +126,6 @@ impl Sources {
         }
         self.screens.extend(&other.screens);
     }
-}
-
-fn summary_excerpt(summary: &str) -> String {
-    let body: Vec<&str> = summary
-        .lines()
-        .filter(|l| !l.starts_with("# ") && !l.starts_with("**Duration:**"))
-        .collect();
-    sanitize::sanitize(&body.join("\n"), Some(SUMMARY_CHARACTERS))
 }
 
 fn segment_at(transcript: &Transcript, start: f64) -> Option<usize> {
@@ -197,10 +187,7 @@ fn gather(
             until: scope.until,
             limit: 30,
         };
-        let mut keyword = library.search(&query)?;
-        if keyword.is_empty() {
-            keyword = library.search_with_mode(&query, MatchMode::Any)?;
-        }
+        let keyword = library.search_with_mode(&query, MatchMode::All)?;
         let semantic = match think.embedder() {
             Some(embedder) => semantic_meeting_hits(&embedder, library, &query_text, 15)
                 .unwrap_or_else(|err| {
@@ -271,13 +258,6 @@ fn gather(
                 number + 1,
                 meeting_marker(&meeting.id, None)
             )];
-            if let Some(summary) = library
-                .summary(meeting)?
-                .map(|s| summary_excerpt(&s))
-                .filter(|s| !s.is_empty())
-            {
-                block.push(format!("Summary:\n{summary}"));
-            }
             let transcript = library.transcript(meeting)?;
             let mut starts: Vec<f64> = keyword
                 .iter()
@@ -349,54 +329,6 @@ fn gather(
                 .insert(format!("M{}", number + 1), meeting_marker(&id, None));
             sources.meetings.push((id, title));
             blocks.push(block.join("\n"));
-        }
-    }
-    if scope.include_screen {
-        on_event(AskEvent::Status("Searching screen memory…".into()));
-        let hits = library.search_screen_hits(&query_text, None, None, 20)?;
-        let hits: Vec<_> = hits
-            .into_iter()
-            .filter(|h| {
-                scope.since.is_none_or(|s| h.moment.ts >= s)
-                    && scope.until.is_none_or(|u| h.moment.ts < u)
-            })
-            .take(MAX_SCREENS)
-            .collect();
-        record(
-            activity,
-            on_event,
-            "search_screen",
-            "rectangle.on.rectangle",
-            format!("searched screen memory for “{shown_query}”"),
-        );
-        for (number, hit) in hits.iter().enumerate() {
-            let moment = &hit.moment;
-            let when = moment
-                .ts
-                .with_timezone(&Local)
-                .format("%A, %b %-d, %Y at %H:%M");
-            let window = if moment.window_title.is_empty() {
-                String::new()
-            } else {
-                format!(" — {}", moment.window_title)
-            };
-            let text = moment
-                .text
-                .as_deref()
-                .map(|t| sanitize::single_line(t, 600))
-                .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| hit.snippet.replace(['«', '»'], ""));
-            blocks.push(format!(
-                "[S{}] {}{window} · {when} · [screen:{}]\n{text}",
-                number + 1,
-                moment.app,
-                moment.id
-            ));
-            sources.screens.insert(moment.id);
-            sources.labels.insert(
-                format!("S{}", number + 1),
-                format!("[screen:{}]", moment.id),
-            );
         }
     }
     sources.text = blocks.join("\n\n");

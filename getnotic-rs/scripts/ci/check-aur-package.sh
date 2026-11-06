@@ -55,8 +55,8 @@ if [ "${1:-}" = "--in-container" ]; then
   pacman -Qlq getnotic-bin | grep -v '/$'
   test -x /usr/bin/getnotic
   test -x /usr/bin/getnotic-cli
-  test -f /usr/share/applications/com.getnotic.GetNotic.desktop
-  test -f /usr/share/icons/hicolor/512x512/apps/com.getnotic.GetNotic.png
+  test -f /usr/share/applications/com.getnotic.desktopapp.desktop
+  test -f /usr/share/icons/hicolor/512x512/apps/com.getnotic.desktopapp.png
 
   echo "== libraries"
   # grep -q would stop reading early, and pipefail would count ldd's SIGPIPE.

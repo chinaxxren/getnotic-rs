@@ -1,0 +1,494 @@
+use getnotic_ai::getnotic_api::GetNoticApi;
+use gpui_kit::component::Icon;
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::InputEvent;
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Window, div, px,
+};
+
+use super::MeetingsPage;
+use crate::theme::{LbThemeExt as _, ty};
+use crate::ui::{self, Ico};
+use std::rc::Rc;
+
+#[derive(Clone)]
+struct Message {
+    id: i64,
+    role: String,
+    content: String,
+}
+
+pub(crate) struct Panel {
+    open: bool,
+    expanded: bool,
+    width: f32,
+    meeting_id: Option<String>,
+    messages: Vec<Message>,
+    input: Entity<InputState>,
+    scroll: ScrollHandle,
+    loading: bool,
+    generation: u64,
+    history_before: Option<i64>,
+    history_loading: bool,
+    error: Option<String>,
+    _subscriptions: Vec<Subscription>,
+    follow_latest: bool,
+    copied_answer: Option<usize>,
+    retry_question: Option<String>,
+}
+
+impl Panel {
+    pub fn new(window: &mut Window, cx: &mut Context<MeetingsPage>) -> Self {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .submit_on_enter(true)
+                .placeholder("仅支持向本堂课相关的问题提问")
+        });
+        let subscriptions =
+            vec![
+                cx.subscribe_in(&input, window, |page, input, event, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { shift: false, .. })
+                        && !input.read(cx).value().trim().is_empty()
+                    {
+                        page.ask_ai.send(window, cx);
+                    }
+                }),
+            ];
+        Self {
+            open: false,
+            expanded: false,
+            width: 420.,
+            meeting_id: None,
+            messages: Vec::new(),
+            input,
+            scroll: ScrollHandle::new(),
+            loading: false,
+            generation: 0,
+            history_before: None,
+            history_loading: false,
+            error: None,
+            _subscriptions: subscriptions,
+            follow_latest: true,
+            copied_answer: None,
+            retry_question: None,
+        }
+    }
+
+    fn api() -> Option<GetNoticApi> {
+        Some(GetNoticApi::new(
+            getnotic_core::config::Config::global().base_url(),
+            getnotic_engine::secrets::getnotic_token()?,
+        ))
+    }
+
+    pub fn open_for(&mut self, id: String, cx: &mut Context<MeetingsPage>) {
+        self.open = true;
+        self.expanded = false;
+        if self.meeting_id.as_deref() != Some(id.as_str()) {
+            self.meeting_id = Some(id.clone());
+            self.messages.clear();
+            self.history_before = None;
+            self.generation = self.generation.wrapping_add(1);
+            self.load_history(id, None, cx);
+        }
+        cx.notify();
+    }
+
+    fn load_history(&mut self, id: String, before: Option<i64>, cx: &mut Context<MeetingsPage>) {
+        let Some(api) = Self::api() else { return };
+        let generation = self.generation;
+        self.history_loading = true;
+        self.error = None;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { api.ask_ai_history(&id, 10, before) })
+                .await;
+            let _ = this.update(cx, |page, cx| {
+                let panel = &mut page.ask_ai;
+                if panel.generation != generation {
+                    return;
+                }
+                let loading_earlier = before.is_some();
+                let was_following = panel.follow_latest;
+                panel.history_loading = false;
+                match result {
+                    Ok(history) => {
+                        let messages = history
+                            .messages
+                            .into_iter()
+                            .map(|m| Message {
+                                id: m.id,
+                                role: m.role,
+                                content: m.content,
+                            })
+                            .collect::<Vec<_>>();
+                        if before.is_some() {
+                            panel.messages.splice(0..0, messages);
+                        } else {
+                            panel.messages = messages;
+                        }
+                        panel.history_before = history
+                            .has_earlier
+                            .then_some(history.next_before_id)
+                            .flatten();
+                    }
+                    Err(err) => panel.error = Some(format!("{err:#}")),
+                }
+                if !loading_earlier {
+                    panel.follow_latest = true;
+                    panel.scroll.scroll_to_bottom();
+                } else if was_following {
+                    panel.scroll.scroll_to_bottom();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn start_request(&mut self, id: String, question: String, cx: &mut Context<MeetingsPage>) {
+        if self.loading {
+            return;
+        }
+        let Some(api) = Self::api() else { return };
+        self.loading = true;
+        self.error = None;
+        self.retry_question = None;
+        let generation = self.generation;
+        let retry_question = question.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { api.ask_ai(&id, &question) })
+                .await;
+            let _ = this.update(cx, |page, cx| {
+                let panel = &mut page.ask_ai;
+                if panel.generation != generation {
+                    return;
+                }
+                panel.loading = false;
+                match result {
+                    Ok(answer) => panel.messages.push(Message {
+                        id: 0,
+                        role: "assistant".into(),
+                        content: answer,
+                    }),
+                    Err(err) => {
+                        panel.error = Some(format!("{err:#}"));
+                        panel.retry_question = Some(retry_question);
+                    }
+                }
+                panel.follow_latest = true;
+                panel.scroll.scroll_to_bottom();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn send(&mut self, window: &mut Window, cx: &mut Context<MeetingsPage>) {
+        if self.loading {
+            return;
+        }
+        let Some(id) = self.meeting_id.clone() else {
+            return;
+        };
+        let question = self.input.read(cx).value().trim().to_string();
+        if question.is_empty() {
+            return;
+        }
+        self.input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.messages.push(Message {
+            id: 0,
+            role: "user".into(),
+            content: question.clone(),
+        });
+        self.start_request(id, question, cx);
+        cx.notify();
+    }
+
+    fn retry(&mut self, cx: &mut Context<MeetingsPage>) {
+        let (Some(id), Some(question)) = (self.meeting_id.clone(), self.retry_question.clone())
+        else {
+            return;
+        };
+        self.start_request(id, question, cx);
+        cx.notify();
+    }
+
+    pub fn render(&mut self, cx: &mut Context<MeetingsPage>) -> Option<AnyElement> {
+        if !self.open {
+            return None;
+        }
+        let lb = cx.lb().clone();
+        let width = px(self.width);
+        let can_retry = self.retry_question.is_some() && !self.loading;
+        let messages = self
+            .messages
+            .iter()
+            .enumerate()
+            .map(|(message_index, message)| {
+                let assistant = message.role == "assistant";
+                let text = message.content.clone();
+                if assistant {
+                    let answer = ui::answer_text::parse(&text);
+                    let on_citation: ui::answer_text::CiteHandler = Rc::new(|_, _, _| {});
+                    v_flex().w_full().gap(px(6.)).mb(px(10.)).child(
+                        v_flex()
+                            .w_full()
+                            .gap(px(12.))
+                            .px(px(14.))
+                            .py(px(14.))
+                            .rounded(px(8.))
+                            .bg(lb.accent_wash)
+                            .child(ui::answer_text::render(
+                                ("meeting-ask-ai-answer", message.id.max(0) as u64),
+                                &answer,
+                                ui::answer_text::AnswerStyle::editorial(cx),
+                                on_citation,
+                                cx,
+                            ))
+                            .child(
+                                h_flex().w_full().justify_end().child(
+                                    Button::new(format!("ask-ai-copy-{}", message_index))
+                                        .ghost()
+                                        .small()
+                                        .icon(Icon::new(
+                                            if self.copied_answer == Some(message_index) {
+                                                Ico::Check
+                                            } else {
+                                                Ico::Copy
+                                            },
+                                        ))
+                                        .text_color(if self.copied_answer == Some(message_index) {
+                                            lb.accent_text
+                                        } else {
+                                            lb.text_secondary
+                                        })
+                                        .tooltip(if self.copied_answer == Some(message_index) {
+                                            "已复制"
+                                        } else {
+                                            "复制回答"
+                                        })
+                                        .on_click(cx.listener(move |page, _, _, cx| {
+                                            cx.write_to_clipboard(
+                                                gpui_kit::ClipboardItem::new_string(text.clone()),
+                                            );
+                                            page.ask_ai.copied_answer = Some(message_index);
+                                            cx.notify();
+                                        })),
+                                ),
+                            ),
+                    )
+                } else {
+                    h_flex().w_full().justify_end().mb(px(10.)).child(
+                        div()
+                            .max_w(px(440.))
+                            .px(px(14.))
+                            .py(px(10.))
+                            .rounded(px(8.))
+                            .bg(lb.chip_fill)
+                            .text_size(ty::BODY)
+                            .line_height(px(22.))
+                            .text_color(lb.accent_text)
+                            .child(text),
+                    )
+                }
+            });
+        let panel = v_flex()
+            .h_full()
+            .when(!self.expanded, |this| this.w(width))
+            .when(self.expanded, |this| this.w_full())
+            .flex_none()
+            .border_l_1()
+            .border_color(lb.separator)
+            .bg(lb.window)
+            .child(
+                h_flex()
+                    .h(px(48.))
+                    .flex_none()
+                    .px(px(16.))
+                    .items_center()
+                    .justify_between()
+                    .border_b_1()
+                    .border_color(lb.separator)
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(lb.text)
+                            .child("Ask AI"),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                Button::new("ask-ai-expand")
+                                    .ghost()
+                                    .label(if self.expanded { "还原" } else { "展开" })
+                                    .on_click(cx.listener(|page, _, _, cx| {
+                                        page.ask_ai.expanded = !page.ask_ai.expanded;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("ask-ai-width")
+                                    .ghost()
+                                    .label(if self.width < 600. {
+                                        "加宽"
+                                    } else {
+                                        "变窄"
+                                    })
+                                    .on_click(cx.listener(|page, _, _, cx| {
+                                        page.ask_ai.width =
+                                            if page.ask_ai.width < 600. { 720. } else { 420. };
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(Button::new("ask-ai-close").ghost().label("关闭").on_click(
+                                cx.listener(|page, _, _, cx| {
+                                    page.ask_ai.open = false;
+                                    cx.notify();
+                                }),
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .id("ask-ai-messages")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .vertical_scrollbar(&self.scroll)
+                    .on_scroll_wheel(cx.listener(|page, _, _, cx| {
+                        let offset = page.ask_ai.scroll.offset();
+                        let max = page.ask_ai.scroll.max_offset();
+                        page.ask_ai.follow_latest = max.y + offset.y < px(96.);
+                        if offset.y.abs() < px(96.) && !page.ask_ai.history_loading {
+                            if let (Some(before), Some(id)) =
+                                (page.ask_ai.history_before, page.ask_ai.meeting_id.clone())
+                            {
+                                page.ask_ai.load_history(id, Some(before), cx);
+                            }
+                        }
+                        cx.notify();
+                    }))
+                    .p(px(16.))
+                    .gap(px(14.))
+                    .children(messages)
+                    .when(self.loading, |this| {
+                        this.child(
+                            div()
+                                .w_full()
+                                .px(px(14.))
+                                .py(px(14.))
+                                .rounded(px(8.))
+                                .bg(lb.accent_wash)
+                                .text_color(lb.text_secondary)
+                                .child("正在生成…"),
+                        )
+                    })
+                    .when_some(self.error.as_ref(), |this, error| {
+                        this.child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.))
+                                .px(px(14.))
+                                .py(px(12.))
+                                .rounded(px(8.))
+                                .bg(lb.attention_text.opacity(0.12))
+                                .text_color(lb.attention_text)
+                                .child(div().flex_1().child(error.clone()))
+                                .when(can_retry, |this| {
+                                    this.child(
+                                        Button::new("ask-ai-retry")
+                                            .outline()
+                                            .min_w(px(72.))
+                                            .label("重试")
+                                            .on_click(cx.listener(|page, _, _, cx| {
+                                                page.ask_ai.retry(cx);
+                                            })),
+                                    )
+                                }),
+                        )
+                    }),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap(px(8.))
+                    .border_t_1()
+                    .border_color(lb.separator)
+                    .p(px(12.))
+                    .items_stretch()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(52.))
+                            .px(px(12.))
+                            .py(px(10.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(lb.separator)
+                            .bg(lb.chip_fill)
+                            .child(
+                                Input::new(&self.input)
+                                    .appearance(false)
+                                    .text_size(ty::BODY),
+                            ),
+                    )
+                    .child(
+                        Button::new("ask-ai-send")
+                            .outline()
+                            .h(px(52.))
+                            .min_w(px(112.))
+                            .icon(Icon::new(if self.loading {
+                                Ico::CircleStop
+                            } else {
+                                Ico::CircleArrowUp
+                            }))
+                            .label(if self.loading { "停止" } else { "发送" })
+                            .text_color(lb.text)
+                            .on_click(cx.listener(|page, _, window, cx| {
+                                if page.ask_ai.loading {
+                                    page.ask_ai.stop(cx);
+                                } else {
+                                    page.ask_ai.send(window, cx);
+                                }
+                            })),
+                    ),
+            )
+            .into_any_element();
+        Some(panel)
+    }
+
+    pub fn is_expanded(&self) -> bool {
+        self.expanded
+    }
+
+    pub fn stop(&mut self, cx: &mut Context<MeetingsPage>) {
+        if self.loading {
+            self.loading = false;
+            self.generation = self.generation.wrapping_add(1);
+            cx.notify();
+        }
+    }
+}
+
+fn v_flex() -> gpui_kit::Div {
+    div().flex().flex_col()
+}
+fn h_flex() -> gpui_kit::Div {
+    div().flex()
+}

@@ -14,6 +14,7 @@ fn main() -> anyhow::Result<()> {
     let mut options = RecorderOptions {
         mic_device: None,
         capture_system: true,
+        capture_microphone: true,
         realtime_tx: None,
         pause_gate: None,
     };

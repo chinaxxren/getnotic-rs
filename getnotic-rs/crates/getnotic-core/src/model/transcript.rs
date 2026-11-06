@@ -17,13 +17,6 @@ pub struct Transcript {
     /// Canonical speaker key (trimmed, lowercase) to the name the user gave it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub speaker_aliases: BTreeMap<String, String>,
-    /// Canonical speaker key to an opaque calendar participant ID.
-    #[serde(
-        default,
-        skip_serializing_if = "BTreeMap::is_empty",
-        rename = "speakerCalendarIdentityIDs"
-    )]
-    pub speaker_calendar_identity_ids: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub echo_report: Option<EchoReport>,
     /// Live translations from GetNotic, one per speaker turn, kept beside the

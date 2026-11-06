@@ -129,7 +129,6 @@ pub struct Settings {
     pub getting_started_dismissed: bool,
 
     // Meetings
-    pub auto_record_mode: AutoRecordMode,
     pub stop_debounce_seconds: f64,
     pub record_system_audio: bool,
     /// Empty means the system default input.
@@ -215,29 +214,6 @@ pub struct Settings {
     /// llama.cpp build for the built-in runtime: `auto`, `cuda`, `vulkan` or `cpu`.
     /// CUDA is opt-in while native NVIDIA validation is pending.
     pub llama_backend: String,
-
-    // Calendar (macOS `AppSettings` keys). Feed links are secrets and live in
-    // the system credential store, never here.
-    /// Read the user's calendars to confirm meetings and title recordings.
-    /// Off by default: calendar contents are sensitive.
-    pub calendar_detection_enabled: bool,
-    /// Prefer the matched event's title over the app-derived name.
-    pub use_calendar_titles: bool,
-    /// Only auto-record a browser call backed by an active calendar event
-    /// with a meeting link.
-    pub require_calendar_for_browser: bool,
-    /// Read the invitation agenda (notes without joining details) and save
-    /// it with calendar-matched recordings. Off by default.
-    pub use_calendar_agenda: bool,
-    /// Meeting notes may use the calendar title and invited names as
-    /// secondary context.
-    pub meeting_notes_use_calendar_context: bool,
-    /// Linux: also read calendars from Evolution Data Server, which includes
-    /// GNOME Online Accounts. Local; makes no network request of its own.
-    pub calendar_evolution_enabled: bool,
-    /// The user's own addresses, comma-separated, so feeds can tell the user
-    /// from other attendees and skip invitations the user declined.
-    pub calendar_my_email_addresses: String,
 }
 
 impl Default for Settings {
@@ -254,9 +230,8 @@ impl Default for Settings {
             onboarding_completed: false,
             getting_started_dismissed: false,
 
-            auto_record_mode: AutoRecordMode::Ask,
             stop_debounce_seconds: 15.0,
-            record_system_audio: true,
+            record_system_audio: false,
             microphone_device: String::new(),
             auto_transcribe: true,
             keep_recorded_audio: false,
@@ -318,14 +293,6 @@ impl Default for Settings {
             agent_reasoning_level: None,
             semantic_search_enabled: true,
             llama_backend: "auto".into(),
-
-            calendar_detection_enabled: false,
-            use_calendar_titles: true,
-            require_calendar_for_browser: false,
-            use_calendar_agenda: false,
-            meeting_notes_use_calendar_context: true,
-            calendar_evolution_enabled: true,
-            calendar_my_email_addresses: String::new(),
         }
     }
 }
@@ -444,29 +411,6 @@ impl TextSize {
             TextSize::Large => 1.1,
             TextSize::Larger => 1.2,
             TextSize::Largest => 1.35,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AutoRecordMode {
-    #[serde(rename = "Record automatically")]
-    Automatic,
-    #[default]
-    #[serde(rename = "Ask via notification")]
-    Ask,
-    #[serde(rename = "Never auto-record")]
-    Manual,
-}
-
-impl AutoRecordMode {
-    pub const ALL: [AutoRecordMode; 3] = [Self::Automatic, Self::Ask, Self::Manual];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Automatic => "Record automatically",
-            Self::Ask => "Ask via notification",
-            Self::Manual => "Never auto-record",
         }
     }
 }
@@ -751,7 +695,6 @@ mod tests {
         let json = serde_json::to_string(&Settings::default()).unwrap();
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back, Settings::default());
-        assert!(json.contains("\"autoRecordMode\":\"Ask via notification\""));
         assert!(json.contains("\"builtInModelID\":\"qwen3.5-4b\""));
     }
 

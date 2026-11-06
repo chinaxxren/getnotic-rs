@@ -8,9 +8,9 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use parking_lot::Mutex;
 
+use crate::events::AudioSource;
 use chrono::{DateTime, Utc};
 use getnotic_audio::{Recorder, RecorderOptions};
-use getnotic_core::calendar::{self as calendar_policy, CalendarEvent};
 use getnotic_core::model::{AttributionSource, ChunkMetadata, Segment, Transcript};
 use getnotic_core::{Library, Meeting, Settings};
 use uuid::Uuid;
@@ -23,10 +23,6 @@ pub struct Recording {
     shared: Arc<Shared>,
     pipeline: Pipeline,
     active: Arc<Mutex<Option<Active>>>,
-    /// The calendar event of the last recording the user stopped, and when,
-    /// so detection cannot immediately restart a meeting they ended
-    /// (`lastCalendarEventID`, `calendarRepeatCooldown`).
-    last_stopped_event: Mutex<Option<(String, DateTime<Utc>)>>,
 }
 
 struct Active {
@@ -34,8 +30,6 @@ struct Active {
     recorder: Recorder,
     ticker_stop: Arc<AtomicBool>,
     ticker: Option<JoinHandle<()>>,
-    /// Started by the detector; its call's end may stop it.
-    automatic: bool,
     realtime: Option<GetNoticRealtimeTranscriber>,
     realtime_segments: Arc<Mutex<Vec<getnotic_ai::getnotic_realtime::Transcription>>>,
     realtime_turns: Arc<Mutex<Vec<crate::live_segments::LiveSegment>>>,
@@ -49,20 +43,7 @@ struct Active {
 pub struct RecordingStart {
     pub title: Option<String>,
     pub app_name: Option<String>,
-    /// The calendar event it is stamped with.
-    pub calendar: Option<CalendarEvent>,
-    pub source: StartSource,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum StartSource {
-    /// Record Now, the tray, a notification or Today.
-    #[default]
-    User,
-    /// Automatic mode; suppressed for an event the user just stopped.
-    Detector,
-    /// The next event of a call the detector is recording.
-    CalendarHandoff,
+    pub audio_source: AudioSource,
 }
 
 impl Recording {
@@ -71,29 +52,13 @@ impl Recording {
             shared,
             pipeline,
             active: Arc::new(Mutex::new(None)),
-            last_stopped_event: Mutex::new(None),
         }
     }
 
     pub fn start(&self, request: RecordingStart) {
         if self.active.lock().is_some() {
-            if request.source == StartSource::User {
-                self.shared.message("GetNotic is already recording.");
-            }
+            self.shared.message("GetNotic is already recording.");
             return;
-        }
-        if request.source == StartSource::Detector {
-            let last = self.last_stopped_event.lock().clone();
-            if calendar_policy::should_suppress_repeat(
-                request.calendar.as_ref().map(|e| e.external_id.as_str()),
-                last.as_ref().map(|(id, _)| id.as_str()),
-                last.as_ref().map(|(_, at)| *at),
-                Utc::now(),
-                calendar_policy::REPEAT_COOLDOWN,
-            ) {
-                log::info!("not recording again a calendar event the user just stopped");
-                return;
-            }
         }
         if let Err(err) = self.try_start(request) {
             log::error!("could not start recording: {err:#}");
@@ -107,27 +72,13 @@ impl Recording {
     fn try_start(&self, request: RecordingStart) -> Result<()> {
         let settings = self.shared.settings();
         let library = &self.shared.library;
-        let calendar_title = request
-            .calendar
-            .as_ref()
-            .filter(|_| settings.use_calendar_titles)
-            .map(|event| event.title.trim())
-            .filter(|title| !title.is_empty());
-        let title = match calendar_title {
-            Some(title) => title.to_string(),
-            None => request.title.clone().unwrap_or_else(|| {
-                calendar_policy::recording_title(None, false, request.app_name.as_deref())
-            }),
-        };
+        let title = request
+            .title
+            .clone()
+            .unwrap_or_else(|| "New Note".to_string());
         let app_name = request.app_name.unwrap_or_else(|| "Recording".to_string());
-        let mut meeting =
+        let meeting =
             library.create_meeting(&title, &app_name, getnotic_core::time::now_seconds())?;
-        if let Some(event) = &request.calendar {
-            calendar_policy::stamp_meeting(&mut meeting, event, settings.use_calendar_agenda);
-            if let Err(err) = library.save_meeting(&meeting) {
-                log::warn!("could not save the calendar details of the recording: {err:#}");
-            }
-        }
         let realtime_preview = Arc::new(Mutex::new(LivePreview::default()));
         let realtime_segments = Arc::new(Mutex::new(Vec::new()));
         // Speaker turns built as the web client builds them
@@ -199,7 +150,10 @@ impl Recording {
                     }
                     GetNoticRealtimeEvent::ServerMeeting(id) => {
                         log::info!("official live transcript server meeting id received");
-                        *server_meeting.lock() = Some(id);
+                        *server_meeting.lock() = Some(id.clone());
+                        let mut state = preview.lock();
+                        state.server_meeting_id = Some(id);
+                        event_sink.emit(EngineEvent::LivePreview(state.clone()));
                         return;
                     }
                     GetNoticRealtimeEvent::Error(message) => {
@@ -267,7 +221,11 @@ impl Recording {
         });
         let options = RecorderOptions {
             mic_device: Some(settings.microphone_device.clone()).filter(|d| !d.is_empty()),
-            capture_system: settings.record_system_audio,
+            capture_system: matches!(
+                request.audio_source,
+                AudioSource::System | AudioSource::Both
+            ),
+            capture_microphone: !matches!(request.audio_source, AudioSource::System),
             realtime_tx: realtime.as_ref().map(|v| v.sender()),
             pause_gate: realtime.as_ref().map(|_| realtime_paused.clone()),
         };
@@ -316,7 +274,6 @@ impl Recording {
             recorder,
             ticker_stop,
             ticker: Some(ticker),
-            automatic: request.source != StartSource::User,
             realtime,
             realtime_segments,
             realtime_turns,
@@ -337,17 +294,7 @@ impl Recording {
         Ok(())
     }
 
-    /// The user stopped the recording: detection may not restart its
-    /// calendar event for a while.
     pub fn stop(&self) {
-        let event = self
-            .active
-            .lock()
-            .as_ref()
-            .and_then(|active| active.meeting.calendar_event_id.clone());
-        if let Some(event) = event {
-            *self.last_stopped_event.lock() = Some((event, Utc::now()));
-        }
         self.finish(true);
     }
 
@@ -406,45 +353,6 @@ impl Recording {
             .is_some_and(|active| active.realtime.is_some())
     }
 
-    /// The recording was started by the detector (or a calendar handoff).
-    pub fn is_automatic(&self) -> bool {
-        self.active.lock().as_ref().is_some_and(|a| a.automatic)
-    }
-
-    /// The detector's call ended on its own: stop the recording it started.
-    /// A call that ended this way never starts the repeat cooldown.
-    pub fn call_ended(&self) {
-        let automatic = self.active.lock().as_ref().is_some_and(|a| a.automatic);
-        if automatic {
-            *self.last_stopped_event.lock() = None;
-            self.finish(true);
-        }
-    }
-
-    /// Back-to-back events in one call (`splitForCalendarHandoff`): the
-    /// recording the detector started ends and the next event's begins.
-    pub fn split_for_calendar_handoff(&self, next: RecordingStart) {
-        let current = self
-            .active
-            .lock()
-            .as_ref()
-            .map(|active| (active.automatic, active.meeting.calendar_event_id.clone()));
-        let Some((true, current_event)) = current else {
-            return;
-        };
-        let next_event = next.calendar.as_ref().map(|e| e.external_id.as_str());
-        if !calendar_policy::should_split_for_calendar_handoff(current_event.as_deref(), next_event)
-        {
-            return;
-        }
-        log::info!("calendar handoff: starting a new recording for the next event");
-        self.finish(true);
-        self.start(RecordingStart {
-            source: StartSource::CalendarHandoff,
-            ..next
-        });
-    }
-
     /// The folder of the meeting being recorded, if any.
     pub fn active_folder(&self) -> Option<std::path::PathBuf> {
         let active = self.active.lock();
@@ -468,21 +376,21 @@ impl Recording {
         }
         self.shared.recording_active.store(false, Ordering::Relaxed);
         self.shared.capture_active.store(false, Ordering::Relaxed);
+        let recording_result = active.recorder.stop();
         if let Some(realtime) = active.realtime.take() {
             if let Err(err) = realtime.stop() {
                 log::warn!("GetNotic real-time transcription stop failed: {err:#}");
             }
-            let mut preview = active.realtime_preview.lock();
-            preview.state = LivePreviewState::Off;
-            preview.status = None;
-            preview.working = false;
-            self.shared.emit(EngineEvent::LivePreview(preview.clone()));
+            *active.realtime_preview.lock() = crate::LivePreview::default();
+            self.shared.emit(EngineEvent::LivePreview(
+                active.realtime_preview.lock().clone(),
+            ));
         }
         let mut meeting = active.meeting;
         let library = &self.shared.library;
         let realtime_segments = active.realtime_segments.lock().clone();
         let translations = turn_translations(&active.realtime_turns.lock());
-        let warnings = match active.recorder.stop() {
+        let warnings = match recording_result {
             Ok(result) => {
                 meeting.has_system_track = result.has_system_audio && result.system.is_some();
                 meeting.recorded_duration = Some(result.mic_seconds.max(result.system_seconds));
@@ -493,6 +401,19 @@ impl Recording {
         meeting.ended_at = Some(getnotic_core::time::now_seconds());
         if let Some(id) = active.realtime_server_meeting.lock().clone() {
             meeting.set_getnotic_meeting_id(&id);
+        }
+        let manual_notes = library.notes(&meeting).unwrap_or_default();
+        if let (Some(server_id), Some(token)) = (
+            meeting.getnotic_meeting_id(),
+            crate::secrets::getnotic_token(),
+        ) {
+            let client = getnotic_ai::getnotic_api::GetNoticApi::new(
+                getnotic_core::config::Config::global().base_url(),
+                token,
+            );
+            if let Err(err) = client.save_manual_note(&server_id, &manual_notes) {
+                log::warn!("could not sync manual notes to GetNotic meeting: {err:#}");
+            }
         }
         log::info!(
             "recording finalized local={} official_meeting={} realtime_segments={}",

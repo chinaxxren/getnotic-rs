@@ -6,7 +6,6 @@ use getnotic_core::settings::SummarizerBackend;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::calendar::Calendar;
 use gpui_kit::component::input::Textarea;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -17,8 +16,7 @@ use gpui_kit::{
 };
 
 use super::AskPage;
-use super::scope::{DateScope, Source};
-use super::search::Facet;
+use super::scope::DateScope;
 use crate::state::SettingsCategory;
 use crate::theme::{LbThemeExt as _, metric, ty};
 use crate::ui::{self, Ico};
@@ -100,12 +98,9 @@ impl AskPage {
         let lb = cx.lb().clone();
         let searching = !self.query.trim().is_empty();
         let mut rows: Vec<AnyElement> = Vec::new();
-        if let Some(filters) = self.render_filter_chips(cx) {
-            rows.push(filters.into_any_element());
-        }
         if let Some(scope) = &self.meeting_scope {
             let label = getnotic_i18n::format(
-                "{0} · All screens",
+                "{0} · Transcript only",
                 &[(
                     "0",
                     super::history::count_label(scope.len(), "meeting").to_string(),
@@ -165,57 +160,25 @@ impl AskPage {
             )
     }
 
-    fn render_filter_chips(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if self.facet == Facet::All {
-            return None;
-        }
-        Some(
-            h_flex().gap(px(8.)).child(
-                Button::new("ask-filter-result-type")
-                    .outline()
-                    .small()
-                    .icon(Icon::new(Ico::CircleX))
-                    .label(getnotic_i18n::format(
-                        "Results: {0}",
-                        &[("0", getnotic_i18n::tr(self.facet.label()).to_string())],
-                    ))
-                    .tooltip(getnotic_i18n::tr("Clear the result-type filter"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.facet = Facet::All;
-                        this.scope_changed(window, cx);
-                    })),
-            ),
-        )
-    }
-
     /// "Answer sources: 3 meetings · 0 screen moments" with the list on demand.
     fn render_answer_sources(&self, cx: &mut Context<Self>) -> Div {
         let lb = cx.lb().clone();
         let count = self.results.meetings.len();
-        let screens = self.results.screens.len();
+        let screens = 0;
         let label = if self.results.running {
             getnotic_i18n::tr("Finding sources…").to_string()
         } else if count + screens > 0 {
             getnotic_i18n::format(
-                "Answer sources: {0} · {1}",
-                &[
-                    (
-                        "0",
-                        super::history::count_label(count, "meeting").to_string(),
-                    ),
-                    (
-                        "1",
-                        super::history::count_label(screens, "screen moment").to_string(),
-                    ),
-                ],
+                "Transcript sources: {0}",
+                &[(
+                    "0",
+                    super::history::count_label(count, "meeting").to_string(),
+                )],
             )
         } else {
             getnotic_i18n::format(
-                "Answer sources: {0} · {1}",
-                &[
-                    ("0", self.sources.summary().to_string()),
-                    ("1", self.date_scope.label().to_string()),
-                ],
+                "Transcript sources: {0}",
+                &[("0", self.date_scope.label().to_string())],
             )
         };
         let expanded = self.sources_expanded;
@@ -225,7 +188,9 @@ impl AskPage {
                 details.push(
                     div()
                         .text_color(lb.supporting)
-                        .child(crate::ui::text::paragraph(getnotic_i18n::tr("The answer can retrieve passages from these meetings and screen moments, including collapsed matches. It may use only the passages relevant to your question.")))
+                        .child(crate::ui::text::paragraph(getnotic_i18n::tr(
+                            "The answer uses transcript passages from these meetings.",
+                        )))
                         .into_any_element(),
                 );
                 for group in &self.results.meetings {
@@ -251,40 +216,12 @@ impl AskPage {
                             .into_any_element(),
                     );
                 }
-                for screen in &self.results.screens {
-                    let when = screen
-                        .moment
-                        .ts
-                        .with_timezone(&chrono::Local)
-                        .format_localized(
-                            getnotic_i18n::date_pattern("%b %-d, %Y at %-I:%M %p"),
-                            getnotic_i18n::date_locale(),
-                        );
-                    details.push(
-                        div()
-                            .truncate()
-                            .text_color(lb.text_secondary)
-                            .child(crate::ui::text::paragraph(getnotic_i18n::format(
-                                "Screen · {0} · {when} · {1}",
-                                &[
-                                    ("0", screen.moment.app.to_string()),
-                                    ("when", format!("{}", when)),
-                                    (
-                                        "1",
-                                        super::history::count_label(screen.captures, "moment")
-                                            .to_string(),
-                                    ),
-                                ],
-                            )))
-                            .into_any_element(),
-                    );
-                }
             } else {
                 let text = if self.meeting_scope.is_some() {
                     getnotic_i18n::tr("Ask stays within the selected evidence shown above, even when this search has no matches.").to_string()
                 } else {
                     getnotic_i18n::format(
-                        "Ask can search the selected sources within {0}. Result-type and screen-app filters apply to search results only.",
+                        "Ask searches transcript passages within {0}.",
                         &[("0", self.date_scope.label().to_lowercase().to_string())],
                     )
                 };
@@ -343,15 +280,11 @@ impl AskPage {
             .focus_handle(cx)
             .contains_focused(window, cx);
         let responding = self.is_responding(cx);
-        let can_submit = !self.query.trim().is_empty() && !responding;
-        let waiting = self.pending_question.is_some();
-        let label = if waiting {
-            getnotic_i18n::tr("Waiting for sources…")
-        } else if self.results.count() > 0 && !self.query.trim().is_empty() {
-            getnotic_i18n::tr("Ask about results")
-        } else {
-            getnotic_i18n::tr("Ask")
-        };
+        let can_submit = !self.query.trim().is_empty()
+            && !responding
+            && !self.results.running
+            && (self.results.selected_meeting.is_some() || self.meeting_scope.is_some());
+        let label = getnotic_i18n::tr("Ask about selected meeting");
 
         v_flex()
             .w_full()
@@ -380,7 +313,6 @@ impl AskPage {
                     .gap(px(10.))
                     .items_center()
                     .px(px(4.))
-                    .child(self.render_sources_menu(cx))
                     .child(self.render_date_scope(cx))
                     .child(div().flex_1().min_w_0())
                     .child(
@@ -405,80 +337,16 @@ impl AskPage {
                                     .icon(Icon::new(Ico::Sparkles))
                                     .label(label)
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .disabled(!can_submit || waiting)
+                                    .disabled(!can_submit)
                                     .tooltip(getnotic_i18n::tr(
                                         "Ask using the displayed results (Ctrl+Return)",
                                     ))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.submit(true, window, cx)
-                                    })),
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.submit(window, cx)),
+                                    ),
                             ),
                     ),
             )
-    }
-
-    fn render_sources_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let page = cx.entity();
-        let sources = self.sources;
-        let facet = self.facet;
-        Button::new("ask-sources")
-            .ghost()
-            .small()
-            .label(sources.summary())
-            .font_weight(FontWeight::SEMIBOLD)
-            .dropdown_caret(true)
-            .tooltip(getnotic_i18n::tr("Choose sources and result filters"))
-            .dropdown_menu(move |menu, window, cx| {
-                let mut menu = menu.min_w(px(220.));
-                for source in Source::ALL {
-                    let page = page.clone();
-                    let checked = sources.contains(source);
-                    menu = menu.item(
-                        PopupMenuItem::new(getnotic_i18n::tr(source.label()))
-                            .checked(checked)
-                            .disabled(checked && sources.count() == 1)
-                            .on_click(move |_, window, cx| {
-                                page.update(cx, |page, cx| {
-                                    page.sources.toggle(source);
-                                    page.scope_changed(window, cx);
-                                })
-                            }),
-                    );
-                }
-                let facet_page = page.clone();
-                let facets = PopupMenu::build(window, cx, move |mut menu, _, _| {
-                    for option in Facet::ALL {
-                        let page = facet_page.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(getnotic_i18n::tr(option.label()))
-                                .checked(option == facet)
-                                .on_click(move |_, window, cx| {
-                                    page.update(cx, |page, cx| {
-                                        page.facet = option;
-                                        page.scope_changed(window, cx);
-                                    })
-                                }),
-                        );
-                    }
-                    menu
-                });
-                let settings_page = page.clone();
-                menu.separator()
-                    .item(PopupMenuItem::submenu(
-                        getnotic_i18n::tr("Result type"),
-                        facets,
-                    ))
-                    .separator()
-                    .item(
-                        PopupMenuItem::new(getnotic_i18n::tr("Manage source permissions…"))
-                            .on_click(move |_, _, cx| {
-                                let data = settings_page.read(cx).data.clone();
-                                data.update(cx, |data, cx| {
-                                    data.open_settings(SettingsCategory::Privacy, cx)
-                                });
-                            }),
-                    )
-            })
     }
 
     fn render_date_scope(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -498,7 +366,9 @@ impl AskPage {
                             .icon(Icon::new(Ico::Calendar))
                             .label(current.label())
                             .font_weight(FontWeight::SEMIBOLD)
-                            .tooltip(getnotic_i18n::tr("One date scope for meeting and screen search and answers")),
+                            .tooltip(getnotic_i18n::tr(
+                                "One date scope for transcript search and answers",
+                            )),
                     )
                     .content(move |_, _, cx| {
                         let lb = cx.lb().clone();
@@ -526,9 +396,17 @@ impl AskPage {
                         let use_page = page.clone();
                         let use_popover = popover.clone();
                         let calendar = picker.clone();
-                        let picked_label = page.read(cx).picked_day.map(|day| {
-                            day.format_localized(getnotic_i18n::date_pattern("%b %-d, %Y"), getnotic_i18n::date_locale()).to_string()
-                        }).unwrap_or_else(|| getnotic_i18n::tr("Select date").into());
+                        let picked_label = page
+                            .read(cx)
+                            .picked_day
+                            .map(|day| {
+                                day.format_localized(
+                                    getnotic_i18n::date_pattern("%b %-d, %Y"),
+                                    getnotic_i18n::date_locale(),
+                                )
+                                .to_string()
+                            })
+                            .unwrap_or_else(|| getnotic_i18n::tr("Select date").into());
                         v_flex()
                             .w(px(340.))
                             .gap(px(12.))
@@ -538,25 +416,45 @@ impl AskPage {
                                     .text_size(ty::SECTION)
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(lb.text)
-                                    .child(crate::ui::text::paragraph(getnotic_i18n::tr("Date scope"))),
+                                    .child(crate::ui::text::paragraph(getnotic_i18n::tr(
+                                        "Date scope",
+                                    ))),
                             )
                             .child(
                                 div()
                                     .text_size(ty::SECONDARY)
                                     .text_color(lb.supporting)
-                                    .child(crate::ui::text::paragraph(getnotic_i18n::tr("Applies to search results and answers across all selected sources."))),
+                                    .child(crate::ui::text::paragraph(getnotic_i18n::tr(
+                                        "Applies to transcript search results and answers.",
+                                    ))),
                             )
                             .child(
                                 h_flex()
                                     .gap(px(8.))
-                                    .child(preset(getnotic_i18n::tr("Any time"), DateScope::AnyTime, cx))
-                                    .child(preset(getnotic_i18n::tr("Today"), DateScope::Today, cx)),
+                                    .child(preset(
+                                        getnotic_i18n::tr("Any time"),
+                                        DateScope::AnyTime,
+                                        cx,
+                                    ))
+                                    .child(preset(
+                                        getnotic_i18n::tr("Today"),
+                                        DateScope::Today,
+                                        cx,
+                                    )),
                             )
                             .child(
                                 h_flex()
                                     .gap(px(8.))
-                                    .child(preset(getnotic_i18n::tr("Yesterday"), DateScope::Yesterday, cx))
-                                    .child(preset(getnotic_i18n::tr("Last 7 days"), DateScope::LastSevenDays, cx)),
+                                    .child(preset(
+                                        getnotic_i18n::tr("Yesterday"),
+                                        DateScope::Yesterday,
+                                        cx,
+                                    ))
+                                    .child(preset(
+                                        getnotic_i18n::tr("Last 7 days"),
+                                        DateScope::LastSevenDays,
+                                        cx,
+                                    )),
                             )
                             .child(ui::divider(cx))
                             .child(
@@ -568,17 +466,28 @@ impl AskPage {
                                             .flex_none()
                                             .text_size(ty::SECONDARY)
                                             .text_color(lb.text)
-                                            .child(crate::ui::text::paragraph(getnotic_i18n::tr("Specific date"))),
+                                            .child(crate::ui::text::paragraph(getnotic_i18n::tr(
+                                                "Specific date",
+                                            ))),
                                     )
                                     .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .child(
-                                                Popover::new("ask-specific-date")
-                                                    .trigger(Button::new("ask-specific-date-button").outline().small().icon(Icon::new(Ico::Calendar)).label(picked_label))
-                                                    .content(move |_, _, _| Calendar::new(&calendar).small().first_day_of_week(getnotic_i18n::first_weekday())),
-                                            ),
+                                        div().flex_1().min_w_0().child(
+                                            Popover::new("ask-specific-date")
+                                                .trigger(
+                                                    Button::new("ask-specific-date-button")
+                                                        .outline()
+                                                        .small()
+                                                        .icon(Icon::new(Ico::Calendar))
+                                                        .label(picked_label),
+                                                )
+                                                .content(move |_, _, _| {
+                                                    Calendar::new(&calendar)
+                                                        .small()
+                                                        .first_day_of_week(
+                                                            getnotic_i18n::first_weekday(),
+                                                        )
+                                                }),
+                                        ),
                                     )
                                     .child(
                                         Button::new("ask-date-use")

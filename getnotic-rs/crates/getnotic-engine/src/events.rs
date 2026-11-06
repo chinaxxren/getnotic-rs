@@ -9,6 +9,7 @@ pub enum Command {
     StartRecording {
         title: Option<String>,
         app_name: Option<String>,
+        audio_source: AudioSource,
     },
     StopRecording,
     /// Retry or redo processing. User-initiated jobs may download missing models.
@@ -29,46 +30,20 @@ pub enum Command {
     DeleteModel(String),
     /// Downloads every model the current settings need.
     PrepareModels,
-    SetDayMemoryPaused(bool),
-    WriteProjectNote(String),
-    /// Writes a meeting's follow-up with the local Think model. Nothing is
-    /// sent or saved; the draft comes back for review.
-    WriteFollowUp(Uuid),
     UpdateSettings(Box<Settings>),
     LivePreview(LivePreviewCommand),
     /// "Capture Screen Now": capture the window in front, or the next one
     /// to come to the front within a few seconds when GetNotic itself is.
     CaptureScreenNow,
-    /// Today's Record on a calendar event: record now, stamped with it.
-    RecordCalendarEvent(Box<getnotic_core::calendar::CalendarEvent>),
-    /// Saves the private calendar links in the credential store (replacing
-    /// the saved ones) and reads them.
-    SetCalendarLinks(Vec<String>),
-    /// Reads every calendar again now.
-    RefreshCalendar,
-    /// Gathers what GetNotic knows for an upcoming meeting; with `generate`,
-    /// also writes the brief with the on-device Think model.
-    PrepareMeeting {
-        event: Box<getnotic_core::calendar::CalendarEvent>,
-        generate: bool,
-    },
-    /// The detector found a call to record (automatic mode). Unlike
-    /// `StartRecording`, it is suppressed for an event the user just stopped.
-    StartDetectedRecording {
-        title: String,
-        app_name: String,
-        calendar: Option<Box<getnotic_core::calendar::CalendarEvent>>,
-    },
-    /// The call the detector started recording ended on its own.
-    CallEnded,
-    /// The next calendar event began within the call the detector is
-    /// recording: stop this recording and start one for the next event.
-    SplitForCalendarHandoff {
-        title: String,
-        app_name: String,
-        calendar: Box<getnotic_core::calendar::CalendarEvent>,
-    },
     Shutdown,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AudioSource {
+    #[default]
+    Microphone,
+    System,
+    Both,
 }
 /// Sources and date range for a question in Ask.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -98,39 +73,14 @@ pub enum EngineEvent {
     Digest {
         running: Option<NaiveDate>,
     },
-    ProjectNote {
-        project_id: String,
-        running: bool,
-    },
     Background(Vec<BackgroundItem>),
     Message {
         text: String,
         is_error: bool,
     },
-    /// A meeting app started a call while recording mode is "Ask via notification".
-    MeetingDetected {
-        app_name: String,
-        title: String,
-    },
-    FollowUp(FollowUpUpdate),
     /// The whole live transcript preview, sent on every change.
     LivePreview(LivePreview),
     Screen(ScreenStatus),
-    /// The cached calendar after a refresh.
-    Calendar(crate::calendar::CalendarSnapshot),
-    /// Preparation for an upcoming meeting (`UpcomingMeetingPreparationModel`).
-    MeetingPreparation(MeetingPreparation),
-}
-
-/// What Today shows under the next meeting. The brief stays in memory only.
-#[derive(Clone, Debug, PartialEq)]
-pub struct MeetingPreparation {
-    pub event_id: String,
-    pub evidence: getnotic_ai::upcoming::UpcomingEvidence,
-    /// The model's brief, when one was written for this evidence.
-    pub brief: Option<String>,
-    pub generating: bool,
-    pub error: Option<String>,
 }
 
 /// The opt-in live transcript preview while recording (`LiveMeetingTranscriber`).
@@ -170,6 +120,8 @@ pub struct LiveLine {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LivePreview {
     pub state: LivePreviewState,
+    /// Official GetNotic meeting paired with this live session, when known.
+    pub server_meeting_id: Option<String>,
     /// "Preparing the transcription model…", "Retrying live preview… (1/3)".
     pub status: Option<String>,
     /// Where the preview starts, in seconds from the start of the recording.
@@ -183,8 +135,7 @@ pub struct LivePreview {
 /// published state and `MemoryHealthSection`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ScreenStatus {
-    /// Text and images are being captured (screen context on, tracking on,
-    /// day memory not paused).
+    /// Text and images are being captured (screen context on and tracking on).
     pub active: bool,
     /// Why this desktop cannot capture window pixels (and so cannot OCR), if so.
     pub capture_limitation: Option<String>,
@@ -199,25 +150,6 @@ pub struct ScreenStatus {
     pub last_error: Option<String>,
     /// "Capture Screen Now" is waiting for another window to come to the front.
     pub waiting_for_window: bool,
-}
-
-/// Progress of one follow-up written with Think (`FollowUpDraftSheet`).
-#[derive(Clone, Debug)]
-pub enum FollowUpUpdate {
-    Writing {
-        meeting_id: Uuid,
-    },
-    Written {
-        meeting_id: Uuid,
-        subject: String,
-        body: String,
-        /// "Qwen3.5 4B" for "Written on this PC by …".
-        model: String,
-    },
-    Failed {
-        meeting_id: Uuid,
-        message: String,
-    },
 }
 
 #[derive(Clone, Debug)]

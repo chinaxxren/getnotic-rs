@@ -5,10 +5,11 @@
 //! device. Each track has its own writer thread. `Recorder` itself only holds
 //! channels and counters, so it is `Send` and can sit behind a mutex.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -18,7 +19,7 @@ use parking_lot::Mutex;
 
 use crate::capture::{StreamFlags, open_stream, resolve_input_device};
 use crate::system::SystemCapture;
-use crate::track::{ChunkSink, TrackState, TrackWriter};
+use crate::track::{ChunkSink, RealtimeMixInput, TrackState, TrackWriter};
 
 pub const MIC_FILE: &str = "mic.wav";
 pub const SYSTEM_FILE: &str = "system.wav";
@@ -39,6 +40,7 @@ pub struct RecorderOptions {
     pub mic_device: Option<String>,
     /// Record what the computer plays (`settings.recordSystemAudio`).
     pub capture_system: bool,
+    pub capture_microphone: bool,
     pub realtime_tx: Option<Sender<(Vec<f32>, u32)>>,
     /// Shared pause gate for remote live transcription. Capture stays paused
     /// until the server confirms that a session has resumed.
@@ -129,7 +131,7 @@ enum Control {
 }
 
 struct StartReport {
-    mic: Result<(), String>,
+    mic: Option<Result<(), String>>,
     system: Option<Result<(), String>>,
     warnings: Vec<String>,
 }
@@ -145,9 +147,12 @@ pub struct Recorder {
     control: Option<JoinHandle<()>>,
     warnings: Arc<Mutex<Vec<String>>>,
     has_system_audio: bool,
+    capture_microphone: bool,
+    realtime_mixer: Option<JoinHandle<()>>,
     paused: Arc<AtomicBool>,
     paused_since: Mutex<Option<Instant>>,
     paused_total: Mutex<Duration>,
+    realtime_dropped_buffers: Arc<AtomicU64>,
 }
 
 impl Recorder {
@@ -172,11 +177,45 @@ impl Recorder {
         let paused = options.pause_gate.clone().unwrap_or_default();
         let (control_tx, control_rx) = crossbeam_channel::unbounded();
         let (report_tx, report_rx) = crossbeam_channel::bounded(1);
-        let mic_sink = match &options.realtime_tx {
-            Some(tx) => mic.realtime_sink(tx.clone(), paused.clone()),
-            None => mic.sink(paused.clone()),
+        let mut realtime_mixer = None;
+        let realtime_dropped_buffers = Arc::new(AtomicU64::new(0));
+        let mix_tx = if options.capture_microphone && options.capture_system {
+            let (mix_tx, mix_rx) = crossbeam_channel::bounded(256);
+            let realtime_tx = options.realtime_tx.clone();
+            let mixer_origin = origin;
+            let mixer_paused = paused.clone();
+            let mixer_dropped = realtime_dropped_buffers.clone();
+            realtime_mixer = realtime_tx.map(|tx| {
+                std::thread::spawn(move || {
+                    run_realtime_mixer(mix_rx, tx, mixer_origin, mixer_paused, mixer_dropped)
+                })
+            });
+            realtime_mixer.as_ref().map(|_| mix_tx)
+        } else {
+            None
         };
-        let system_sink = system.as_ref().map(|track| track.sink(paused.clone()));
+        let mic_sink = if options.capture_microphone {
+            if let Some(tx) = &mix_tx {
+                Some(mic.realtime_mix_sink(tx.clone(), false, paused.clone()))
+            } else {
+                Some(match &options.realtime_tx {
+                    Some(tx) => mic.realtime_sink(tx.clone(), paused.clone()),
+                    None => mic.sink(paused.clone()),
+                })
+            }
+        } else {
+            None
+        };
+        let system_sink =
+            system.as_ref().map(
+                |track| match (&options.realtime_tx, options.capture_microphone) {
+                    (_, true) if mix_tx.is_some() => {
+                        track.realtime_mix_sink(mix_tx.clone().unwrap(), true, paused.clone())
+                    }
+                    (Some(tx), false) => track.realtime_sink(tx.clone(), paused.clone()),
+                    _ => track.sink(paused.clone()),
+                },
+            );
         let thread_warnings = Arc::clone(&warnings);
         let mic_device = options.mic_device.clone();
         let control = std::thread::Builder::new()
@@ -196,7 +235,9 @@ impl Recorder {
         let report: StartReport = match report_rx.recv_timeout(START_TIMEOUT) {
             Ok(report) => report,
             Err(_) => StartReport {
-                mic: Err("the audio system did not respond".into()),
+                mic: options
+                    .capture_microphone
+                    .then(|| Err("the audio system did not respond".into())),
                 system: system
                     .as_ref()
                     .map(|_| Err("the audio system did not respond".into())),
@@ -216,9 +257,12 @@ impl Recorder {
             control: Some(control),
             warnings,
             has_system_audio: false,
+            capture_microphone: options.capture_microphone,
+            realtime_mixer,
             paused,
             paused_since: Mutex::new(None),
             paused_total: Mutex::new(Duration::ZERO),
+            realtime_dropped_buffers,
         };
         recorder.warnings.lock().extend(report.warnings);
         let system_ok = match &report.system {
@@ -234,7 +278,7 @@ impl Recorder {
             None => false,
         };
         recorder.has_system_audio = system_ok;
-        if let Err(error) = &report.mic {
+        if let Some(Err(error)) = &report.mic {
             if !system_ok {
                 recorder.shutdown(Instant::now());
                 let _ = std::fs::remove_file(dir.join(MIC_FILE));
@@ -248,6 +292,18 @@ impl Recorder {
                 let _ = mic.finish(Instant::now());
             }
             let _ = std::fs::remove_file(dir.join(MIC_FILE));
+        }
+        if options.capture_system && !system_ok && !options.capture_microphone {
+            let error = report
+                .system
+                .as_ref()
+                .and_then(|r| r.as_ref().err())
+                .cloned()
+                .unwrap_or_else(|| "system audio capture did not start".into());
+            recorder.shutdown(Instant::now());
+            let _ = std::fs::remove_file(dir.join(MIC_FILE));
+            let _ = std::fs::remove_file(dir.join(SYSTEM_FILE));
+            return Err(anyhow!(error)).context("opening system audio capture");
         }
         Ok(recorder)
     }
@@ -286,7 +342,7 @@ impl Recorder {
 
     pub fn levels(&self) -> Levels {
         Levels {
-            mic: if self.mic.is_some() {
+            mic: if self.capture_microphone {
                 self.mic_state.level()
             } else {
                 0.0
@@ -297,7 +353,7 @@ impl Recorder {
 
     pub fn status(&self) -> TrackStatus {
         TrackStatus {
-            mic: if self.mic.is_some() {
+            mic: if self.capture_microphone {
                 mic_health(&self.mic_state)
             } else {
                 TrackHealth::Stopped
@@ -341,8 +397,12 @@ impl Recorder {
             let path = mic.path.clone();
             match mic.finish(end) {
                 Ok(frames) => {
-                    result.mic_seconds = frames as f64 / crate::wav::SAMPLE_RATE as f64;
-                    result.mic = Some(path);
+                    if self.capture_microphone {
+                        result.mic_seconds = frames as f64 / crate::wav::SAMPLE_RATE as f64;
+                        result.mic = Some(path);
+                    } else {
+                        let _ = std::fs::remove_file(path);
+                    }
                 }
                 Err(error) => {
                     first_error = Some(anyhow!(error).context("could not finish mic.wav"))
@@ -362,15 +422,74 @@ impl Recorder {
                 }
             }
         }
+        if let (Some(mic), Some(system)) = (result.mic.take(), result.system.take()) {
+            match merge_tracks_to_single(&mic, &system) {
+                Ok(()) => {
+                    result.mic = Some(mic);
+                    result.mic_seconds = result.mic_seconds.max(result.system_seconds);
+                    result.system_seconds = 0.0;
+                    result.has_system_audio = false;
+                }
+                Err(error) => {
+                    result.mic = Some(mic);
+                    result.system = Some(system);
+                    result
+                        .warnings
+                        .push(format!("Could not merge audio tracks: {error:#}"));
+                }
+            }
+        } else if result.mic.is_none() {
+            if let Some(system) = result.system.take() {
+                let mic = self.dir.join(MIC_FILE);
+                if std::fs::rename(&system, &mic).is_ok() {
+                    result.mic = Some(mic);
+                    result.mic_seconds = result.system_seconds;
+                    result.system_seconds = 0.0;
+                } else {
+                    result.system = Some(system);
+                }
+            }
+        }
         result.has_system_audio = result.system.is_some();
-        result.warnings = self.warnings.lock().clone();
+        result.warnings.extend(self.warnings.lock().clone());
         for (name, state) in [
-            ("mic", Some(&self.mic_state)),
+            ("mic", self.capture_microphone.then_some(&self.mic_state)),
             ("system", self.system_state.as_ref()),
         ] {
             if let Some(dropped) = state.map(|s| s.dropped_buffers()).filter(|n| *n > 0) {
-                log::warn!("audio: {name} track dropped {dropped} buffers (writer fell behind)");
+                let warning = format!(
+                    "Recording audio dropped {dropped} {name} buffers (writer fell behind)"
+                );
+                result.warnings.push(warning.clone());
+                log::warn!("audio: {warning}");
             }
+            if let Some(dropped) = state
+                .map(|s| s.realtime_direct_dropped_buffers())
+                .filter(|n| *n > 0)
+            {
+                result.warnings.push(format!(
+                    "Real-time transcription queue dropped {dropped} direct {name} audio buffers"
+                ));
+                log::warn!(
+                    "audio: real-time transcription direct queue dropped {dropped} {name} buffers"
+                );
+            }
+            if let Some(dropped) = state
+                .map(|s| s.realtime_mix_dropped_buffers())
+                .filter(|n| *n > 0)
+            {
+                result.warnings.push(format!(
+                    "Real-time mixer input queue dropped {dropped} {name} audio buffers"
+                ));
+                log::warn!("audio: real-time mixer input queue dropped {dropped} {name} buffers");
+            }
+        }
+        let realtime_dropped = self.realtime_dropped_buffers.load(Ordering::Relaxed);
+        if realtime_dropped > 0 {
+            result.warnings.push(format!(
+                "Real-time transcription output dropped {realtime_dropped} audio buffers"
+            ));
+            log::warn!("audio: real-time transcription output dropped {realtime_dropped} buffers");
         }
         match first_error {
             Some(error) if result.mic.is_none() && result.system.is_none() => Err(error),
@@ -387,6 +506,9 @@ impl Recorder {
         if let Some(control) = self.control.take() {
             let _ = control.join();
         }
+        if let Some(mixer) = self.realtime_mixer.take() {
+            let _ = mixer.join();
+        }
     }
 
     fn shutdown(&mut self, end: Instant) {
@@ -398,6 +520,281 @@ impl Recorder {
             let _ = system.finish(end);
         }
     }
+}
+
+fn merge_tracks_to_single(mic: &Path, system: &Path) -> Result<()> {
+    let mut mic_reader = crate::WavReader::open(mic)?;
+    let mut system_reader = crate::WavReader::open(system)?;
+    let temp = mic.with_extension("mixed.wav");
+    let mut writer = crate::WavWriter::create(&temp)?;
+    let mut mic_samples = Vec::with_capacity(16_000);
+    let mut system_samples = Vec::with_capacity(16_000);
+    loop {
+        mic_samples.clear();
+        system_samples.clear();
+        let mic_read = mic_reader.read_mono(16_000, &mut mic_samples)?;
+        let system_read = system_reader.read_mono(16_000, &mut system_samples)?;
+        let len = mic_samples.len().max(system_samples.len());
+        if len == 0 {
+            break;
+        }
+        mic_samples.resize(len, 0.0);
+        system_samples.resize(len, 0.0);
+        for (mic_sample, system_sample) in mic_samples.iter_mut().zip(&system_samples) {
+            *mic_sample = ((*mic_sample + *system_sample) * 0.5).clamp(-1.0, 1.0);
+        }
+        writer.write_samples(&mic_samples)?;
+        if mic_read == 0 && system_read == 0 {
+            break;
+        }
+    }
+    writer.finish()?;
+    std::fs::copy(&temp, mic)?;
+    std::fs::remove_file(temp)?;
+    std::fs::remove_file(system)?;
+    Ok(())
+}
+
+fn run_realtime_mixer(
+    rx: Receiver<RealtimeMixInput>,
+    tx: Sender<(Vec<f32>, u32)>,
+    mut origin: Instant,
+    paused: Arc<AtomicBool>,
+    dropped: Arc<AtomicU64>,
+) {
+    const MIX_LATENCY: Duration = Duration::from_millis(150);
+    let mut mic = RealtimeMixTrack::default();
+    let mut system = RealtimeMixTrack::default();
+    let mut base_frame = 0u64;
+    let mut frames = VecDeque::<RealtimeMixFrame>::new();
+    let mut paused_at = None;
+    loop {
+        let now = Instant::now();
+        if paused.load(Ordering::Acquire) {
+            paused_at.get_or_insert(now);
+            if matches!(
+                rx.recv_timeout(Duration::from_millis(20)),
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected)
+            ) {
+                finish_realtime_mix(
+                    &mut mic,
+                    &mut system,
+                    &tx,
+                    &mut base_frame,
+                    &mut frames,
+                    &dropped,
+                );
+                break;
+            }
+            continue;
+        }
+        if let Some(started) = paused_at.take() {
+            origin += started.elapsed();
+        }
+        match rx.recv_timeout(Duration::from_millis(20)) {
+            Ok(input) => {
+                let track = if input.system { &mut system } else { &mut mic };
+                insert_realtime_mix_input(input, track, origin, &mut base_frame, &mut frames);
+            }
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                finish_realtime_mix(
+                    &mut mic,
+                    &mut system,
+                    &tx,
+                    &mut base_frame,
+                    &mut frames,
+                    &dropped,
+                );
+                break;
+            }
+        }
+        let elapsed = Instant::now().saturating_duration_since(origin);
+        let safe = elapsed
+            .saturating_sub(MIX_LATENCY)
+            .as_secs_f64()
+            .mul_add(crate::SAMPLE_RATE as f64, 0.0)
+            .floor() as u64;
+        if emit_realtime_mix(safe, &tx, &mut base_frame, &mut frames, &dropped).is_err() {
+            break;
+        }
+    }
+}
+
+fn finish_realtime_mix(
+    mic: &mut RealtimeMixTrack,
+    system: &mut RealtimeMixTrack,
+    tx: &Sender<(Vec<f32>, u32)>,
+    base_frame: &mut u64,
+    frames: &mut VecDeque<RealtimeMixFrame>,
+    dropped: &AtomicU64,
+) {
+    flush_realtime_mix_track(mic, false, base_frame, frames);
+    flush_realtime_mix_track(system, true, base_frame, frames);
+    let end = mic.end_frame.max(system.end_frame);
+    let _ = emit_realtime_mix(end, tx, base_frame, frames, dropped);
+}
+
+#[derive(Default)]
+struct RealtimeMixFrame {
+    mic: f32,
+    system: f32,
+    mic_count: u8,
+    system_count: u8,
+}
+
+impl RealtimeMixFrame {
+    fn sample(&self) -> f32 {
+        let mic = if self.mic_count == 0 {
+            0.0
+        } else {
+            self.mic / self.mic_count as f32
+        };
+        let system = if self.system_count == 0 {
+            0.0
+        } else {
+            self.system / self.system_count as f32
+        };
+        match (self.mic_count > 0, self.system_count > 0) {
+            (true, true) => (mic + system) * 0.5,
+            (true, false) => mic,
+            (false, true) => system,
+            (false, false) => 0.0,
+        }
+        .clamp(-1.0, 1.0)
+    }
+}
+
+#[derive(Default)]
+struct RealtimeMixTrack {
+    rate: u32,
+    start_frame: i64,
+    input_frames: u64,
+    output_frames: u64,
+    end_frame: u64,
+    resampler: Option<crate::Resampler>,
+}
+
+fn insert_realtime_mix_input(
+    input: RealtimeMixInput,
+    track: &mut RealtimeMixTrack,
+    origin: Instant,
+    base_frame: &mut u64,
+    frames: &mut VecDeque<RealtimeMixFrame>,
+) {
+    if input.samples.is_empty() || input.rate == 0 {
+        return;
+    }
+    let duration = Duration::from_secs_f64(input.samples.len() as f64 / input.rate as f64);
+    let start = input
+        .received
+        .saturating_duration_since(origin)
+        .as_secs_f64()
+        - duration.as_secs_f64();
+    let start_frame = (start * crate::SAMPLE_RATE as f64).round() as i64;
+    let expected = track.start_frame
+        + (track.input_frames as f64 * crate::SAMPLE_RATE as f64 / track.rate.max(1) as f64).round()
+            as i64;
+    let discontinuity = track.resampler.is_some()
+        && (track.rate != input.rate
+            || (start_frame - expected).abs() > crate::SAMPLE_RATE as i64 / 25);
+    if discontinuity {
+        flush_realtime_mix_track(track, input.system, base_frame, frames);
+    }
+    if track.resampler.is_none() {
+        track.rate = input.rate;
+        track.start_frame = start_frame;
+        track.input_frames = 0;
+        track.output_frames = 0;
+        track.resampler = Some(crate::Resampler::new(input.rate, crate::SAMPLE_RATE));
+    }
+    let mut output = Vec::new();
+    track
+        .resampler
+        .as_mut()
+        .unwrap()
+        .process(&input.samples, &mut output);
+    let output_start = track.start_frame + track.output_frames as i64;
+    track.input_frames += input.samples.len() as u64;
+    track.output_frames += output.len() as u64;
+    track.end_frame = (track.start_frame + track.output_frames as i64).max(0) as u64;
+    insert_realtime_mix_samples(output_start, &output, input.system, base_frame, frames);
+}
+
+fn flush_realtime_mix_track(
+    track: &mut RealtimeMixTrack,
+    system: bool,
+    base_frame: &mut u64,
+    frames: &mut VecDeque<RealtimeMixFrame>,
+) {
+    if let Some(mut resampler) = track.resampler.take() {
+        let mut output = Vec::new();
+        resampler.flush(&mut output);
+        let start = track.start_frame + track.output_frames as i64;
+        track.output_frames += output.len() as u64;
+        track.end_frame = (track.start_frame + track.output_frames as i64).max(0) as u64;
+        insert_realtime_mix_samples(start, &output, system, base_frame, frames);
+    }
+}
+
+fn insert_realtime_mix_samples(
+    start: i64,
+    samples: &[f32],
+    system: bool,
+    base_frame: &mut u64,
+    frames: &mut VecDeque<RealtimeMixFrame>,
+) {
+    for (offset, sample) in samples.iter().copied().enumerate() {
+        let index = start + offset as i64;
+        if index < 0 || index < *base_frame as i64 {
+            continue;
+        }
+        let index = index as u64;
+        let needed = index.saturating_sub(*base_frame) as usize + 1;
+        if frames.len() < needed {
+            frames.resize_with(needed, RealtimeMixFrame::default);
+        }
+        let frame = &mut frames[needed - 1];
+        if system {
+            frame.system += sample;
+            frame.system_count = frame.system_count.saturating_add(1);
+        } else {
+            frame.mic += sample;
+            frame.mic_count = frame.mic_count.saturating_add(1);
+        }
+    }
+}
+
+fn emit_realtime_mix(
+    end_frame: u64,
+    tx: &Sender<(Vec<f32>, u32)>,
+    base_frame: &mut u64,
+    frames: &mut VecDeque<RealtimeMixFrame>,
+    dropped: &AtomicU64,
+) -> Result<()> {
+    while *base_frame < end_frame {
+        let count = (end_frame - *base_frame).min(crate::REALTIME_CHUNK_FRAMES as u64) as usize;
+        if frames.len() < count {
+            frames.resize_with(count, RealtimeMixFrame::default);
+        }
+        let mixed: Vec<f32> = frames
+            .iter()
+            .take(count)
+            .map(RealtimeMixFrame::sample)
+            .collect();
+        match tx.try_send((mixed, crate::SAMPLE_RATE)) {
+            Ok(()) => {}
+            Err(crossbeam_channel::TrySendError::Full(_)) => {
+                dropped.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(crossbeam_channel::TrySendError::Disconnected(_)) => {
+                return Err(anyhow!("real-time transcription audio receiver closed"));
+            }
+        }
+        frames.drain(..count);
+        *base_frame += count as u64;
+    }
+    Ok(())
 }
 
 impl Drop for Recorder {
@@ -449,6 +846,10 @@ fn retry_delay(attempt: u32) -> Duration {
         3 => 2_000,
         _ => 4_000,
     })
+}
+
+fn system_capture_stalled(silent_without_packets: bool, since_audio_ms: Option<u64>) -> bool {
+    !silent_without_packets && since_audio_ms.is_some_and(|ms| ms > SYSTEM_STALL_MS)
 }
 
 struct MicSource {
@@ -541,21 +942,21 @@ impl MicSource {
 
 fn run_control(
     mic_device: Option<String>,
-    mic_sink: ChunkSink,
+    mic_sink: Option<ChunkSink>,
     system_sink: Option<ChunkSink>,
     control_rx: Receiver<Control>,
     report_tx: Sender<StartReport>,
     warnings: Arc<Mutex<Vec<String>>>,
 ) {
-    let mut mic = MicSource {
+    let mut mic = mic_sink.map(|sink| MicSource {
         preferred: mic_device,
-        sink: mic_sink,
+        sink,
         flags: Arc::new(StreamFlags::default()),
         stream: None,
         attempt: 0,
         next_retry: None,
-    };
-    let mic_result = mic.open(&warnings);
+    });
+    let mic_result = mic.as_mut().map(|mic| mic.open(&warnings));
     let mut mic_opened_at = Instant::now();
     let mut system = None;
     let system_result = system_sink.map(|sink| {
@@ -570,14 +971,16 @@ fn run_control(
             Err(error) => Err(format!("{error:#}")),
         }
     });
-    let mic_failed = mic_result.is_err();
+    let mic_failed = mic_result.as_ref().is_some_and(Result::is_err);
     let _ = report_tx.send(StartReport {
         mic: mic_result,
         system: system_result,
         warnings: Vec::new(),
     });
     if mic_failed {
-        mic.stream = None;
+        if let Some(mic) = mic.as_mut() {
+            mic.stream = None;
+        }
     }
 
     let mut system_retry: Option<(Instant, u32)> = None;
@@ -587,21 +990,31 @@ fn run_control(
             Err(RecvTimeoutError::Timeout) => {}
         }
         if !mic_failed {
-            mic.supervise(&warnings, &mut mic_opened_at);
+            if let Some(mic) = mic.as_mut() {
+                mic.supervise(&warnings, &mut mic_opened_at);
+            }
         }
         if let Some((capture, state)) = system.as_mut() {
             if let Some(note) = capture.follow_default_device() {
                 log::info!("audio: {note}");
             }
-            let stalled = !state.silent_without_packets.load(Ordering::Relaxed)
-                && state
-                    .since_audio_ms()
-                    .is_some_and(|ms| ms > SYSTEM_STALL_MS);
+            let stalled = system_capture_stalled(
+                state.silent_without_packets.load(Ordering::Relaxed),
+                state.since_audio_ms(),
+            );
             if capture.flags().failed() || stalled {
                 let due = system_retry.is_none_or(|(at, _)| Instant::now() >= at);
                 if due {
                     let attempt = system_retry.map_or(1, |(_, n)| n + 1);
-                    match capture.restart() {
+                    let reason = if capture.flags().failed() {
+                        capture
+                            .flags()
+                            .last_error()
+                            .unwrap_or_else(|| "capture stream error".into())
+                    } else {
+                        "no audio packets received before stall timeout".into()
+                    };
+                    match capture.restart(&reason) {
                         Ok(()) => {
                             log::info!("audio: system audio capture restarted");
                             system_retry = None;
@@ -617,8 +1030,10 @@ fn run_control(
             }
         }
     }
-    mic.stream = None;
-    mic.sink.state().running.store(false, Ordering::Relaxed);
+    if let Some(mut mic) = mic {
+        mic.stream = None;
+        mic.sink.state().running.store(false, Ordering::Relaxed);
+    }
     if let Some((capture, state)) = system.take() {
         drop(capture);
         state.running.store(false, Ordering::Relaxed);
@@ -628,6 +1043,88 @@ fn run_control(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reports_realtime_output_queue_overflow() {
+        let (tx, _rx) = crossbeam_channel::bounded(0);
+        let dropped = AtomicU64::new(0);
+        let mut base_frame = 0;
+        let mut frames = VecDeque::from([RealtimeMixFrame::default()]);
+
+        emit_realtime_mix(1, &tx, &mut base_frame, &mut frames, &dropped).unwrap();
+
+        assert_eq!(dropped.load(Ordering::Relaxed), 1);
+        assert_eq!(base_frame, 1);
+        assert!(frames.is_empty());
+    }
+
+    #[test]
+    fn idle_system_audio_does_not_trigger_capture_restart() {
+        assert!(!system_capture_stalled(true, Some(SYSTEM_STALL_MS + 1)));
+        assert!(system_capture_stalled(false, Some(SYSTEM_STALL_MS + 1)));
+        assert!(!system_capture_stalled(false, None));
+    }
+
+    #[test]
+    fn realtime_mixer_aligns_tracks_by_capture_time() {
+        let origin = Instant::now();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut mic = RealtimeMixTrack::default();
+        let mut system = RealtimeMixTrack::default();
+        let mut base_frame = 0;
+        let mut frames = VecDeque::new();
+        let dropped = AtomicU64::new(0);
+
+        insert_realtime_mix_input(
+            RealtimeMixInput {
+                samples: vec![0.2; 320],
+                rate: 16_000,
+                received: origin + Duration::from_millis(20),
+                system: false,
+            },
+            &mut mic,
+            origin,
+            &mut base_frame,
+            &mut frames,
+        );
+        insert_realtime_mix_input(
+            RealtimeMixInput {
+                samples: vec![0.4; 160],
+                rate: 16_000,
+                received: origin + Duration::from_millis(20),
+                system: true,
+            },
+            &mut system,
+            origin,
+            &mut base_frame,
+            &mut frames,
+        );
+
+        emit_realtime_mix(320, &tx, &mut base_frame, &mut frames, &dropped).unwrap();
+
+        let (mixed, rate) = rx.recv().unwrap();
+        assert_eq!(rate, crate::SAMPLE_RATE);
+        assert_eq!(mixed.len(), 320);
+        assert!((mixed[0] - 0.2).abs() < 0.001);
+        assert!((mixed[160] - 0.3).abs() < 0.001);
+        assert_eq!(dropped.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn both_sources_are_saved_as_one_mixed_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mic = dir.path().join(MIC_FILE);
+        let system = dir.path().join(SYSTEM_FILE);
+        crate::write_wav_16k(&mic, &[0.2; 4]).unwrap();
+        crate::write_wav_16k(&system, &[0.4; 4]).unwrap();
+
+        merge_tracks_to_single(&mic, &system).unwrap();
+
+        let mixed = crate::read_mono_16k(&mic).unwrap();
+        assert_eq!(mixed.len(), 4);
+        assert!((mixed[0] - 0.3).abs() < 0.001);
+        assert!(!system.exists());
+    }
 
     #[test]
     fn labels_match_the_health_strip() {

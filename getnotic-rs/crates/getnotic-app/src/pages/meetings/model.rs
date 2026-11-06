@@ -1,16 +1,13 @@
 //! What the meeting workspace shows, loaded off the main thread: the meeting
 //! files plus everything derived from them for display (speaker names and
-//! colors, the recap, actions with the user's corrections, transcript rows).
+//! colors, the recap, transcript rows).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, Local, Utc};
-use getnotic_core::{
-    ActionReference, ActionStatus, Decision, Library, Meeting, MeetingOutcomes,
-    OutcomeSourceCitation, Transcript,
-};
+use getnotic_core::{Decision, Library, Meeting, Transcript};
 use gpui_kit::SharedString;
 
 /// A meeting's files and their display projection.
@@ -20,13 +17,11 @@ pub struct MeetingDoc {
     pub transcript: Option<Transcript>,
     pub summary: Option<String>,
     pub notes: String,
-    pub outcomes: Option<MeetingOutcomes>,
     pub has_audio: bool,
     pub mic: Option<PathBuf>,
     pub system: Option<PathBuf>,
     /// Waveform overview, when the audio could be read.
     pub peaks: Option<Arc<[f32]>>,
-    pub actions: Vec<MeetingAction>,
     pub decisions: Vec<Decision>,
     pub recap: Vec<String>,
     pub summary_body: String,
@@ -58,21 +53,6 @@ impl MeetingDoc {
     }
 }
 
-/// An extracted action with the user's saved corrections applied.
-#[derive(Clone, Debug)]
-pub struct MeetingAction {
-    pub id: String,
-    pub text: String,
-    pub original_text: String,
-    pub owner: Option<String>,
-    pub owner_label: Option<String>,
-    pub due: Option<String>,
-    /// "Due Fri, Oct 2 · said “Friday”".
-    pub due_label: Option<String>,
-    pub status: ActionStatus,
-    pub citation: Option<OutcomeSourceCitation>,
-}
-
 #[derive(Clone, Debug)]
 pub struct TranscriptRow {
     pub start: f64,
@@ -93,7 +73,6 @@ pub struct ReviewSpeaker {
     pub is_named: bool,
     pub can_confirm: bool,
     pub sample: Option<(f64, String)>,
-    pub action_count: usize,
 }
 
 impl ReviewSpeaker {
@@ -169,14 +148,6 @@ impl Speakers {
             .copied()
             .unwrap_or(1)
     }
-
-    /// An action owner as people should read it ("You", "Other speaker").
-    pub fn owner(&self, value: &str, is_for_user: bool) -> String {
-        display_label(
-            value,
-            is_for_user || self.owner_users.contains(&value.trim().to_lowercase()),
-        )
-    }
 }
 
 /// `SpeakerDisplayName.label`: "Me" (as the user) reads "You", "Them" reads
@@ -241,31 +212,6 @@ fn is_placeholder_name(name: &str) -> bool {
             .is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()))
 }
 
-/// An action with corrections applied (`Library::meeting_actions`), labelled
-/// for display.
-pub fn meeting_action(reference: ActionReference, speakers: &Speakers) -> MeetingAction {
-    let owner_label = reference
-        .owner
-        .as_deref()
-        .filter(|o| !o.trim().is_empty())
-        .map(|o| speakers.owner(o, reference.is_for_user));
-    let due_label = reference
-        .due
-        .as_deref()
-        .map(|due| getnotic_core::due::label(due, reference.due_reference_date()));
-    MeetingAction {
-        citation: reference.citations.first().cloned(),
-        id: reference.action_id,
-        text: reference.text,
-        original_text: reference.original_text,
-        owner: reference.owner,
-        owner_label,
-        due: reference.due,
-        due_label,
-        status: reference.status,
-    }
-}
-
 /// Reads and projects one meeting. Runs on a background thread.
 pub fn load(library: &Library, meeting: Meeting) -> MeetingDoc {
     let folder = library.meeting_dir(&meeting);
@@ -275,7 +221,6 @@ pub fn load(library: &Library, meeting: Meeting) -> MeetingDoc {
     });
     let summary = library.summary(&meeting).ok().flatten();
     let notes = library.notes(&meeting).unwrap_or_default();
-    let outcomes = library.outcomes(&meeting).ok().flatten();
     // The WAV tracks this app records, or the `.m4a` a macOS library keeps:
     // the player and the waveform read both.
     let audio = library.audio(&meeting);
@@ -296,19 +241,7 @@ pub fn load(library: &Library, meeting: Meeting) -> MeetingDoc {
         .map(Arc::from);
 
     let speakers = Speakers::new(transcript.as_ref());
-    let actions: Vec<MeetingAction> = library
-        .meeting_actions(&meeting)
-        .unwrap_or_else(|err| {
-            log::warn!("actions for {}: {err:#}", meeting.id);
-            Vec::new()
-        })
-        .into_iter()
-        .map(|reference| meeting_action(reference, &speakers))
-        .collect();
-    let decisions = outcomes
-        .as_ref()
-        .map(|o| o.decision_records.clone())
-        .unwrap_or_default();
+    let decisions = Vec::new();
     let (_, summary_body) = summary
         .as_deref()
         .map(split_summary)
@@ -324,7 +257,7 @@ pub fn load(library: &Library, meeting: Meeting) -> MeetingDoc {
         .unwrap_or_default();
     let review = transcript
         .as_ref()
-        .map(|t| review_speakers(t, &speakers, &actions))
+        .map(|t| review_speakers(t, &speakers))
         .unwrap_or_default();
 
     let unnamed_remote = transcript
@@ -338,12 +271,10 @@ pub fn load(library: &Library, meeting: Meeting) -> MeetingDoc {
         transcript,
         summary,
         notes,
-        outcomes,
         has_audio,
         mic,
         system,
         peaks,
-        actions,
         decisions,
         recap,
         summary_body,
@@ -389,11 +320,7 @@ fn transcript_rows(transcript: &Transcript, speakers: &Speakers) -> Vec<Transcri
     rows
 }
 
-fn review_speakers(
-    transcript: &Transcript,
-    speakers: &Speakers,
-    actions: &[MeetingAction],
-) -> Vec<ReviewSpeaker> {
+fn review_speakers(transcript: &Transcript, speakers: &Speakers) -> Vec<ReviewSpeaker> {
     let mut seen = Vec::<String>::new();
     for segment in &transcript.segments {
         let key = Transcript::canonical_speaker_key(&segment.speaker);
@@ -435,17 +362,6 @@ fn review_speakers(
                 .speaker_aliases
                 .get(key)
                 .filter(|a| !a.trim().is_empty());
-            let action_count = actions
-                .iter()
-                .filter(|a| {
-                    a.owner
-                        .as_deref()
-                        .is_some_and(|o| Transcript::canonical_speaker_key(o) == *key || o == name)
-                        || a.citation
-                            .as_ref()
-                            .is_some_and(|c| Transcript::canonical_speaker_key(&c.speaker) == *key)
-                })
-                .count();
             ReviewSpeaker {
                 key: key.clone(),
                 color: speakers.color_index(key),
@@ -453,7 +369,6 @@ fn review_speakers(
                 is_named: alias.is_some() && !is_placeholder_name(&name),
                 can_confirm: !key.contains("unclear"),
                 sample,
-                action_count,
                 name,
             }
         })
@@ -463,12 +378,7 @@ fn review_speakers(
         .enumerate()
         .map(|(ix, key)| (key.clone(), ix))
         .collect();
-    items.sort_by(|a, b| {
-        (b.action_count > 0)
-            .cmp(&(a.action_count > 0))
-            .then(b.action_count.cmp(&a.action_count))
-            .then(order[&a.key].cmp(&order[&b.key]))
-    });
+    items.sort_by_key(|speaker| order[&speaker.key]);
     items
 }
 
@@ -678,53 +588,6 @@ pub fn row_detail(meeting: &Meeting, live: bool) -> String {
             ],
         )
     }
-}
-
-// ------------------------------------------------------------------ export
-
-/// The meeting as Markdown: title, metadata, notes, summary and transcript.
-pub fn meeting_markdown(doc: &MeetingDoc) -> String {
-    let meeting = &doc.meeting;
-    let mut out = format!("# {}\n\n", meeting.display_title());
-    let mut meta = vec![
-        format!("**Date:** {}", date_label(meeting.started_at)),
-        format!("**Duration:** {}", duration_label(meeting)),
-    ];
-    if !meeting.is_merged_meeting() {
-        meta.push(format!("**App:** {}", meeting.app_name));
-    }
-    out.push_str(&meta.join(" · "));
-    out.push_str("\n\n");
-    if !doc.notes.trim().is_empty() {
-        out.push_str("## Your notes\n\n");
-        out.push_str(doc.notes.trim());
-        out.push_str("\n\n");
-    }
-    if let Some(summary) = doc.summary.as_deref().filter(|s| !s.trim().is_empty()) {
-        out.push_str(summary.trim());
-        out.push_str("\n\n");
-    }
-    if let Some(transcript) = doc.transcript.as_ref().filter(|t| !t.segments.is_empty()) {
-        out.push_str("## Transcript\n\n");
-        out.push_str(&transcript.markdown());
-        out.push('\n');
-    }
-    out
-}
-
-pub fn transcript_text(doc: &MeetingDoc) -> String {
-    doc.rows
-        .iter()
-        .map(|row| {
-            format!(
-                "[{}] {}: {}",
-                getnotic_core::time::stamp(row.start),
-                row.name,
-                row.text
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 #[cfg(test)]

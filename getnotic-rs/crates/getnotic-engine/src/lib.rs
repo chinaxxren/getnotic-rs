@@ -4,9 +4,7 @@
 //! reports back through [`EngineEvent`]s. Nothing here touches the UI.
 
 mod ask;
-mod calendar;
 pub mod cloud_transcription;
-mod detector;
 pub mod events;
 mod getnotic_realtime;
 mod indexing;
@@ -20,7 +18,6 @@ mod retention;
 pub mod secrets;
 mod speech;
 pub mod transcription_adapter;
-mod upcoming;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,11 +27,9 @@ use anyhow::Result;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use parking_lot::{Mutex, RwLock};
 
-use chrono::Utc;
 use getnotic_core::{Library, Settings};
-use recording::{RecordingStart, StartSource};
+use recording::RecordingStart;
 
-pub use calendar::{CalendarSnapshot, CalendarStatus};
 pub use events::*;
 pub use recording::recover_unfinished_recordings;
 
@@ -51,11 +46,6 @@ pub(crate) struct Shared {
     pub runtime: getnotic_ai::runtime::RuntimeManager,
     background: Mutex<Vec<BackgroundItem>>,
     pub shutting_down: AtomicBool,
-    /// The user's calendars, cached by the calendar thread.
-    pub calendar: calendar::Calendar,
-    /// The app of the call the detector is following, if any, so a recording
-    /// the user starts during it carries the calendar event too.
-    pub detected_call: Mutex<Option<String>>,
 }
 
 impl Shared {
@@ -146,16 +136,13 @@ impl Engine {
             runtime,
             background: Mutex::new(Vec::new()),
             shutting_down: AtomicBool::new(false),
-            calendar: calendar::Calendar::default(),
-            detected_call: Mutex::new(None),
         });
         let (commands, receiver) = unbounded();
         let dispatcher = {
             let shared = shared.clone();
-            let commands = commands.clone();
             std::thread::Builder::new()
                 .name("getnotic-engine".into())
-                .spawn(move || dispatch(shared, commands, receiver))?
+                .spawn(move || dispatch(shared, receiver))?
         };
         Ok(Engine {
             commands,
@@ -195,22 +182,11 @@ impl Drop for Engine {
     }
 }
 
-/// Calendar settings that change what the calendar thread reads.
-fn calendar_settings_changed(old: &Settings, new: &Settings) -> bool {
-    old.calendar_detection_enabled != new.calendar_detection_enabled
-        || old.calendar_evolution_enabled != new.calendar_evolution_enabled
-        || old.calendar_my_email_addresses != new.calendar_my_email_addresses
-}
-
-fn dispatch(shared: Arc<Shared>, commands: Sender<Command>, receiver: Receiver<Command>) {
+fn dispatch(shared: Arc<Shared>, receiver: Receiver<Command>) {
     let models = models::Models::new(shared.clone());
     let pipeline = pipeline::Pipeline::start(shared.clone(), models.clone());
     let recording = recording::Recording::new(shared.clone(), pipeline.clone());
     let ask = ask::AskWorker::new(shared.clone(), models.clone());
-    let meeting_detector = Arc::new(Mutex::new(getnotic_platform::MeetingDetector::new()));
-    let calendar = calendar::start(shared.clone());
-    let preparation = upcoming::Preparation::start(shared.clone(), models.clone());
-    let detector = detector::Detector::start(shared.clone(), commands.clone(), meeting_detector);
     let live = live::LiveTranscriber::new(shared.clone(), models.clone());
     models.publish_status();
     indexing::start(shared.clone(), models.clone());
@@ -219,18 +195,15 @@ fn dispatch(shared: Arc<Shared>, commands: Sender<Command>, receiver: Receiver<C
     while let Ok(command) = receiver.recv() {
         log::debug!("engine command: {command:?}");
         match command {
-            Command::StartRecording { title, app_name } => {
-                // A recording the user starts during a detected call is for
-                // that call and its calendar event (`recordingContext(for:)`).
-                let app_name = app_name.or_else(|| shared.detected_call.lock().clone());
-                let calendar = app_name
-                    .as_ref()
-                    .and_then(|_| shared.calendar.active_event(&shared.settings(), Utc::now()));
+            Command::StartRecording {
+                title,
+                app_name,
+                audio_source,
+            } => {
                 recording.start(RecordingStart {
                     title,
                     app_name,
-                    calendar,
-                    source: StartSource::User,
+                    audio_source,
                 });
                 if !recording.uses_official_realtime()
                     && let Some(folder) = recording.active_folder()
@@ -238,66 +211,6 @@ fn dispatch(shared: Arc<Shared>, commands: Sender<Command>, receiver: Receiver<C
                     live.prepare(folder);
                 }
             }
-            Command::RecordCalendarEvent(event) => {
-                recording.start(RecordingStart {
-                    title: None,
-                    app_name: shared.detected_call.lock().clone(),
-                    calendar: Some(*event),
-                    source: StartSource::User,
-                });
-                if !recording.uses_official_realtime()
-                    && let Some(folder) = recording.active_folder()
-                {
-                    live.prepare(folder);
-                }
-            }
-            Command::StartDetectedRecording {
-                title,
-                app_name,
-                calendar,
-            } => {
-                recording.start(RecordingStart {
-                    title: Some(title),
-                    app_name: Some(app_name),
-                    calendar: calendar.map(|event| *event),
-                    source: StartSource::Detector,
-                });
-                if !recording.uses_official_realtime()
-                    && let Some(folder) = recording.active_folder()
-                {
-                    live.prepare(folder);
-                }
-            }
-            Command::CallEnded => {
-                if recording.is_automatic() && !recording.uses_official_realtime() {
-                    live.stop();
-                }
-                recording.call_ended();
-            }
-            Command::SplitForCalendarHandoff {
-                title,
-                app_name,
-                calendar,
-            } => {
-                if recording.is_automatic() {
-                    live.stop();
-                    recording.split_for_calendar_handoff(RecordingStart {
-                        title: Some(title),
-                        app_name: Some(app_name),
-                        calendar: Some(*calendar),
-                        source: StartSource::CalendarHandoff,
-                    });
-                    if let Some(folder) = recording.active_folder() {
-                        live.prepare(folder);
-                    }
-                }
-            }
-            Command::SetCalendarLinks(links) => match shared.calendar.set_links(links) {
-                Ok(()) => {}
-                Err(err) => shared.error(format!("The calendar links were not saved: {err:#}")),
-            },
-            Command::RefreshCalendar => shared.calendar.reload(),
-            Command::PrepareMeeting { event, generate } => preparation.prepare(*event, generate),
             Command::StopRecording => {
                 if !recording.uses_official_realtime() {
                     live.stop();
@@ -321,23 +234,11 @@ fn dispatch(shared: Arc<Shared>, commands: Sender<Command>, receiver: Receiver<C
             Command::CancelDownload(id) => models.cancel(&id),
             Command::DeleteModel(id) => models.delete(&id),
             Command::PrepareModels => models.prepare_for_settings(),
-            Command::SetDayMemoryPaused(_) => shared.message("Day memory is disabled."),
-            Command::WriteProjectNote(project_id) => ask.write_project_note(project_id),
-            Command::WriteFollowUp(meeting_id) => ask.write_follow_up(meeting_id),
             Command::UpdateSettings(settings) => {
-                let before = shared.settings();
-                let calendar_changed = calendar_settings_changed(&before, &settings);
-                let calendar_turned_on =
-                    settings.calendar_detection_enabled && !before.calendar_detection_enabled;
                 shared
                     .runtime
                     .set_backend_preference(&settings.llama_backend);
                 *shared.settings.write() = *settings;
-                if calendar_turned_on {
-                    shared.calendar.reload();
-                } else if calendar_changed {
-                    shared.calendar.refresh();
-                }
                 models.publish_status();
             }
             Command::LivePreview(command) => match command {
@@ -362,8 +263,6 @@ fn dispatch(shared: Arc<Shared>, commands: Sender<Command>, receiver: Receiver<C
     shared.shutting_down.store(true, Ordering::Relaxed);
     live.stop();
     recording.stop_for_shutdown();
-    detector.stop();
-    calendar.stop();
     pipeline.stop();
     shared.runtime.shutdown();
 }

@@ -1,6 +1,7 @@
 //! Keyword results while typing (`AskView.results`).
 
 use crate::i18n::h_flex;
+use gpui_kit::component::input::Input;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Sizable as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -10,7 +11,7 @@ use gpui_kit::{
 };
 
 use super::scope::DateScope;
-use super::search::{Facet, MeetingGroup, ScreenResult};
+use super::search::MeetingGroup;
 use super::{AskPage, history};
 use crate::theme::{LbThemeExt as _, metric, ty};
 use crate::ui::{self, Ico, result_row};
@@ -19,29 +20,30 @@ use crate::ui::{self, Ico, result_row};
 pub const HEADER_ROWS: usize = 2;
 
 impl AskPage {
+    pub(super) fn render_search_input(&self) -> impl IntoElement + use<> {
+        h_flex()
+            .w_full()
+            .justify_center()
+            .px(metric::DETAIL_PADDING)
+            .pt(px(12.))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(metric::READING_MAX_WIDTH + metric::DETAIL_PADDING * 2.)
+                    .child(Input::new(&self.search_input).small().cleanable(true)),
+            )
+    }
+
     pub(super) fn render_results(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let lb = cx.lb().clone();
         let count = self.results.count();
-        let asks = !self.results.picked_with_keyboard && super::search::is_question(&self.query);
-        let count_text = {
-            let base = history::count_label(count, "result");
-            let base = if self.results.truncated {
-                getnotic_i18n::format("More than {base}", &[("base", base.to_string())])
-            } else {
-                base
-            };
-            if asks {
-                getnotic_i18n::format(
-                    "{base} · Return asks · ↓ to pick a result",
-                    &[("base", base.to_string())],
-                )
-            } else {
-                getnotic_i18n::format(
-                    "{base} · Return opens · Ctrl+Return asks",
-                    &[("base", base.to_string())],
-                )
-            }
-        };
+        let count_text = getnotic_i18n::format(
+            "{base} · Select one meeting, then ask",
+            &[(
+                "base",
+                history::count_label(count, "meeting result").to_string(),
+            )],
+        );
         let column = |element: AnyElement| {
             div()
                 .w_full()
@@ -86,12 +88,12 @@ impl AskPage {
             let message = getnotic_i18n::format(
                 "No results for “{0}” in {1} · {2}.",
                 &[
-                    ("0", self.query.trim().to_string()),
-                    ("1", self.sources.summary().to_string()),
+                    ("0", self.search_query.trim().to_string()),
+                    ("1", getnotic_i18n::tr("Transcripts").to_string()),
                     ("2", self.date_scope.label().to_string()),
                 ],
             );
-            let filtered = self.facet != Facet::All || self.date_scope != DateScope::AnyTime;
+            let filtered = self.date_scope != DateScope::AnyTime;
             rows.push(column(
                 v_flex()
                     .gap(px(6.))
@@ -118,17 +120,8 @@ impl AskPage {
         }
 
         let groups = self.results.meetings.clone();
-        for (index, group) in groups.iter().enumerate() {
-            rows.push(column(
-                self.render_group(index, group, cx).into_any_element(),
-            ));
-        }
-        let screens = self.results.screens.clone();
-        for (offset, screen) in screens.iter().enumerate() {
-            let index = groups.len() + offset;
-            rows.push(column(
-                self.render_screen(index, screen, cx).into_any_element(),
-            ));
+        for group in &groups {
+            rows.push(column(self.render_group(group, cx).into_any_element()));
         }
         rows.push(div().h(px(12.)).into_any_element());
 
@@ -144,12 +137,10 @@ impl AskPage {
 
     fn render_group(
         &self,
-        index: usize,
         group: &MeetingGroup,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let lb = cx.lb().clone();
-        let selected = index == self.results.selected;
         let meeting_id = group.meeting.id;
         let key = history::element_key(meeting_id);
         let title = group.meeting.display_title();
@@ -162,28 +153,7 @@ impl AskPage {
                 getnotic_i18n::date_locale(),
             )
             .to_string();
-        let expanded = self.results.expanded.contains(&meeting_id);
-        let primary = group.hits[0].clone();
-        let more = group.hits.len() - 1;
-
-        let hit_row = |id: (&'static str, u64),
-                       hit: &super::search::Hit,
-                       cx: &mut Context<Self>| {
-            let at = hit.moment();
-            div()
-                .id(id)
-                .w_full()
-                .cursor_pointer()
-                .child(result_row::result_body(
-                    title.clone().into(),
-                    Some(date.clone().into()),
-                    hit.kind_label().into(),
-                    None,
-                    &hit.snippet,
-                    cx,
-                ))
-                .on_click(cx.listener(move |this, _, _, cx| this.open_meeting(meeting_id, at, cx)))
-        };
+        let selected_meeting = self.results.selected_meeting == Some(meeting_id);
 
         v_flex()
             .w_full()
@@ -191,164 +161,83 @@ impl AskPage {
             .px(px(10.))
             .py(px(8.))
             .rounded(metric::ROW_RADIUS)
-            .when(selected, |this| this.bg(lb.accent_wash))
-            .when(!selected, |this| this.hover(|s| s.bg(lb.hover)))
-            .child(hit_row(("ask-result", key), &primary, cx))
-            .when(more > 0, |this| {
-                let label = if more == 1 {
-                    getnotic_i18n::tr("1 more match").to_string()
-                } else {
-                    getnotic_i18n::format("{more} more matches", &[("more", format!("{}", more))])
-                };
-                this.child(
-                    h_flex()
-                        .id(("ask-result-more", key))
-                        .gap(px(4.))
-                        .items_center()
-                        .cursor_pointer()
-                        .text_size(ty::SECONDARY)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(lb.text_secondary)
-                        .hover(|s| s.text_color(lb.text))
-                        .child(ui::icon(
-                            if expanded {
-                                Ico::ChevronDown
-                            } else {
-                                Ico::ChevronRight
-                            },
-                            px(12.),
-                            lb.text_secondary,
-                        ))
-                        .child(label)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if !this.results.expanded.remove(&meeting_id) {
-                                this.results.expanded.insert(meeting_id);
-                            }
-                            cx.notify();
-                        })),
-                )
-            })
-            .when(expanded, |this| {
-                let hits: Vec<_> = group.hits.iter().skip(1).cloned().collect();
-                this.child(
-                    v_flex().gap(px(8.)).pl(px(16.)).pt(px(2.)).children(
-                        hits.iter()
-                            .enumerate()
-                            .map(|(i, hit)| {
-                                hit_row(("ask-result-hit", key.wrapping_add(i as u64 + 1)), hit, cx)
-                            })
-                            .collect::<Vec<_>>(),
-                    ),
-                )
-            })
-    }
-
-    /// A screen moment: thumbnail, title, "App · date" and the matched text.
-    fn render_screen(
-        &self,
-        index: usize,
-        screen: &ScreenResult,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let lb = cx.lb().clone();
-        let selected = index == self.results.selected;
-        let moment = screen.moment.clone();
-        let title = if moment.window_title.trim().is_empty() {
-            moment.app.clone()
-        } else {
-            moment.window_title.clone()
-        };
-        let snippet = result_row::without_title_echo(&screen.snippet, &title).unwrap_or_default();
-        let when = moment
-            .ts
-            .with_timezone(&chrono::Local)
-            .format_localized(
-                getnotic_i18n::date_pattern("%b %-d, %Y at %-I:%M %p"),
-                getnotic_i18n::date_locale(),
-            )
-            .to_string();
-        let mut meta = getnotic_i18n::format(
-            "{0} · {when}",
-            &[("0", moment.app.to_string()), ("when", when.to_string())],
-        );
-        if screen.captures > 1 {
-            meta.push_str(&getnotic_i18n::format(
-                " · {0} captures",
-                &[("0", format!("{}", screen.captures))],
-            ));
-        }
-        let data = self.data.clone();
-        h_flex()
-            .id(("ask-screen", moment.id as u64))
-            .w_full()
-            .gap(px(12.))
-            .items_start()
-            .px(px(10.))
-            .py(px(8.))
-            .rounded(metric::ROW_RADIUS)
-            .cursor_pointer()
-            .when(selected, |this| this.bg(lb.accent_wash))
-            .when(!selected, |this| this.hover(|s| s.bg(lb.hover)))
-            .child(screen_tile(&moment.app, px(116.), px(72.), cx))
+            .when(selected_meeting, |this| this.bg(lb.accent_wash))
+            .when(!selected_meeting, |this| this.hover(|s| s.bg(lb.hover)))
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(3.))
+                h_flex()
+                    .id(("ask-result", key))
+                    .w_full()
+                    .gap(px(10.))
+                    .items_center()
+                    .cursor_pointer()
+                    .child(ui::icon(Ico::FileText, px(16.), lb.text_secondary))
                     .child(
-                        h_flex()
-                            .gap(px(6.))
-                            .items_center()
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(5.))
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
                                     .truncate()
                                     .text_size(ty::BODY)
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(lb.text)
                                     .child(title),
                             )
-                            .child(result_row::kind_chip(getnotic_i18n::tr("Screen"), cx)),
+                            .child(
+                                div()
+                                    .text_size(ty::SECONDARY)
+                                    .text_color(lb.supporting)
+                                    .child(date),
+                            )
+                            .children(group.hits.iter().map(|hit| {
+                                h_flex()
+                                    .w_full()
+                                    .gap(px(7.))
+                                    .items_start()
+                                    .text_size(ty::SECONDARY)
+                                    .text_color(lb.text_secondary)
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .text_color(lb.supporting)
+                                            .child(format_transcript_time(hit.start)),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap(px(2.))
+                                            .when(
+                                                hit.speaker
+                                                    .as_deref()
+                                                    .is_some_and(|s| !s.is_empty()),
+                                                |this| {
+                                                    this.child(
+                                                        div().text_color(lb.supporting).child(
+                                                            hit.speaker.clone().unwrap_or_default(),
+                                                        ),
+                                                    )
+                                                },
+                                            )
+                                            .child(div().line_clamp(2).child(
+                                                result_row::highlighted(&hit.snippet, lb.text),
+                                            )),
+                                    )
+                                    .into_any_element()
+                            })),
                     )
-                    .child(
-                        div()
-                            .text_size(ty::SECONDARY)
-                            .text_color(lb.supporting)
-                            .child(meta),
-                    )
-                    .child(
-                        div()
-                            .text_size(ty::SECONDARY)
-                            .line_height(px(19.))
-                            .text_color(lb.supporting)
-                            .line_clamp(2)
-                            .child(result_row::highlighted(&snippet, lb.text)),
-                    ),
+                    .when(selected_meeting, |row| {
+                        row.child(ui::icon(Ico::CircleCheck, px(16.), lb.accent_text))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_result_meeting(meeting_id, cx)
+                    })),
             )
-            .on_click(move |_, _, cx| super::open_screen_moment(&data, &moment, cx))
     }
 }
 
-/// A screen moment's thumbnail stand-in: the app's color with a display glyph.
-pub fn screen_tile(
-    app: &str,
-    width: gpui_kit::Pixels,
-    height: gpui_kit::Pixels,
-    cx: &gpui_kit::App,
-) -> gpui_kit::Div {
-    let lb = cx.lb();
-    let tint = lb.app_color(app);
-    div()
-        .w(width)
-        .h(height)
-        .flex_none()
-        .rounded(metric::ROW_RADIUS)
-        .bg(tint.opacity(0.16))
-        .border_1()
-        .border_color(tint.opacity(0.28))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(ui::icon(Ico::Monitor, height * 0.4, tint))
+fn format_transcript_time(start: Option<f64>) -> String {
+    let seconds = start.unwrap_or_default().max(0.0) as u64;
+    format!("{:02}:{:02}", seconds / 60, seconds % 60)
 }

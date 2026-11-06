@@ -4,23 +4,24 @@
 
 use std::time::Duration;
 
+use getnotic_engine::AudioSource;
 use getnotic_engine::{LivePreviewCommand, LivePreviewState};
 use gpui_kit::component::button::Button;
-use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ListAlignment, ListState, ParentElement as _, Render,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    div, list, px, relative,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    Window, div, list, px, relative,
 };
 use uuid::Uuid;
 
 use crate::i18n::h_flex;
 use crate::pages::Page;
-use crate::state::{AppData, AppEvent, MeetingTab, RecordingState};
+use crate::state::{AppData, AppEvent, RecordingState};
 use crate::theme::ty;
 use crate::ui::echo;
 use crate::ui::{self, Ico};
@@ -97,7 +98,6 @@ fn language_label(code: &str) -> &'static str {
         .map(|(_, label)| *label)
         .unwrap_or("中文")
 }
-
 pub struct LiveTranscriptionPage {
     data: Entity<AppData>,
     notes: Entity<TextareaState>,
@@ -105,11 +105,15 @@ pub struct LiveTranscriptionPage {
     transcript_state: ListState,
     seen_lines: usize,
     live_follow: bool,
-    /// The meeting being recorded, so 结束 can open it once it is saved.
+    /// The meeting being recorded, used to keep the elapsed-time display moving.
     recording: Option<Uuid>,
+    notes_meeting: Option<Uuid>,
+    notes_saved: String,
+    notes_remote_saved: String,
+    notes_save_task: Option<Task<()>>,
     preview_requested: bool,
-    stop_requested: bool,
     _subscription: Subscription,
+    _notes_subscription: Subscription,
 }
 
 impl LiveTranscriptionPage {
@@ -119,6 +123,12 @@ impl LiveTranscriptionPage {
                 .rows(3)
                 .placeholder("此处手动记录课堂重点和难点，会为您生成高度个性化的课堂笔记")
         });
+        let note_subscription =
+            cx.subscribe_in(&notes, window, |this, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.schedule_notes_save(cx);
+                }
+            });
         let subscription = cx.observe(&data, |_, _, cx| cx.notify());
         // The recording timer advances between engine events.
         cx.spawn(async move |this, cx| {
@@ -135,19 +145,35 @@ impl LiveTranscriptionPage {
             }
         })
         .detach();
-        let transcript_state = ListState::new(0, ListAlignment::Bottom, px(600.));
+        cx.spawn(async move |this, cx| {
+            loop {
+                smol::Timer::after(Duration::from_secs(15)).await;
+                if this
+                    .update(cx, |this, cx| this.schedule_notes_save(cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let transcript_state = ListState::new(0, ListAlignment::Top, px(600.));
         transcript_state.set_follow_mode(gpui_kit::FollowMode::Tail);
         Self {
             data,
             notes,
             notes_minimized: false,
-            transcript_state: ListState::new(0, ListAlignment::Bottom, px(600.)),
+            transcript_state,
             seen_lines: 0,
             live_follow: true,
             recording: None,
+            notes_meeting: None,
+            notes_saved: String::new(),
+            notes_remote_saved: String::new(),
+            notes_save_task: None,
             preview_requested: false,
-            stop_requested: false,
             _subscription: subscription,
+            _notes_subscription: note_subscription,
         }
     }
 
@@ -158,8 +184,7 @@ impl LiveTranscriptionPage {
         });
     }
 
-    /// Starts the live preview with each recording, opens the saved meeting
-    /// after 结束, and keeps the newest line in view.
+    /// Starts the live preview with each recording and keeps the newest line in view.
     fn sync(&mut self, cx: &mut Context<Self>) {
         let (meeting, preview_off, line_count) = {
             let data = self.data.read(cx);
@@ -183,18 +208,8 @@ impl LiveTranscriptionPage {
                 }
             }
             None => {
-                if let Some(id) = self.recording.take()
-                    && self.stop_requested
-                {
-                    let data = self.data.clone();
-                    cx.defer(move |cx| {
-                        data.update(cx, |data, cx| {
-                            data.open_meeting(id, MeetingTab::Transcript, None, cx)
-                        })
-                    });
-                }
+                self.recording = None;
                 self.preview_requested = false;
-                self.stop_requested = false;
             }
         }
         if line_count != self.seen_lines {
@@ -268,8 +283,7 @@ impl LiveTranscriptionPage {
             .child("结束")
             .on_click(cx.listener(|this, _, _, cx| {
                 if this.data.read(cx).recording.is_active() {
-                    this.stop_requested = true;
-                    this.data.update(cx, |data, cx| data.stop_recording(cx));
+                    this.flush_notes(cx);
                 }
             }));
         let meter = h_flex()
@@ -308,6 +322,112 @@ impl LiveTranscriptionPage {
             .into_any_element()
     }
 
+    fn schedule_notes_save(&mut self, cx: &mut Context<Self>) {
+        let Some(meeting_id) = self.notes_meeting else {
+            return;
+        };
+        let text = self.notes.read(cx).value().to_string();
+        let remote_id = self.data.read(cx).live_preview.server_meeting_id.clone();
+        if text == self.notes_saved && (remote_id.is_none() || text == self.notes_remote_saved) {
+            return;
+        }
+        self.notes_save_task = Some(cx.spawn(async move |this, cx| {
+            smol::Timer::after(Duration::from_millis(600)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.notes_meeting == Some(meeting_id) {
+                    this.save_notes(cx);
+                }
+            });
+        }));
+    }
+
+    fn save_notes(&mut self, cx: &mut Context<Self>) {
+        let Some(meeting_id) = self.notes_meeting else {
+            return;
+        };
+        let text = self.notes.read(cx).value().to_string();
+        let (meeting, library, remote_id) = {
+            let data = self.data.read(cx);
+            (
+                data.recording
+                    .meeting()
+                    .filter(|m| m.id == meeting_id)
+                    .cloned()
+                    .or_else(|| data.meeting(meeting_id).cloned()),
+                data.library.clone(),
+                data.live_preview.server_meeting_id.clone(),
+            )
+        };
+        let Some(meeting) = meeting else { return };
+        let local_dirty = text != self.notes_saved;
+        let remote_dirty = remote_id.is_some() && text != self.notes_remote_saved;
+        if !local_dirty && !remote_dirty {
+            return;
+        }
+        let local_text = text.clone();
+        let remote_text = text.clone();
+        self.notes_save_task = Some(cx.spawn(async move |this, cx| {
+            let (local_result, remote_result) = cx
+                .background_spawn(async move {
+                    let local_result = if local_dirty {
+                        library
+                            .save_notes(&meeting, &local_text)
+                            .and_then(|()| library.reindex_meeting(&meeting))
+                    } else {
+                        Ok(())
+                    };
+                    let remote_result = if remote_dirty {
+                        match (remote_id, getnotic_engine::secrets::getnotic_token()) {
+                            (Some(id), Some(token)) => getnotic_ai::getnotic_api::GetNoticApi::new(
+                                getnotic_core::config::Config::global().base_url(),
+                                token,
+                            )
+                            .save_manual_note(&id, &remote_text),
+                            (Some(_), None) => {
+                                Err(anyhow::anyhow!("GetNotic login token is unavailable"))
+                            }
+                            (None, _) => Ok(()),
+                        }
+                    } else {
+                        Ok(())
+                    };
+                    (local_result, remote_result)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match local_result {
+                    Ok(()) => {
+                        if local_dirty {
+                            this.notes_saved = text.clone();
+                        }
+                    }
+                    Err(error) => log::warn!("could not save live manual notes: {error:#}"),
+                }
+                match remote_result {
+                    Ok(()) if remote_dirty => this.notes_remote_saved = text,
+                    Ok(()) => {}
+                    Err(error) => {
+                        log::warn!("could not sync live manual notes to GetNotic: {error:#}")
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn flush_notes(&mut self, cx: &mut Context<Self>) {
+        self.save_notes(cx);
+        let data = self.data.clone();
+        let task = self.notes_save_task.take();
+        cx.spawn(async move |_, cx| {
+            if let Some(task) = task {
+                task.await;
+            }
+            let _ = data.update(cx, |data, cx| data.stop_recording(cx));
+        })
+        .detach();
+    }
+
     /// 翻译, the language pair and the window utilities.
     fn utilities(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let e = echo::echo(cx);
@@ -322,12 +442,14 @@ impl LiveTranscriptionPage {
                 settings.live_target_language.clone(),
             )
         };
+        let recording_active = self.data.read(cx).recording.is_active();
         let data_source = self.data.clone();
         let data_target = self.data.clone();
         let source_current = source.clone();
         let target_current = target.clone();
         let source_menu = Button::new("live-source-language")
             .outline()
+            .disabled(recording_active)
             .label(language_label(&source))
             .dropdown_menu(move |mut menu, _, _| {
                 for (code, label) in LIVE_LANGUAGES {
@@ -345,6 +467,7 @@ impl LiveTranscriptionPage {
             });
         let target_menu = Button::new("live-target-language")
             .outline()
+            .disabled(recording_active)
             .label(language_label(&target))
             .dropdown_menu(move |mut menu, _, _| {
                 for (code, label) in LIVE_LANGUAGES {
@@ -374,24 +497,30 @@ impl LiveTranscriptionPage {
                             .text_color(e.body)
                             .child("翻译"),
                     )
-                    .child(echo::switch("live-translation", translation, &e).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.data.update(cx, |data, cx| {
-                                data.update_settings(
-                                    |s| s.live_translation = !s.live_translation,
-                                    cx,
-                                )
-                            });
-                        }),
-                    )),
+                    .child(
+                        echo::switch("live-translation", translation, &e)
+                            .when(recording_active, |this| this.opacity(0.5))
+                            .when(!recording_active, |this| {
+                                this.on_click(cx.listener(|this, _, _, cx| {
+                                    this.data.update(cx, |data, cx| {
+                                        data.update_settings(
+                                            |s| s.live_translation = !s.live_translation,
+                                            cx,
+                                        )
+                                    });
+                                }))
+                            }),
+                    ),
             )
             .child(
                 h_flex()
                     .id("live-languages")
                     .items_center()
                     .gap(px(8.))
-                    .cursor_pointer()
-                    .hover(|style| style.opacity(0.8))
+                    .when(!recording_active, |this| {
+                        this.cursor_pointer().hover(|style| style.opacity(0.8))
+                    })
+                    .when(recording_active, |this| this.opacity(0.5))
                     .child(source_menu)
                     .child(
                         div()
@@ -402,7 +531,7 @@ impl LiveTranscriptionPage {
                     )
                     .child(target_menu),
             )
-            .child(echo::utilities(&self.data, cx))
+            .child(echo::utilities(&self.data, true, cx))
             .into_any_element()
     }
 }
@@ -422,7 +551,22 @@ impl Page for LiveTranscriptionPage {
 }
 
 impl Render for LiveTranscriptionPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let active_meeting = self.data.read(cx).recording.meeting().cloned();
+        if let Some(meeting) = active_meeting {
+            if self.notes_meeting != Some(meeting.id) {
+                self.notes_meeting = Some(meeting.id);
+                let library = self.data.read(cx).library.clone();
+                let text = library.notes(&meeting).unwrap_or_default();
+                self.notes_saved = text.clone();
+                self.notes_remote_saved.clear();
+                self.notes
+                    .update(cx, |input, cx| input.set_value(text, window, cx));
+            }
+        } else if self.notes_meeting.is_some() {
+            self.notes_meeting = None;
+            self.notes_save_task = None;
+        }
         let page = cx.entity().downgrade();
         self.transcript_state
             .set_scroll_handler(move |event, _, cx| {
@@ -474,10 +618,66 @@ impl Render for LiveTranscriptionPage {
                             .child("点击左上角「开始」开启实时语音转录"),
                     )
                     .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(e.muted)
-                            .child("自动识别不同发言人声纹并同步输出中英双语字幕"),
+                        h_flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .text_color(e.secondary)
+                                    .child("请选择音频输入"),
+                            )
+                            .child(
+                                Button::new("live-audio-source")
+                                    .outline()
+                                    .disabled(recording)
+                                    .label(match self.data.read(cx).recording_audio_source {
+                                        AudioSource::Microphone => {
+                                            getnotic_i18n::tr("Microphone only")
+                                        }
+                                        AudioSource::System => getnotic_i18n::tr("System audio"),
+                                        AudioSource::Both => {
+                                            getnotic_i18n::tr("Microphone + system audio")
+                                        }
+                                    })
+                                    .dropdown_menu(|mut menu, _, _| {
+                                        menu = menu
+                                            .item(
+                                                PopupMenuItem::new(getnotic_i18n::tr(
+                                                    "Microphone only",
+                                                ))
+                                                .on_click(|_, _, cx| {
+                                                    AppData::global(cx).update(cx, |data, _| {
+                                                        data.recording_audio_source =
+                                                            AudioSource::Microphone;
+                                                    });
+                                                }),
+                                            )
+                                            .item(
+                                                PopupMenuItem::new(getnotic_i18n::tr(
+                                                    "System audio",
+                                                ))
+                                                .on_click(|_, _, cx| {
+                                                    AppData::global(cx).update(cx, |data, _| {
+                                                        data.recording_audio_source =
+                                                            AudioSource::System;
+                                                    });
+                                                }),
+                                            )
+                                            .item(
+                                                PopupMenuItem::new(getnotic_i18n::tr(
+                                                    "Microphone + system audio",
+                                                ))
+                                                .on_click(|_, _, cx| {
+                                                    AppData::global(cx).update(cx, |data, _| {
+                                                        data.recording_audio_source =
+                                                            AudioSource::Both;
+                                                    });
+                                                }),
+                                            );
+                                        menu
+                                    }),
+                            ),
                     )
                 })
                 .when_some(notice.filter(|_| recording), |this, notice| {
@@ -507,6 +707,8 @@ impl Render for LiveTranscriptionPage {
                                 && !line.translation.trim().is_empty())
                             .then(|| line.translation.clone());
                             v_flex()
+                                .px(px(40.))
+                                .py(px(8.))
                                 .gap(px(2.))
                                 .child(
                                     h_flex()
@@ -558,9 +760,7 @@ impl Render for LiveTranscriptionPage {
                                 .into_any_element()
                         }),
                     )
-                    .size_full()
-                    .px(px(40.))
-                    .py(px(16.)),
+                    .size_full(),
                 )
                 .when(!self.transcript_state.is_following_tail(), |this| {
                     this.child(
@@ -595,9 +795,9 @@ impl Render for LiveTranscriptionPage {
         let notes = (!self.notes_minimized).then(|| {
             v_flex()
                 .flex_none()
+                .bg(e.page)
                 .border_t_1()
                 .border_color(e.border)
-                .bg(e.page)
                 .child(
                     h_flex()
                         .h(px(36.))
@@ -621,7 +821,7 @@ impl Render for LiveTranscriptionPage {
                                 .rounded(px(4.))
                                 .cursor_pointer()
                                 .hover(move |style| style.bg(e.nav_hover))
-                                .child(corners(e.secondary))
+                                .child(ui::icon(Ico::Minimize, px(14.), e.secondary))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.notes_minimized = true;
                                     cx.notify();
@@ -629,13 +829,16 @@ impl Render for LiveTranscriptionPage {
                         ),
                 )
                 .child(
-                    div().px(px(24.)).pt(px(12.)).pb(px(20.)).child(
+                    div().h(px(190.)).child(
                         div()
+                            .mx_0()
+                            .h(px(190.))
                             .rounded(px(16.))
-                            .border_1()
-                            .border_color(e.notes_border)
                             .bg(e.card)
-                            .p(px(16.))
+                            .border_1()
+                            .border_color(e.border)
+                            .px(px(16.))
+                            .py(px(12.))
                             .text_size(px(12.))
                             .child(Textarea::new(&self.notes).appearance(false)),
                     ),
@@ -668,7 +871,7 @@ impl Render for LiveTranscriptionPage {
                             .text_color(e.text)
                             .child(ui::icon(Ico::PenLine, px(14.), e.body))
                             .child("手动笔记")
-                            .child(corners(e.muted))
+                            .child(ui::icon(Ico::Expand, px(14.), e.muted))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.notes_minimized = false;
                                 cx.notify();
@@ -704,33 +907,6 @@ fn pause_glyph(color: Hsla) -> Div {
         .child(div().w(px(2.)).h(px(10.)).rounded(px(1.)).bg(color))
 }
 
-/// The two-corner glyph EchoMind uses to shrink and restore the notes.
-fn corners(color: Hsla) -> Div {
-    div()
-        .relative()
-        .size(px(14.))
-        .child(
-            div()
-                .absolute()
-                .top(px(2.))
-                .left(px(2.))
-                .size(px(4.))
-                .border_t_1()
-                .border_l_1()
-                .border_color(color),
-        )
-        .child(
-            div()
-                .absolute()
-                .bottom(px(2.))
-                .right(px(2.))
-                .size(px(4.))
-                .border_b_1()
-                .border_r_1()
-                .border_color(color),
-        )
-}
-
 /// The pulsing green bar after the line being transcribed.
 /// "说话人 N" in EchoMind's colors when the server separates speakers;
 /// the local preview only tells the microphone from system audio.
@@ -748,13 +924,5 @@ fn live_speaker(line: &getnotic_engine::LiveLine) -> (String, Hsla) {
         Ok(n) if n > 0 => (format!("说话人 {n}"), echo::speaker(n - 1)),
         _ if label.eq_ignore_ascii_case("unknown") => ("说话人 1".into(), echo::speaker(0)),
         _ => (label.to_string(), echo::speaker(0)),
-    }
-}
-
-/// The flag shown for a language code in the 🇨🇳 → 🇺🇸 pair.
-fn language_flag(code: &str) -> &'static str {
-    match code {
-        "en" => "🇺🇸",
-        _ => "🇨🇳",
     }
 }

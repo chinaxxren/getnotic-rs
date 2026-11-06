@@ -406,9 +406,6 @@ fn merged_transcript(
                         index + 1
                     ),
                 );
-                if let Some(id) = transcript.speaker_calendar_identity_ids.get(&original) {
-                    merged.speaker_calendar_identity_ids.insert(key, id.clone());
-                }
             }
             if merged.segments.len() > before {
                 covered.insert(index);
@@ -598,11 +595,6 @@ pub fn preserve_transcript_only_sources(
                 .speaker_aliases
                 .insert(speaker.clone(), alias.clone());
         }
-        if let Some(id) = previous.speaker_calendar_identity_ids.get(speaker) {
-            combined
-                .speaker_calendar_identity_ids
-                .insert(speaker.clone(), id.clone());
-        }
     }
     Ok(combined)
 }
@@ -637,9 +629,6 @@ mod tests {
         transcript
             .speaker_aliases
             .insert("them".into(), "Ana".into());
-        transcript
-            .speaker_calendar_identity_ids
-            .insert("them".into(), "ana-id".into());
         library.save_transcript(meeting, &transcript).unwrap();
     }
 
@@ -689,10 +678,6 @@ mod tests {
         assert!(transcript.segments[2].start >= 1_800.0);
         assert_eq!(transcript.speaker_aliases["source1:me"], "Me · source 1");
         assert_eq!(transcript.speaker_aliases["source2:them"], "Ana · source 2");
-        assert_eq!(
-            transcript.speaker_calendar_identity_ids["source2:them"],
-            "ana-id"
-        );
         let summary = library.summary(merged).unwrap().unwrap();
         assert!(summary.contains("## Design review") && summary.contains("## Launch check"));
         assert!(summary.contains("non-destructive merge"));

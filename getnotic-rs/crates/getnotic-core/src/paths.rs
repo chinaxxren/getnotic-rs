@@ -97,14 +97,6 @@ impl LibraryPaths {
         self.root.join("chats")
     }
 
-    pub fn people_dir(&self) -> PathBuf {
-        self.root.join("people")
-    }
-
-    pub fn projects_dir(&self) -> PathBuf {
-        self.root.join("projects")
-    }
-
     pub fn activity_dir(&self) -> PathBuf {
         self.root.join("activity")
     }

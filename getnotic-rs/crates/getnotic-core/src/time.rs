@@ -6,7 +6,7 @@
 
 use chrono::{DateTime, Local, NaiveDate, SecondsFormat, TimeZone, Utc};
 
-/// ISO-8601 with whole seconds and a `Z` suffix (`meta.json`, chats, projects).
+/// ISO-8601 with whole seconds and a `Z` suffix (`meta.json`, chats).
 /// Swift's `ISO8601DateFormatter` rejects fractional seconds, so writers must
 /// not emit them. Readers accept fractions anyway.
 pub mod iso_seconds {
@@ -58,7 +58,7 @@ pub mod iso_seconds {
     }
 }
 
-/// ISO-8601 with milliseconds (`outcome-state.json`, `follow-up-draft.json`).
+/// ISO-8601 with milliseconds (`outcome-state.json`).
 pub mod iso_millis {
     use super::*;
     use serde::{Deserialize, Deserializer, Serializer};

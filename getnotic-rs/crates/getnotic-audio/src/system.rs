@@ -14,6 +14,15 @@ use anyhow::Result;
 use crate::capture::StreamFlags;
 use crate::track::ChunkSink;
 
+#[cfg(target_os = "macos")]
+const SYSTEM_AUDIO_BACKEND: &str = "ScreenCaptureKit";
+#[cfg(target_os = "windows")]
+const SYSTEM_AUDIO_BACKEND: &str = "WASAPI loopback";
+#[cfg(target_os = "linux")]
+const SYSTEM_AUDIO_BACKEND: &str = "PulseAudio/PipeWire monitor";
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+const SYSTEM_AUDIO_BACKEND: &str = "unavailable";
+
 /// How often the default output device is checked for a change.
 const DEVICE_POLL: Duration = Duration::from_secs(2);
 
@@ -26,7 +35,12 @@ pub(crate) struct SystemCapture {
 
 impl SystemCapture {
     pub fn start(sink: ChunkSink, flags: Arc<StreamFlags>) -> Result<Self> {
+        log::info!("audio: starting system capture backend={SYSTEM_AUDIO_BACKEND}");
         let inner = platform::Capture::start(sink.clone(), Arc::clone(&flags))?;
+        log::info!(
+            "audio: system capture started backend={SYSTEM_AUDIO_BACKEND} device={}",
+            inner.device_name()
+        );
         Ok(Self {
             inner,
             sink,
@@ -49,15 +63,32 @@ impl SystemCapture {
         if !self.inner.default_device_changed() {
             return None;
         }
-        self.restart()
+        self.restart("default output device changed")
             .ok()
             .map(|()| format!("System audio now follows {}", self.inner.device_name()))
     }
 
-    pub fn restart(&mut self) -> Result<()> {
+    pub fn restart(&mut self, reason: &str) -> Result<()> {
+        log::warn!(
+            "audio: restarting system capture backend={SYSTEM_AUDIO_BACKEND} device={} reason={reason}",
+            self.inner.device_name()
+        );
         self.flags.reset();
-        let replacement = platform::Capture::start(self.sink.clone(), Arc::clone(&self.flags))?;
+        self.sink.state().reset_audio_observation();
+        let replacement = match platform::Capture::start(self.sink.clone(), Arc::clone(&self.flags))
+        {
+            Ok(replacement) => replacement,
+            Err(error) => {
+                self.flags
+                    .fail(format!("system capture restart failed: {error:#}"));
+                return Err(error);
+            }
+        };
         self.inner = replacement;
+        log::info!(
+            "audio: system capture restarted backend={SYSTEM_AUDIO_BACKEND} device={}",
+            self.inner.device_name()
+        );
         Ok(())
     }
 }
@@ -390,16 +421,28 @@ mod platform {
 
     impl Capture {
         pub fn start(sink: ChunkSink, _flags: Arc<StreamFlags>) -> Result<Self> {
-            if !unsafe { getnotic_macos_screen_recording_granted() } {
+            let permission_granted = unsafe { getnotic_macos_screen_recording_granted() };
+            log::info!(
+                "audio: backend=ScreenCaptureKit screen_recording_permission_granted={permission_granted}"
+            );
+            if !permission_granted {
                 bail!("macOS system audio capture requires Screen Recording permission");
             }
             let ring = unsafe { getnotic_macos_audio_ring_create() };
-            if ring.is_null() || !unsafe { getnotic_macos_start_audio_stream(ring) } {
+            if ring.is_null() {
+                log::error!("audio: ScreenCaptureKit ring creation failed");
+                bail!("macOS ScreenCaptureKit could not create its audio ring");
+            }
+            if !unsafe { getnotic_macos_start_audio_stream(ring) } {
+                log::error!("audio: ScreenCaptureKit stream start failed after permission check");
                 if !ring.is_null() {
                     unsafe { getnotic_macos_audio_ring_destroy(ring) };
                 }
                 bail!("macOS ScreenCaptureKit could not start system audio capture");
             }
+            sink.state()
+                .silent_without_packets
+                .store(true, Ordering::Relaxed);
             let stop = Arc::new(AtomicBool::new(false));
             let thread_stop = Arc::clone(&stop);
             let ring_address = ring as usize;
@@ -407,11 +450,34 @@ mod platform {
                 .name("getnotic-macos-system-audio".into())
                 .spawn(move || {
                     let mut samples = vec![0.0_f32; 48_000];
+                    let mut restart_pending = false;
+                    let mut restart_failure_logged = false;
                     while !thread_stop.load(Ordering::Acquire) {
                         if !unsafe { getnotic_macos_audio_stream_running() } {
-                            let _ = unsafe {
+                            if !restart_pending {
+                                log::warn!("audio: ScreenCaptureKit stream stopped unexpectedly; attempting restart");
+                            }
+                            restart_pending = true;
+                            let restarted = unsafe {
                                 getnotic_macos_start_audio_stream(ring_address as *mut _)
                             };
+                            if restarted {
+                                if restart_failure_logged {
+                                    log::info!("audio: ScreenCaptureKit stream restart recovered");
+                                }
+                                restart_failure_logged = false;
+                            } else if !restart_failure_logged {
+                                log::error!("audio: ScreenCaptureKit stream restart failed");
+                                restart_failure_logged = true;
+                            }
+                            if !restarted {
+                                std::thread::sleep(Duration::from_millis(250));
+                                continue;
+                            }
+                        } else if restart_pending {
+                            log::info!("audio: ScreenCaptureKit stream is running again");
+                            restart_pending = false;
+                            restart_failure_logged = false;
                         }
                         let count = unsafe {
                             getnotic_macos_audio_ring_read(
@@ -435,7 +501,7 @@ mod platform {
         }
 
         pub fn device_name(&self) -> String {
-            String::new()
+            "ScreenCaptureKit system audio".into()
         }
 
         pub fn default_device_changed(&self) -> bool {
@@ -445,6 +511,7 @@ mod platform {
 
     impl Drop for Capture {
         fn drop(&mut self) {
+            log::debug!("audio: stopping ScreenCaptureKit capture stream");
             self.stop.store(true, Ordering::Release);
             unsafe {
                 getnotic_macos_stop_audio_stream();

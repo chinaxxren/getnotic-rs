@@ -1,7 +1,7 @@
 //! The meeting detail page in EchoMind's layout: the transcript, translation
 //! and bilingual modes, the Apple Notes style summary and the mind map.
 
-use getnotic_core::ActionStatus;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -16,9 +16,6 @@ use super::model::MeetingDoc;
 use super::official::Load;
 use crate::i18n::h_flex;
 use crate::ui::{self, Ico, echo};
-
-/// Index of 转录 in [`echo::DETAIL_TABS`]; 翻译 and 转录和翻译 follow it.
-pub(super) const TAB_TRANSCRIPT: usize = 0;
 
 impl MeetingsPage {
     /// Plain text and Markdown for the selected transcript or summary tab.
@@ -37,13 +34,79 @@ impl MeetingsPage {
                 };
                 transcript_tab_content(&turns, mode)
             }
-            3 => match &self.official.summary {
+            4 => match &self.official.summary {
                 Load::Loading | Load::Empty | Load::Failed(_) => None,
                 Load::Ready(markdown) => Some(summary_content(markdown)),
                 Load::Off => local_summary_content(doc),
             },
+            3 => {
+                let notes = match &self.official.manual_notes {
+                    Load::Ready(text) => text.clone(),
+                    Load::Empty => String::new(),
+                    _ => doc.notes.clone(),
+                };
+                Some((notes.clone(), notes))
+            }
             _ => None,
         }
+    }
+
+    pub(super) fn selected_search_segments(&self) -> Vec<String> {
+        let Some(doc) = self.doc.as_ref() else {
+            return Vec::new();
+        };
+        if self.tab == crate::state::MeetingTab::Review {
+            return Vec::new();
+        }
+        match self.shown_tab() {
+            mode @ 0..=2 => {
+                let turns = match &self.official.transcript {
+                    Load::Ready(items) if !items.is_empty() => server_turns(items),
+                    Load::Loading => return Vec::new(),
+                    _ => local_turns(doc),
+                };
+                transcript_search_segments(&turns, mode)
+            }
+            4 => match &self.official.summary {
+                Load::Ready(markdown) => markdown_visible_lines(markdown)
+                    .into_iter()
+                    .map(|(line, _, _, _)| line)
+                    .collect(),
+                Load::Loading | Load::Empty | Load::Failed(_) => Vec::new(),
+                Load::Off => local_summary_search_segments(doc),
+            },
+            3 => match &self.official.manual_notes {
+                Load::Ready(text) if !text.trim().is_empty() => vec![text.clone()],
+                Load::Empty => Vec::new(),
+                Load::Loading => Vec::new(),
+                _ if !doc.notes.trim().is_empty() => vec![doc.notes.clone()],
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        }
+    }
+
+    pub(super) fn render_manual_notes(
+        &self,
+        doc: &MeetingDoc,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let e = echo::echo(cx);
+        let notes = match &self.official.manual_notes {
+            Load::Ready(text) => text.as_str(),
+            Load::Empty => "",
+            _ => doc.notes.as_str(),
+        };
+        if notes.trim().is_empty() {
+            return empty("暂无手动笔记", cx);
+        }
+        div()
+            .w_full()
+            .text_size(px(15.))
+            .line_height(px(24.))
+            .text_color(e.transcript)
+            .child(notes.to_string())
+            .into_any_element()
     }
 
     /// 转录 / 翻译 / 转录和翻译: one block per speaker turn.
@@ -55,6 +118,7 @@ impl MeetingsPage {
     ) -> AnyElement {
         let e = echo::echo(cx);
         let mono = cx.theme().mono_font_family.clone();
+        self.find_anchors.borrow_mut().clear();
         // (start, speaker name, speaker color, text, translation) per turn.
         // An official meeting shows the server's transcript and translations,
         // as the web meeting page reads them (`/api/meetings/{id}/download`).
@@ -90,6 +154,7 @@ impl MeetingsPage {
                 cx,
             );
         }
+        let mut segment = 0;
         let items: Vec<AnyElement> = turns
             .into_iter()
             .enumerate()
@@ -98,9 +163,16 @@ impl MeetingsPage {
                 // there is one; 转录和翻译 shows it below.
                 let (primary, secondary) = match mode {
                     1 => (translated, None),
-                    2 if !translated.is_empty() => (text, Some(translated)),
+                    2 if !translated.trim().is_empty() => (text, Some(translated)),
                     _ => (text, None),
                 };
+                let primary_segment = segment;
+                segment += 1;
+                let secondary_segment = secondary.as_ref().map(|_| {
+                    let ix = segment;
+                    segment += 1;
+                    ix
+                });
                 v_flex()
                     .gap(px(2.))
                     .pb(px(10.))
@@ -135,20 +207,27 @@ impl MeetingsPage {
                     )
                     .child(
                         div()
+                            .id(("find-transcript", primary_segment))
                             .text_size(px(14.))
                             .line_height(px(21.))
                             .text_color(e.transcript)
-                            .child(primary),
+                            .anchor_scroll(self.find_anchor(primary_segment))
+                            .child(self.highlighted_find_text(&primary, primary_segment, cx)),
                     )
-                    .when_some(secondary, |this, translated| {
-                        this.child(
-                            div()
-                                .text_size(px(13.))
-                                .line_height(px(19.))
-                                .text_color(e.secondary)
-                                .child(translated),
-                        )
-                    })
+                    .when_some(
+                        secondary.zip(secondary_segment),
+                        |this, (translated, ix)| {
+                            this.child(
+                                div()
+                                    .id(("find-translation", ix))
+                                    .text_size(px(13.))
+                                    .line_height(px(19.))
+                                    .text_color(e.secondary)
+                                    .anchor_scroll(self.find_anchor(ix))
+                                    .child(self.highlighted_find_text(&translated, ix, cx)),
+                            )
+                        },
+                    )
                     .into_any_element()
             })
             .collect();
@@ -189,7 +268,7 @@ impl MeetingsPage {
             .into_any_element()
     }
 
-    /// 会议总结: 核心摘要, 决议事项 and 待办任务 with round checkboxes.
+    /// 笔记总结: 核心摘要, 决议事项 and 待办任务 with round checkboxes.
     pub(super) fn render_echo_summary(
         &self,
         doc: &MeetingDoc,
@@ -201,9 +280,9 @@ impl MeetingsPage {
         let official = match &self.official.summary {
             Load::Off => None,
             Load::Loading => Some(notice("正在生成总结…", cx)),
-            Load::Empty => Some(empty("会议总结尚未生成", cx)),
+            Load::Empty => Some(self.summary_empty_state(cx)),
             Load::Failed(message) => Some(notice_owned(format!("总结生成失败：{message}"), cx)),
-            Load::Ready(markdown) => Some(markdown_view(markdown, cx)),
+            Load::Ready(markdown) => Some(markdown_view(self, markdown, cx)),
         };
         if let Some(content) = official {
             return v_flex()
@@ -216,6 +295,7 @@ impl MeetingsPage {
         }
         let e = echo::echo(cx);
         let mono = cx.theme().mono_font_family.clone();
+        self.find_anchors.borrow_mut().clear();
         let mut brief: Vec<String> = doc.recap.clone();
         if brief.is_empty()
             && let Some(first) = doc
@@ -226,8 +306,8 @@ impl MeetingsPage {
         {
             brief.push(first.to_string());
         }
-        if brief.is_empty() && doc.decisions.is_empty() && doc.actions.is_empty() {
-            return empty("会议总结尚未生成", cx);
+        if brief.is_empty() && doc.decisions.is_empty() {
+            return self.summary_empty_state(cx);
         }
         let heading = |text: &'static str| {
             div()
@@ -244,71 +324,7 @@ impl MeetingsPage {
                 .border_t_1()
                 .border_color(e.border)
         };
-        let orange = echo::hex(0xFF9500);
-        let actions: Vec<AnyElement> = doc
-            .actions
-            .iter()
-            .enumerate()
-            .map(|(ix, action)| {
-                let done = matches!(action.status, ActionStatus::Done);
-                let id = action.id.clone();
-                let owner = action
-                    .owner_label
-                    .clone()
-                    .or_else(|| action.owner.clone())
-                    .unwrap_or_default();
-                h_flex()
-                    .id(("echo-action", ix))
-                    .gap(px(12.))
-                    .py(px(4.))
-                    .items_center()
-                    .cursor_pointer()
-                    .child(
-                        div()
-                            .size(px(16.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .border_1()
-                            .when(done, |this| {
-                                this.bg(orange).border_color(orange).child(ui::icon(
-                                    Ico::Check,
-                                    px(11.),
-                                    echo::hex(0xFFFFFF),
-                                ))
-                            })
-                            .when(!done, |this| this.border_color(e.control_border)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(14.))
-                            .when(done, |this| this.line_through().text_color(e.muted))
-                            .when(!done, |this| this.text_color(e.transcript))
-                            .child(action.text.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .font_family(mono.clone())
-                            .text_color(e.muted)
-                            .child(owner),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let status = if done {
-                            ActionStatus::Open
-                        } else {
-                            ActionStatus::Done
-                        };
-                        this.set_action_status(id.clone(), status, cx);
-                    }))
-                    .into_any_element()
-            })
-            .collect();
-
+        let brief_count = brief.len();
         v_flex()
             .gap(px(32.))
             .when(!brief.is_empty(), |this| {
@@ -316,20 +332,24 @@ impl MeetingsPage {
                     v_flex()
                         .gap(px(8.))
                         .child(heading(localized_heading("核心摘要", "Executive Brief")))
-                        .children(brief.into_iter().map(|point| {
+                        .children(brief.into_iter().enumerate().map(|(ix, point)| {
                             div()
+                                .id(("find-recap", ix))
                                 .text_size(px(15.))
                                 .line_height(px(25.))
                                 .text_color(e.transcript)
-                                .child(point)
+                                .anchor_scroll(self.find_anchor(ix))
+                                .child(self.highlighted_find_text(&point, ix, cx))
                         })),
                 )
             })
             .when(!doc.decisions.is_empty(), |this| {
+                let decision_offset = brief_count;
                 this.child(
                     section()
                         .child(heading(localized_heading("决议事项", "Key Decisions")))
-                        .children(doc.decisions.iter().map(|decision| {
+                        .children(doc.decisions.iter().enumerate().map(|(ix, decision)| {
+                            let segment = decision_offset + ix;
                             h_flex()
                                 .gap(px(8.))
                                 .items_start()
@@ -342,15 +362,45 @@ impl MeetingsPage {
                                         .text_color(e.muted)
                                         .child("•"),
                                 )
-                                .child(div().flex_1().min_w_0().child(decision.text.clone()))
+                                .child(
+                                    div()
+                                        .id(("find-decision", segment))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .anchor_scroll(self.find_anchor(segment))
+                                        .child(self.highlighted_find_text(
+                                            &decision.text,
+                                            segment,
+                                            cx,
+                                        )),
+                                )
                         })),
                 )
             })
-            .when(!actions.is_empty(), |this| {
+            .into_any_element()
+    }
+
+    fn summary_empty_state(&self, cx: &mut Context<Self>) -> AnyElement {
+        let e = echo::echo(cx);
+        v_flex()
+            .py(px(96.))
+            .items_center()
+            .gap(px(12.))
+            .child(ui::icon(Ico::FileText, px(32.), e.muted))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(e.muted)
+                    .child("笔记总结尚未生成"),
+            )
+            .when(self.can_open_summary_dialog(), |this| {
                 this.child(
-                    section()
-                        .child(heading(localized_heading("待办任务", "Action Checklist")))
-                        .child(v_flex().gap(px(8.)).children(actions)),
+                    Button::new("summary-empty-generate")
+                        .primary()
+                        .label(getnotic_i18n::tr("Generate summary"))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_summary_dialog(window, cx)),
+                        ),
                 )
             })
             .into_any_element()
@@ -430,51 +480,85 @@ fn mindmap_node(node: &MindmapNode, depth: usize, e: &echo::Echo) -> AnyElement 
 }
 
 /// A server summary in Markdown: headings, list items and paragraphs.
-fn markdown_view(markdown: &str, cx: &App) -> AnyElement {
+fn markdown_view(page: &MeetingsPage, markdown: &str, cx: &App) -> AnyElement {
     let e = echo::echo(cx);
+    page.find_anchors.borrow_mut().clear();
     v_flex()
         .gap(px(10.))
         .children(
-            markdown
-                .lines()
-                .map(str::trim_end)
-                .filter(|l| !l.trim().is_empty())
-                .map(|line| {
-                    let text = line.trim_start();
-                    if let Some(rest) = text.strip_prefix('#') {
-                        let level = 1 + rest.chars().take_while(|c| *c == '#').count();
-                        div()
-                            .pt(px(if level <= 2 { 12. } else { 6. }))
-                            .text_size(px(if level == 1 {
-                                18.
-                            } else if level == 2 {
-                                15.
-                            } else {
-                                14.
-                            }))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(e.text)
-                            .child(rest.trim_start_matches('#').trim().replace("**", ""))
-                    } else if let Some(item) =
-                        text.strip_prefix("- ").or_else(|| text.strip_prefix("* "))
-                    {
-                        let indent = line.chars().take_while(|c| c.is_whitespace()).count() / 2;
-                        div()
-                            .pl(px(12. + 16. * indent as f32))
-                            .text_size(px(14.))
-                            .line_height(px(22.))
-                            .text_color(e.transcript)
-                            .child(format!("• {}", item.replace("**", "")))
-                    } else {
-                        div()
-                            .text_size(px(14.))
-                            .line_height(px(23.))
-                            .text_color(e.transcript)
-                            .child(text.replace("**", ""))
-                    }
+            markdown_visible_lines(markdown)
+                .into_iter()
+                .enumerate()
+                .map(|(ix, (display, heading_level, indent, list_item))| {
+                    let heading = heading_level > 0;
+                    div()
+                        .id(("find-summary", ix))
+                        .pl(px(indent))
+                        .pt(px(if heading {
+                            if heading_level <= 2 { 12. } else { 6. }
+                        } else {
+                            0.
+                        }))
+                        .text_size(px(match heading_level {
+                            1 => 18.,
+                            2 => 15.,
+                            _ => 14.,
+                        }))
+                        .when(!heading, |this| {
+                            this.line_height(px(if list_item { 22. } else { 23. }))
+                        })
+                        .when(heading, |this| this.font_weight(FontWeight::SEMIBOLD))
+                        .text_color(if heading { e.text } else { e.transcript })
+                        .anchor_scroll(page.find_anchor(ix))
+                        .child(page.highlighted_find_text(&display, ix, cx))
                 }),
         )
         .into_any_element()
+}
+
+fn markdown_visible_lines(markdown: &str) -> Vec<(String, usize, f32, bool)> {
+    markdown
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            let text = line.trim_start();
+            if let Some(rest) = text.strip_prefix('#') {
+                let level = 1 + rest.chars().take_while(|ch| *ch == '#').count();
+                (
+                    rest.trim_start_matches('#').trim().replace("**", ""),
+                    level,
+                    0.,
+                    false,
+                )
+            } else if let Some(item) = text.strip_prefix("- ").or_else(|| text.strip_prefix("* ")) {
+                let indent = line.chars().take_while(|c| c.is_whitespace()).count() / 2;
+                (
+                    format!("• {}", item.replace("**", "")),
+                    0,
+                    12. + 16. * indent as f32,
+                    true,
+                )
+            } else {
+                (text.replace("**", ""), 0, 0., false)
+            }
+        })
+        .collect()
+}
+
+fn local_summary_search_segments(doc: &MeetingDoc) -> Vec<String> {
+    let mut segments = doc.recap.clone();
+    if segments.is_empty()
+        && let Some(first) = doc
+            .summary_body
+            .split("\n\n")
+            .map(str::trim)
+            .find(|p| !p.is_empty() && !p.starts_with('#'))
+    {
+        segments.push(first.to_string());
+    }
+    segments.extend(doc.decisions.iter().map(|decision| decision.text.clone()));
+    segments
 }
 
 fn notice(text: &'static str, cx: &App) -> AnyElement {
@@ -496,6 +580,40 @@ fn notice_owned(text: String, cx: &App) -> AnyElement {
 /// Appends one transcript row to a turn, with a space only between Latin text.
 /// (start, speaker name, speaker color, text, translation) for one turn.
 type Turn = (f64, gpui_kit::SharedString, usize, String, String);
+
+fn transcript_search_segments(turns: &[Turn], mode: usize) -> Vec<String> {
+    let mut segments = Vec::new();
+    for (_, _, _, original, translation) in turns {
+        match mode {
+            0 if !original.trim().is_empty() => segments.push(original.clone()),
+            1 if !translation.trim().is_empty() => segments.push(translation.clone()),
+            2 if !original.trim().is_empty() || !translation.trim().is_empty() => {
+                segments.push(original.clone());
+                if !translation.trim().is_empty() {
+                    segments.push(translation.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    segments
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::{Turn, transcript_search_segments};
+
+    #[test]
+    fn bilingual_search_segments_follow_rendered_rows_even_when_translation_is_missing() {
+        let turns: Vec<Turn> = vec![
+            (0., "A".into(), 0, String::new(), "译文".into()),
+            (1., "B".into(), 1, "原文".into(), String::new()),
+        ];
+        assert_eq!(transcript_search_segments(&turns, 2), ["", "译文", "原文"]);
+        assert_eq!(transcript_search_segments(&turns, 1), ["译文"]);
+        assert_eq!(transcript_search_segments(&turns, 0), ["原文"]);
+    }
+}
 
 fn transcript_tab_content(turns: &[Turn], mode: usize) -> Option<(String, String)> {
     let title = match mode {
@@ -572,29 +690,6 @@ fn local_summary_content(doc: &MeetingDoc) -> Option<(String, String)> {
             markdown.push_str(&format!("- {}\n", decision.text));
         }
         markdown.push('\n');
-    }
-    if !doc.actions.is_empty() {
-        markdown.push_str(&format!(
-            "## {}\n\n",
-            localized_heading("待办任务", "Action Checklist")
-        ));
-        for action in &doc.actions {
-            let done = if matches!(action.status, ActionStatus::Done) {
-                "x"
-            } else {
-                " "
-            };
-            let owner = action
-                .owner_label
-                .as_deref()
-                .or(action.owner.as_deref())
-                .filter(|owner| !owner.trim().is_empty());
-            if let Some(owner) = owner {
-                markdown.push_str(&format!("- [{done}] {} — {owner}\n", action.text));
-            } else {
-                markdown.push_str(&format!("- [{done}] {}\n", action.text));
-            }
-        }
     }
     (!markdown.is_empty()).then(|| summary_content(&markdown))
 }

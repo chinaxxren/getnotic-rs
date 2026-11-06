@@ -139,21 +139,6 @@ pub fn tools() -> Vec<Value> {
             }}),
         ),
         tool(
-            "list_people",
-            "List people the user meets, joined from calendar attendee names, speaker names applied in GetNotic, and action owners. Returns names, meeting counts, last meeting, and open-action counts in each direction. Email addresses are never returned.",
-            json!({"type": "object", "properties": {
-                "query": {"type": "string", "description": "Optional name substring."},
-                "limit": {"type": "integer", "description": "Maximum people (default 50, maximum 200)."},
-            }}),
-        ),
-        tool(
-            "get_person",
-            "One person's open commitments in both directions (what the user owes them and what they owe the user), recent decisions made in small meetings together, and shared meetings.",
-            json!({"type": "object", "properties": {
-                "person": {"type": "string", "description": "Person id from list_people, or a name."},
-            }, "required": ["person"]}),
-        ),
-        tool(
             "search_screen",
             "Search locally captured screen text and window titles. Returns text snippets and context metadata only; never pixels or encrypted file paths. Repeated captures of the same window and text count once. Requires the separate screen-memory permission.",
             json!({"type": "object", "properties": {
@@ -213,8 +198,6 @@ const MEETING_TOOLS: &[&str] = &[
     "search_meetings",
     "ask_library",
     "get_action_items",
-    "list_people",
-    "get_person",
 ];
 const SCREEN_TOOLS: &[&str] = &[
     "search_screen",
@@ -358,8 +341,6 @@ impl Provider {
                 )),
             },
             "get_action_items" => self.action_items(arguments),
-            "list_people" => self.list_people(arguments),
-            "get_person" => self.get_person(arguments),
             "search_screen" => self.search_screen(arguments),
             "get_timeline" => self.timeline(arguments),
             "get_recent_activity" => self.recent_activity(arguments),
@@ -590,47 +571,6 @@ impl Provider {
         }
         let entries = reports::action_entries(&self.session, &meetings, &filter, self.now());
         Ok(ToolResult::text(&reports::actions_json(&entries)))
-    }
-
-    fn list_people(&self, arguments: &Value) -> Result<ToolResult, ToolResult> {
-        let query = arguments.get("query").and_then(Value::as_str);
-        if query.is_some_and(|q| q.chars().count() > 120) {
-            return Err(ToolResult::error(
-                ToolErrorCode::InvalidArguments,
-                "\"query\" must be at most 120 characters.",
-            ));
-        }
-        let limit = bounded(arguments, "limit", 50, reports::MAXIMUM_ENTRIES as i64)? as usize;
-        let people = self.session.library.people().map_err(read_failure)?;
-        Ok(ToolResult::text(&swift_json::pretty(
-            &reports::person_summaries(&people, query, limit),
-            true,
-        )))
-    }
-
-    fn get_person(&self, arguments: &Value) -> Result<ToolResult, ToolResult> {
-        let needle = arguments
-            .get("person")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        if needle.is_empty() || needle.chars().count() > 120 {
-            return Err(ToolResult::error(
-                ToolErrorCode::InvalidArguments,
-                "get_person requires a \"person\" id or name of at most 120 characters.",
-            ));
-        }
-        let people = self.session.library.people().map_err(read_failure)?;
-        let Some(person) = reports::find_person(needle, &people) else {
-            return Err(ToolResult::error(
-                ToolErrorCode::MeetingNotFound,
-                &format!("No single person matches \"{needle}\". Use list_people to find ids."),
-            ));
-        };
-        Ok(ToolResult::text(&swift_json::pretty(
-            &reports::person_detail(person, self.now()),
-            true,
-        )))
     }
 
     fn search_screen(&self, arguments: &Value) -> Result<ToolResult, ToolResult> {

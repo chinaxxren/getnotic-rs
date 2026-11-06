@@ -1,7 +1,7 @@
 //! A fictional demo library for screenshots, UI development and tests
 //! (`Scripts/seed_demo_library.py --profile studio`, adapted to Linux and
 //! Windows apps): a small video studio's meetings, actions, day memory,
-//! digest, Ask conversations, people and projects, placed relative to `now`.
+//! digest and Ask conversations, placed relative to `now`.
 
 use std::fs;
 
@@ -9,7 +9,7 @@ use anyhow::{Context as _, Result, bail};
 use chrono::{DateTime, Duration, Local, NaiveTime, TimeZone as _, Utc};
 use uuid::Uuid;
 
-use crate::library::{Library, write_json};
+use crate::library::Library;
 use crate::model::*;
 use crate::paths::LibraryPaths;
 
@@ -1264,7 +1264,6 @@ pub fn seed(paths: &LibraryPaths, now: DateTime<Utc>) -> Result<()> {
     }
     let shot_ids = seed_activity(&library, &clock)?;
     seed_chats(&library, &clock, &shot_ids)?;
-    seed_people_and_projects(paths, &clock)?;
     seed_journals(&library, &clock, &seeded, &shot_ids)?;
     Ok(())
 }
@@ -1649,80 +1648,6 @@ fn seed_chats(library: &Library, clock: &Clock, shot_ids: &[i64]) -> Result<()> 
     for conversation in &conversations {
         library.save_conversation(conversation)?;
     }
-    Ok(())
-}
-
-fn seed_people_and_projects(paths: &LibraryPaths, clock: &Clock) -> Result<()> {
-    let curation = PeopleCuration {
-        version: 1,
-        names: [(
-            crate::people::person_id_for_name("Priya Nair"),
-            "Priya Nair".to_string(),
-        )]
-        .into_iter()
-        .collect(),
-        merges: Vec::new(),
-        hidden: vec![HiddenPerson {
-            id: crate::people::person_id_for_name("Lena Fischer"),
-            name: "Lena Fischer".into(),
-        }],
-    };
-    write_json(&paths.people_dir().join("curation.json"), &curation)?;
-    let created = whole_seconds(clock.at(When::Day(12, 9, 0)));
-    let laptop = TrackedProject {
-        id: Uuid::from_u128(0xccccccc1_0000_4000_8000_000000000001),
-        name: "Laptop refresh".into(),
-        other_names: vec!["Laptop".into()],
-        created_at: created,
-    };
-    let holiday = TrackedProject {
-        id: Uuid::from_u128(0xccccccc2_0000_4000_8000_000000000002),
-        name: "Holiday shoot".into(),
-        other_names: vec!["Holiday campaign".into()],
-        created_at: created,
-    };
-    let projects = ProjectCuration {
-        version: 1,
-        tracked: vec![laptop.clone(), holiday],
-        hidden_names: vec!["weekly".into()],
-    };
-    write_json(&paths.projects_dir().join("tracked.json"), &projects)?;
-    let date = |id: Uuid| {
-        clock.at(match id {
-            id if id == mid(21) => When::Ago(102),
-            id if id == mid(31) => When::Day(8, 13, 30),
-            _ => When::Day(14, 10, 30),
-        })
-    };
-    let point = |text: &str, id: Uuid, title: &str| ProjectPoint {
-        text: text.into(),
-        meeting_id: Some(crate::ids::uuid_upper(&id)),
-        meeting_title: Some(title.into()),
-        meeting_date: Some(
-            crate::time::local_day(date(id))
-                .format("%Y-%m-%d")
-                .to_string(),
-        ),
-    };
-    let summary = ProjectSummary {
-        project_id: format!("tracked:{}", crate::ids::uuid_upper(&laptop.id)),
-        overview: "The editors move to workstation laptops and sales to light laptops; the order waits for the vendor's business quote, due Thursday.".into(),
-        points: vec![
-            point("Exports take forty minutes on the old laptops, which drives the refresh.", mid(21), "Laptop refresh planning"),
-            point("Three of the old laptops are out of warranty.", mid(31), "Equipment budget review"),
-            point("The Q4 budget approved the refresh in principle, sized after the trade-in quote.", mid(36), "Budget review Q4"),
-        ],
-        open_questions: vec!["Does sales need anything more than a light laptop?".into()],
-        meeting_ids: [mid(21), mid(31), mid(36)].iter().map(crate::ids::uuid_upper).collect(),
-        evidence_fingerprint: crate::ids::fnv_hex("demo-laptop-refresh"),
-        generated_at: whole_seconds(clock.anchor - Duration::minutes(30)),
-        engine_name: ENGINE.into(),
-        location: "on this PC".into(),
-    };
-    crate::projects::write_project_summaries(
-        &paths.projects_dir().join("summaries.json"),
-        vec![summary],
-    )?;
     Ok(())
 }
 

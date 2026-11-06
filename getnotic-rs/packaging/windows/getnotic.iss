@@ -6,7 +6,7 @@
 ; It installs for the current user without administrator rights, into
 ; %LOCALAPPDATA%\Programs\GetNotic, so GetNotic can still replace its own
 ; files when an update is installed. It adds a Start menu shortcut carrying
-; the app id Windows notifications use (com.getnotic.GetNotic) and an entry
+; the app id Windows notifications use (com.getnotic.desktopapp) and an entry
 ; in Installed apps. Uninstalling keeps the library in %LOCALAPPDATA%\GetNotic.
 
 #ifndef AppVersion
@@ -22,7 +22,7 @@
   #error Pass /DIconFile=<path to getnotic.ico>
 #endif
 
-#define AppId "com.getnotic.GetNotic"
+#define AppId "com.getnotic.desktopapp"
 
 [Setup]
 AppId={{CFF062EB-30DC-4ED9-8586-AB0B54B52A85}

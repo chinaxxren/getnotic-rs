@@ -244,7 +244,7 @@ mod tests {
     #[test]
     fn mindmap_pdf_uses_the_tree_nodes_and_card_layout() {
         let root = MindmapNode {
-            text: "Project plan".into(),
+            text: "Meeting plan".into(),
             children: vec![MindmapNode {
                 text: "Timeline".into(),
                 children: vec![MindmapNode {
@@ -254,7 +254,7 @@ mod tests {
             }],
         };
         let source = mindmap_to_typst(&root, 0, 0);
-        assert!(source.contains("Project plan"));
+        assert!(source.contains("Meeting plan"));
         assert!(source.contains("Timeline"));
         assert!(source.contains("Launch Friday"));
         assert!(source.contains("#block(width: 100%"));

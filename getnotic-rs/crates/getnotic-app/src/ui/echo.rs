@@ -2,7 +2,7 @@
 //! These pages share the surface and text tokens from [`crate::theme`] with
 //! settings while retaining their own control styling.
 
-use getnotic_core::settings::AppTheme;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Div, ElementId, Entity, Hsla, InteractiveElement as _, ParentElement as _, Stateful,
     StatefulInteractiveElement as _, Styled as _, div, px, rgb,
@@ -23,7 +23,7 @@ pub struct Echo {
     pub header: Hsla,
     /// Header, notes and table borders.
     pub border: Hsla,
-    /// Cards on a page: the notes box and the restore pill.
+    /// Compact elevated controls and restore pill.
     pub card: Hsla,
     pub sidebar: Hsla,
     pub sidebar_border: Hsla,
@@ -151,14 +151,15 @@ pub fn switch(id: impl Into<ElementId>, on: bool, echo: &Echo) -> Stateful<Div> 
 /// Height of [`segmented`].
 pub const SEGMENTED_HEIGHT: gpui_kit::Pixels = metric::CONTROL_HEIGHT;
 /// Approximate width of [`segmented`] with [`DETAIL_TABS`], for centering it.
-pub const DETAIL_TABS_WIDTH: gpui_kit::Pixels = px(440.);
+pub const DETAIL_TABS_WIDTH: gpui_kit::Pixels = px(520.);
 
 /// The meeting detail tabs; a divider follows 转录和翻译.
-pub const DETAIL_TABS: [(&str, Ico); 5] = [
+pub const DETAIL_TABS: [(&str, Ico); 6] = [
     ("转录", Ico::MessageSquare),
     ("翻译", Ico::Languages),
     ("转录和翻译", Ico::Layers),
-    ("会议总结", Ico::FileText),
+    ("手动笔记", Ico::PenLine),
+    ("笔记总结", Ico::FileText),
     ("思维导图", Ico::Network),
 ];
 
@@ -231,44 +232,26 @@ pub fn segmented(
 }
 
 /// The appearance and desktop island buttons at the right of every header.
-pub fn utilities(data: &Entity<AppData>, cx: &App) -> Div {
+pub fn utilities(data: &Entity<AppData>, show_recording_panel: bool, cx: &App) -> Div {
     let echo = echo(cx);
-    let dark = cx.lb().dark;
-    let appearance = data.clone();
     let island = data.clone();
     h_flex()
         .items_center()
         .gap(px(4.))
         .pl(px(8.))
-        .border_l_1()
-        .border_color(echo.border)
-        .child(
-            icon_button(
-                "toggle-appearance",
-                if dark { Ico::Sun } else { Ico::Moon },
-                echo.muted,
-                &echo,
+        .when(show_recording_panel, |this| {
+            this.child(
+                icon_button("desktop-island", Ico::Sparkles, echo.accent, &echo).on_click(
+                    move |_, _, cx| {
+                        if island.read(cx).recording.is_active() {
+                            getnotic_platform::toggle_recording_panel();
+                        } else {
+                            island.update(cx, |data, cx| {
+                                data.show_message("请先开始实时转录", cx);
+                            });
+                        }
+                    },
+                ),
             )
-            .on_click(move |_, _, cx| {
-                appearance.update(cx, |data, cx| {
-                    data.update_settings(
-                        |settings| {
-                            settings.app_theme = if dark {
-                                AppTheme::Light
-                            } else {
-                                AppTheme::Dark
-                            };
-                        },
-                        cx,
-                    )
-                })
-            }),
-        )
-        .child(
-            icon_button("desktop-island", Ico::Sparkles, echo.accent, &echo).on_click(
-                move |_, _, cx| {
-                    island.update(cx, |data, cx| data.show_message("桌面悬浮胶囊暂不可用", cx))
-                },
-            ),
-        )
+        })
 }

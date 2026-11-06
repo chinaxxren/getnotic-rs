@@ -346,34 +346,5 @@ fn asks_and_drafts_with_the_real_model() {
         .into_iter()
         .find(|m| m.title == "Customer call - Northwind")
         .expect("fixture meeting");
-    let started = Instant::now();
-    match getnotic_ai::follow_up::generate(&think, &library, &meeting) {
-        Ok(draft) => eprintln!(
-            "follow-up in {:.1}s:\nSubject: {}\n{}",
-            started.elapsed().as_secs_f64(),
-            draft.subject,
-            draft.body
-        ),
-        Err(err) => eprintln!("follow-up failed: {err:#}"),
-    }
-
-    if let Some(project) = library
-        .projects()
-        .unwrap()
-        .into_iter()
-        .find(|p| !p.meetings.is_empty())
-    {
-        let started = Instant::now();
-        match getnotic_ai::project_status::generate(&think, &library, &project) {
-            Ok(summary) => eprintln!(
-                "project {:?} in {:.1}s: {}\n{:#?}",
-                project.name,
-                started.elapsed().as_secs_f64(),
-                summary.overview,
-                summary.points
-            ),
-            Err(err) => eprintln!("project status failed: {err:#}"),
-        }
-    }
     runtime.shutdown();
 }

@@ -2,7 +2,6 @@
 //! Notes and Review tabs (the Transcript tab is in `transcript.rs`).
 
 use crate::i18n::h_flex;
-use getnotic_core::ActionStatus;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -15,16 +14,16 @@ use gpui_kit::{
 };
 
 use super::MeetingsPage;
-use super::dialogs::{CorrectionSheet, NameSpeakerSheet};
-use super::model::{self, MeetingAction, MeetingDoc};
+use super::dialogs::NameSpeakerSheet;
+use super::model::{self, MeetingDoc};
 use crate::state::{MeetingTab, ProcessingStage};
 use crate::theme::{LbThemeExt as _, metric, ty};
-use crate::ui::{self, Ico, action_row};
+use crate::ui::{self, Ico};
 
 impl MeetingsPage {
     pub(super) fn render_detail(
         &mut self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(doc) = self
@@ -64,19 +63,19 @@ impl MeetingsPage {
             };
         };
 
-        let _ = window;
         let e = crate::ui::echo::echo(cx);
         let lb = cx.lb().clone();
-        let show_find = self.find.open;
+        let show_find = self.find.open && self.tab != MeetingTab::Review && self.shown_tab() <= 4;
         let on_transcript = self.tab != MeetingTab::Review && self.shown_tab() <= 2;
-        // EchoMind: 转录 / 翻译 / 转录和翻译 (0–2), 会议总结 (3), 思维导图 (4).
+        // EchoMind: transcript modes (0–2), manual notes (3), summary (4), mind map (5).
         // Review Speakers still opens GetNotic's speaker review.
         // 思维导图 fills the whole content area instead of scrolling with the page.
-        let mindmap_tab = self.tab != MeetingTab::Review && self.shown_tab() == 4;
+        let mindmap_tab = self.tab != MeetingTab::Review && self.shown_tab() == 5;
         let body: AnyElement = match (self.tab, self.shown_tab()) {
             (MeetingTab::Review, _) => self.render_review(&doc, cx),
             (_, mode @ 0..=2) => self.render_echo_transcript(&doc, mode, cx),
-            (_, 3) => self.render_echo_summary(&doc, cx),
+            (_, 3) => self.render_manual_notes(&doc, cx),
+            (_, 4) => self.render_echo_summary(&doc, cx),
             _ => self.render_echo_mindmap(cx),
         };
         // Absolute inside the flex slot, so the scroll area fills what the
@@ -99,7 +98,9 @@ impl MeetingsPage {
                 .top_0()
                 .left_0()
                 .size_full()
-                .overflow_y_scrollbar()
+                .overflow_y_scroll()
+                .track_scroll(&self.detail_scroll)
+                .vertical_scrollbar(&self.detail_scroll)
                 .child(
                     v_flex()
                         .w_full()
@@ -113,7 +114,7 @@ impl MeetingsPage {
                 .into_any_element()
         };
 
-        v_flex()
+        let detail = v_flex()
             .size_full()
             .bg(e.page_detail)
             .when(show_find, |this| {
@@ -139,7 +140,19 @@ impl MeetingsPage {
                         ),
                 )
             })
-            .into_any_element()
+            .into_any_element();
+        if self.ask_ai.is_expanded() {
+            if let Some(panel) = self.ask_ai.render(cx) {
+                return panel;
+            }
+        } else if let Some(panel) = self.ask_ai.render(cx) {
+            return h_flex()
+                .size_full()
+                .child(detail)
+                .child(panel)
+                .into_any_element();
+        }
+        detail
     }
 
     fn render_audio_bar(&self, doc: &MeetingDoc, cx: &mut Context<Self>) -> impl IntoElement {
@@ -409,181 +422,6 @@ impl MeetingsPage {
         out
     }
 
-    pub(super) fn render_action_items(
-        &self,
-        doc: &MeetingDoc,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let lb = cx.lb().clone();
-        let content: AnyElement = if doc.actions.is_empty() {
-            empty_row(
-                getnotic_i18n::tr("No action items were extracted from this meeting."),
-                cx,
-            )
-        } else {
-            let count = doc.actions.len();
-            v_flex()
-                .children(doc.actions.iter().enumerate().map(|(ix, action)| {
-                    let row = self.render_action(ix, action, doc, cx);
-                    v_flex()
-                        .child(row)
-                        .when(ix + 1 < count, |this| {
-                            this.child(div().h(px(1.)).bg(lb.separator))
-                        })
-                        .into_any_element()
-                }))
-                .into_any_element()
-        };
-        card(getnotic_i18n::tr("Action Items"), content, cx)
-    }
-
-    fn render_action(
-        &self,
-        ix: usize,
-        action: &MeetingAction,
-        doc: &MeetingDoc,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let lb = cx.lb().clone();
-        let done = action.status == ActionStatus::Done;
-        let toggle_id = action.id.clone();
-        let toggle = action_row::status_toggle(
-            ("action-toggle", ix),
-            action.status,
-            false,
-            {
-                let page = cx.entity().downgrade();
-                move |_, cx| {
-                    let id = toggle_id.clone();
-                    let _ = page.update(cx, |this, cx| {
-                        this.set_action_status(
-                            id,
-                            if done {
-                                ActionStatus::Open
-                            } else {
-                                ActionStatus::Done
-                            },
-                            cx,
-                        )
-                    });
-                }
-            },
-            cx,
-        );
-        let mut meta: Vec<AnyElement> = Vec::new();
-        let owner_text = action
-            .owner_label
-            .clone()
-            .unwrap_or_else(|| getnotic_i18n::tr("Owner unclear").into());
-        let owner_color = if action.owner_label.is_some() {
-            lb.text_secondary
-        } else {
-            lb.attention_text
-        };
-        let correct_page = cx.entity().downgrade();
-        let correct_action = action.clone();
-        meta.push(
-            div()
-                .id(("action-owner", ix))
-                .text_size(ty::SECONDARY)
-                .text_color(owner_color)
-                .cursor_pointer()
-                .hover(|s| s.underline())
-                .child(owner_text)
-                .on_click(move |_, window, cx| {
-                    let action = correct_action.clone();
-                    let _ = correct_page
-                        .update(cx, |this, cx| this.open_correction(action, window, cx));
-                })
-                .into_any_element(),
-        );
-        if let Some(due) = action.due.clone() {
-            let label: gpui_kit::SharedString = action
-                .due_label
-                .clone()
-                .unwrap_or_else(|| due.clone())
-                .into();
-            meta.push(
-                action_row::due_chip(due, false, cx)
-                    .id(("action-due", ix))
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx)
-                    })
-                    .into_any_element(),
-            );
-        }
-        if let Some(citation) = action.citation.clone() {
-            let start = citation.start;
-            let page = cx.entity().downgrade();
-            meta.push(
-                action_row::evidence_pill(
-                    ("action-evidence", ix),
-                    start,
-                    Some(citation.excerpt.into()),
-                    move |_, cx| {
-                        let _ = page.update(cx, |this, cx| this.show_evidence(start, cx));
-                    },
-                    cx,
-                )
-                .into_any_element(),
-            );
-        }
-        let status = action.status;
-        let menu_page = cx.entity().downgrade();
-        let menu_action = action.clone();
-        let menu = action_row::options_menu(("action-menu", ix), move |menu, _, _| {
-            let mut menu = menu;
-            for option in [
-                ActionStatus::Open,
-                ActionStatus::Done,
-                ActionStatus::Deferred,
-            ] {
-                let page = menu_page.clone();
-                let id = menu_action.id.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(getnotic_i18n::tr(option.label()))
-                        .checked(option == status)
-                        .on_click(move |_, _, cx| {
-                            let id = id.clone();
-                            let _ =
-                                page.update(cx, |this, cx| this.set_action_status(id, option, cx));
-                        }),
-                );
-            }
-            let page = menu_page.clone();
-            let action = menu_action.clone();
-            menu.separator().item(
-                PopupMenuItem::new(getnotic_i18n::tr("Correct owner or due date")).on_click(
-                    move |_, window, cx| {
-                        let action = action.clone();
-                        let _ =
-                            page.update(cx, |this, cx| this.open_correction(action, window, cx));
-                    },
-                ),
-            )
-        });
-        let _ = doc;
-        action_row::action_row(toggle, action.text.clone(), done, meta, None, menu, cx)
-            .into_any_element()
-    }
-
-    fn open_correction(
-        &mut self,
-        action: MeetingAction,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(doc) = self.doc.clone() else { return };
-        CorrectionSheet::open(
-            self.data.clone(),
-            doc.meeting.clone(),
-            action,
-            &doc.review,
-            window,
-            cx,
-        );
-    }
-
     // --------------------------------------------------------------- review
 
     fn render_review(&mut self, doc: &MeetingDoc, cx: &mut Context<Self>) -> AnyElement {
@@ -641,10 +479,7 @@ impl MeetingsPage {
                                                 .child(speaker.name.clone()),
                                         ),
                                 )
-                                .child(div().text_size(ty::SECONDARY).text_color(lb.text_secondary).child(speaker.status()))
-                                .when(speaker.action_count > 0, |this| {
-                                    this.child(div().text_size(ty::SECONDARY).text_color(lb.text_secondary).child(crate::ui::text::paragraph(getnotic_i18n::format("Linked actions: {count}", &[("count", speaker.action_count.to_string())]))))
-                                }),
+                                .child(div().text_size(ty::SECONDARY).text_color(lb.text_secondary).child(speaker.status())),
                         )
                         .child(
                             h_flex()
@@ -774,7 +609,11 @@ impl MeetingsPage {
 
         v_flex()
             .gap(metric::SECTION_SPACING)
-            .child(card(getnotic_i18n::tr("Review Speakers"), v_flex().gap(px(8.)).children(speaker_rows), cx))
+            .child(card(
+                getnotic_i18n::tr("Review Speakers"),
+                v_flex().gap(px(8.)).children(speaker_rows),
+                cx,
+            ))
             .child(
                 v_flex()
                     .gap(px(8.))
@@ -786,10 +625,18 @@ impl MeetingsPage {
                             .font_weight(FontWeight::BOLD)
                             .text_color(lb.text)
                             .child(ui::icon(Ico::UserRoundCheck, px(16.), lb.accent_text))
-                            .child(crate::ui::text::paragraph(getnotic_i18n::tr("2. Review action owners"))),
+                            .child(crate::ui::text::paragraph(getnotic_i18n::tr(
+                                "2. Review Speakers",
+                            ))),
                     )
-                    .child(div().text_size(ty::BODY).text_color(lb.text_secondary).child(crate::ui::text::paragraph(getnotic_i18n::tr("All actions from this meeting. Only yours appear in My actions. Choose an owner to correct it, or a timestamp to check the source."))))
-                    .child(self.render_action_items(doc, cx)),
+                    .child(
+                        div()
+                            .text_size(ty::BODY)
+                            .text_color(lb.text_secondary)
+                            .child(crate::ui::text::paragraph(getnotic_i18n::tr(
+                                "Review and confirm the speakers in this meeting.",
+                            ))),
+                    ),
             )
             .child(card(getnotic_i18n::tr("Refresh Notes"), refresh, cx))
             .into_any_element()
@@ -840,13 +687,4 @@ pub(super) fn card(
     cx: &mut Context<MeetingsPage>,
 ) -> AnyElement {
     ui::section(title, v_flex().gap(px(8.)).child(content), cx).into_any_element()
-}
-
-fn empty_row(text: &'static str, cx: &mut Context<MeetingsPage>) -> AnyElement {
-    div()
-        .py(px(6.))
-        .text_size(ty::BODY)
-        .text_color(cx.lb().text_secondary)
-        .child(text)
-        .into_any_element()
 }

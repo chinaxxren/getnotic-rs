@@ -1,13 +1,10 @@
-//! Action items and people for the CLI and MCP (`ActionItemsReport.swift`,
-//! `PeopleReport.swift`). Owners and names only; email addresses never
-//! appear.
+//! Action item reports for the CLI and MCP (`ActionItemsReport.swift`).
 
 use std::collections::HashSet;
 
 use chrono::{DateTime, Utc};
 use getnotic_core::actions::{attention_sorted, cluster_threads};
-use getnotic_core::people::normalized;
-use getnotic_core::{ActionStatus, ActionThread, Meeting, PersonProfile};
+use getnotic_core::{ActionStatus, ActionThread, Meeting};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -223,159 +220,6 @@ pub fn actions_table(entries: &[ActionEntry]) -> String {
         })
         .collect();
     render_table(&["Status", "Due", "Owner", "Action", "Meeting"], &rows)
-}
-
-// ------------------------------------------------------------------ people
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct PersonSummary {
-    pub id: String,
-    pub name: String,
-    pub other_names: Vec<String>,
-    pub meeting_count: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_met: Option<String>,
-    pub you_owe: usize,
-    pub they_owe: usize,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct DecisionEntry {
-    pub text: String,
-    pub meeting_id: String,
-    pub meeting_title: String,
-    pub date: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct PersonDetail {
-    pub id: String,
-    pub name: String,
-    pub other_names: Vec<String>,
-    pub you_owe: Vec<ActionEntry>,
-    pub they_owe: Vec<ActionEntry>,
-    pub decisions: Vec<DecisionEntry>,
-    pub meetings: Vec<MeetingRefEntry>,
-}
-
-/// Person ID, exact name, then a unique case-insensitive substring.
-pub fn find_person<'a>(needle: &str, people: &'a [PersonProfile]) -> Option<&'a PersonProfile> {
-    let trimmed = needle.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Some(person) = people.iter().find(|p| p.id == trimmed) {
-        return Some(person);
-    }
-    let key = normalized(trimmed);
-    let names = |p: &PersonProfile| {
-        std::iter::once(p.name.clone())
-            .chain(p.other_names.clone())
-            .collect::<Vec<_>>()
-    };
-    let exact: Vec<&PersonProfile> = people
-        .iter()
-        .filter(|p| names(p).iter().any(|n| normalized(n) == key))
-        .collect();
-    if exact.len() == 1 {
-        return Some(exact[0]);
-    }
-    let lowered = trimmed.to_lowercase();
-    let partial: Vec<&PersonProfile> = people
-        .iter()
-        .filter(|p| names(p).iter().any(|n| n.to_lowercase().contains(&lowered)))
-        .collect();
-    (partial.len() == 1).then(|| partial[0])
-}
-
-pub fn person_summaries(
-    people: &[PersonProfile],
-    query: Option<&str>,
-    limit: usize,
-) -> Vec<PersonSummary> {
-    let needle = query.map(str::trim).unwrap_or("").to_lowercase();
-    people
-        .iter()
-        .filter(|p| {
-            needle.is_empty()
-                || std::iter::once(&p.name)
-                    .chain(&p.other_names)
-                    .any(|n| n.to_lowercase().contains(&needle))
-        })
-        .take(limit.clamp(1, MAXIMUM_ENTRIES))
-        .map(|p| PersonSummary {
-            id: p.id.clone(),
-            name: p.name.clone(),
-            other_names: p.other_names.clone(),
-            meeting_count: p.meeting_count(),
-            last_met: p.last_met().map(iso8601),
-            you_owe: p.my_actions.len(),
-            they_owe: p.their_actions.len(),
-        })
-        .collect()
-}
-
-pub fn person_detail(person: &PersonProfile, now: DateTime<Utc>) -> PersonDetail {
-    PersonDetail {
-        id: person.id.clone(),
-        name: person.name.clone(),
-        other_names: person.other_names.clone(),
-        you_owe: person
-            .my_actions
-            .iter()
-            .map(|t| action_entry(t, now))
-            .collect(),
-        they_owe: person
-            .their_actions
-            .iter()
-            .map(|t| action_entry(t, now))
-            .collect(),
-        decisions: person
-            .decisions
-            .iter()
-            .map(|(meeting, decision)| DecisionEntry {
-                text: decision.text.clone(),
-                meeting_id: short_uuid(&meeting.id),
-                meeting_title: meeting.title.clone(),
-                date: iso8601(meeting.started_at),
-            })
-            .collect(),
-        meetings: person
-            .meetings
-            .iter()
-            .take(20)
-            .map(|m| MeetingRefEntry {
-                id: short_uuid(&m.id),
-                title: m.title.clone(),
-                date: iso8601(m.started_at),
-            })
-            .collect(),
-    }
-}
-
-pub fn people_table(summaries: &[PersonSummary]) -> String {
-    if summaries.is_empty() {
-        return "(no people)".into();
-    }
-    let rows: Vec<Vec<String>> = summaries
-        .iter()
-        .map(|s| {
-            vec![
-                s.name.clone(),
-                s.meeting_count.to_string(),
-                s.last_met
-                    .as_ref()
-                    .map(|d| d.chars().take(10).collect())
-                    .unwrap_or_default(),
-                s.you_owe.to_string(),
-                s.they_owe.to_string(),
-            ]
-        })
-        .collect();
-    render_table(
-        &["Name", "Meetings", "Last met", "You owe", "They owe"],
-        &rows,
-    )
 }
 
 #[cfg(test)]

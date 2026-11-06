@@ -299,7 +299,7 @@ mod tests {
     fn desktop_entry_quotes_the_executable() {
         let entry = linux_desktop_entry(Path::new("/opt/GetNotic/getnotic"));
         assert!(entry.contains("\nExec=/opt/GetNotic/getnotic --autostart\n"));
-        assert!(entry.contains("\nIcon=com.getnotic.GetNotic\n"));
+        assert!(entry.contains("\nIcon=com.getnotic.desktopapp\n"));
         let entry = linux_desktop_entry(Path::new("/home/a b/100%/lokal$bot"));
         assert!(
             entry.contains(r#"Exec="/home/a b/100%%/lokal\$bot" --autostart"#),

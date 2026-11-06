@@ -31,7 +31,7 @@ export HOME="$WORK/home"
 unset XDG_DATA_HOME XDG_BIN_HOME XDG_CONFIG_HOME
 BIN="$HOME/.local/bin"
 DATA="$HOME/.local/share"
-ICON="$DATA/icons/hicolor/48x48/apps/com.getnotic.GetNotic.png"
+ICON="$DATA/icons/hicolor/48x48/apps/com.getnotic.desktopapp.png"
 LOG="$WORK/library/logs/getnotic.log"
 
 tar -xzf "$INSTALLED_ARCHIVE" -C "$WORK"
@@ -126,7 +126,7 @@ for binary in getnotic getnotic-cli; do
   cmp "$BIN/$binary" "$WORK/expected/$(name_of "$UPDATE_ARCHIVE")/$binary"
 done
 [ -f "$ICON" ] || { echo "the desktop icons were not refreshed" >&2; exit 1; }
-grep -q "^Exec=$BIN/getnotic" "$DATA/applications/com.getnotic.GetNotic.desktop"
+grep -q "^Exec=$BIN/getnotic" "$DATA/applications/com.getnotic.desktopapp.desktop"
 for leftover in "$BIN"/*.old "$BIN"/*.new; do
   if [ -e "$leftover" ]; then
     echo "update leftover remains: $leftover" >&2

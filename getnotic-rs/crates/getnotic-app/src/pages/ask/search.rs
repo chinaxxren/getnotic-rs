@@ -1,12 +1,11 @@
-//! Keyword results for Ask and Quick Recall (`RecallSearch`): meeting hits
-//! grouped by meeting, then screen moments. Runs on a background thread.
+//! Keyword results for Ask and Quick Recall: meeting hits and screen moments.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
 use chrono::{DateTime, Utc};
-use getnotic_core::search::{DocKind, SearchQuery};
+use getnotic_core::search::{DocKind, MatchMode, SearchQuery};
 use getnotic_core::{Library, Meeting, ScreenMoment};
 use uuid::Uuid;
 
@@ -14,43 +13,12 @@ use uuid::Uuid;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
     pub kind: DocKind,
-    /// Transcript time for segment hits.
     pub start: Option<f64>,
     pub speaker: Option<String>,
-    /// Snippet with «matched» words.
     pub snippet: String,
 }
 
 impl Hit {
-    /// "Title", "Summary", "Your notes", "Outcome" or "▶ 00:12:04 · Maya".
-    pub fn kind_label(&self) -> String {
-        match self.kind {
-            DocKind::Title => getnotic_i18n::tr("Title").into(),
-            DocKind::Summary => getnotic_i18n::tr("Summary").into(),
-            DocKind::Notes => getnotic_i18n::tr("Your notes").into(),
-            DocKind::Outcome => getnotic_i18n::tr("Outcome").into(),
-            DocKind::Segment => {
-                let stamp = getnotic_core::time::stamp(self.start.unwrap_or(0.0));
-                match self
-                    .speaker
-                    .as_deref()
-                    .map(speaker_label)
-                    .filter(|s| !s.is_empty())
-                {
-                    Some(speaker) => getnotic_i18n::format(
-                        "▶ {stamp} · {speaker}",
-                        &[
-                            ("stamp", stamp.to_string()),
-                            ("speaker", speaker.to_string()),
-                        ],
-                    ),
-                    None => format!("▶ {stamp}"),
-                }
-            }
-        }
-    }
-
-    /// Quick Recall's kind word: "Transcript", "Your notes", "Summary".
     pub fn recall_kind(&self) -> &'static str {
         match self.kind {
             DocKind::Segment => getnotic_i18n::tr("Transcript"),
@@ -61,13 +29,12 @@ impl Hit {
         }
     }
 
-    /// Where opening this hit lands: a transcript moment, or `None` for the summary.
     pub fn moment(&self) -> Option<f64> {
         (self.kind == DocKind::Segment).then(|| self.start.unwrap_or(0.0))
     }
 }
 
-/// All matches in one meeting; `hits[0]` is the best one.
+/// One meeting and its matching documents.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeetingGroup {
     pub meeting: Meeting,
@@ -82,54 +49,11 @@ pub struct ScreenResult {
     pub captures: usize,
 }
 
-/// Result-type filter (`AskFacet`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Facet {
-    #[default]
-    All,
-    Transcripts,
-    Summaries,
-    Notes,
-    Outcomes,
-    Screen,
-}
-
-impl Facet {
-    pub const ALL: [Facet; 6] = [
-        Facet::All,
-        Facet::Transcripts,
-        Facet::Summaries,
-        Facet::Notes,
-        Facet::Outcomes,
-        Facet::Screen,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Facet::All => getnotic_i18n::tr("All"),
-            Facet::Transcripts => getnotic_i18n::tr("Transcripts"),
-            Facet::Summaries => getnotic_i18n::tr("Summaries"),
-            Facet::Notes => getnotic_i18n::tr("Notes"),
-            Facet::Outcomes => getnotic_i18n::tr("Outcomes"),
-            Facet::Screen => getnotic_i18n::tr("Screen"),
-        }
-    }
-
-    fn kinds(self) -> Option<Vec<DocKind>> {
-        match self {
-            Facet::All | Facet::Screen => None,
-            Facet::Transcripts => Some(vec![DocKind::Segment]),
-            Facet::Summaries => Some(vec![DocKind::Summary]),
-            Facet::Notes => Some(vec![DocKind::Notes]),
-            Facet::Outcomes => Some(vec![DocKind::Outcome]),
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct Query {
     pub text: String,
-    pub facet: Facet,
+    /// Ask searches transcript passages only; Quick Recall keeps its broader search.
+    pub transcripts_only: bool,
     pub meetings: bool,
     pub screen: bool,
     pub meeting_ids: Option<Vec<Uuid>>,
@@ -174,17 +98,17 @@ pub fn run(library: &Library, meetings: &[Meeting], query: &Query) -> Results {
     if text.is_empty() {
         return results;
     }
-    if query.meetings && query.facet != Facet::Screen {
+    if query.meetings {
         ensure_indexed(library);
         let search = SearchQuery {
             text: text.to_string(),
-            kinds: query.facet.kinds(),
+            kinds: query.transcripts_only.then_some(vec![DocKind::Segment]),
             meeting_ids: query.meeting_ids.clone(),
             since: query.since,
             until: query.until,
             limit: 300,
         };
-        match library.search(&search) {
+        match library.search_with_mode(&search, MatchMode::All) {
             Ok(hits) => {
                 let mut order: Vec<Uuid> = Vec::new();
                 let mut seen: HashSet<Uuid> = HashSet::new();
@@ -200,11 +124,65 @@ pub fn run(library: &Library, meetings: &[Meeting], query: &Query) -> Results {
                         snippet: hit.snippet,
                     });
                 }
+                if !query.transcripts_only {
+                    let needle = text.to_lowercase();
+                    let title_matches = meetings.iter().filter(|meeting| {
+                        query
+                            .meeting_ids
+                            .as_ref()
+                            .is_none_or(|ids| ids.contains(&meeting.id))
+                            && query.since.is_none_or(|since| meeting.started_at >= since)
+                            && query.until.is_none_or(|until| meeting.started_at < until)
+                            && (meeting.display_title().to_lowercase().contains(&needle)
+                                || meeting.app_name.to_lowercase().contains(&needle))
+                    });
+                    for meeting in title_matches {
+                        if seen.insert(meeting.id) {
+                            order.push(meeting.id);
+                        }
+                        grouped.entry(meeting.id).or_default().push(Hit {
+                            kind: DocKind::Title,
+                            start: None,
+                            speaker: None,
+                            snippet: meeting.display_title(),
+                        });
+                    }
+                    let matching_ids = library.matching_meeting_ids(text).unwrap_or_default();
+                    for meeting in meetings.iter().filter(|meeting| {
+                        matching_ids.contains(&meeting.id)
+                            && query
+                                .meeting_ids
+                                .as_ref()
+                                .is_none_or(|ids| ids.contains(&meeting.id))
+                            && query.since.is_none_or(|since| meeting.started_at >= since)
+                            && query.until.is_none_or(|until| meeting.started_at < until)
+                    }) {
+                        if seen.insert(meeting.id) {
+                            order.push(meeting.id);
+                        }
+                        grouped.entry(meeting.id).or_default().push(Hit {
+                            kind: DocKind::Segment,
+                            start: None,
+                            speaker: None,
+                            snippet: text.to_string(),
+                        });
+                    }
+                }
                 for id in order {
                     let Some(meeting) = meetings.iter().find(|m| m.id == id) else {
                         continue;
                     };
                     let hits = grouped.remove(&id).unwrap_or_default();
+                    let hits: Vec<_> = if query.transcripts_only {
+                        hits.into_iter()
+                            .filter(|hit| hit.kind == DocKind::Segment)
+                            .collect()
+                    } else {
+                        hits
+                    };
+                    if hits.is_empty() {
+                        continue;
+                    }
                     results.meetings.push(MeetingGroup {
                         meeting: meeting.clone(),
                         hits,
@@ -218,8 +196,7 @@ pub fn run(library: &Library, meetings: &[Meeting], query: &Query) -> Results {
             results.truncated = true;
         }
     }
-    let screen_facet = matches!(query.facet, Facet::All | Facet::Screen);
-    if query.screen && screen_facet && query.meeting_ids.is_none() {
+    if !query.transcripts_only && query.screen && query.meeting_ids.is_none() {
         match library.search_screen_hits(text, None, None, query.limit.max(1)) {
             Ok(hits) => {
                 results.screens = hits
@@ -240,89 +217,9 @@ pub fn run(library: &Library, meetings: &[Meeting], query: &Query) -> Results {
 }
 
 /// `SpeakerDisplayName.label`: "Them" reads as "Other speaker", "Them 2" as "Speaker 2".
-pub fn speaker_label(name: &str) -> String {
-    let trimmed = name.trim();
-    let lower = trimmed.to_lowercase();
-    if lower == "them" {
-        return getnotic_i18n::tr("Other speaker").into();
-    }
-    if let Some(number) = lower.strip_prefix("them ")
-        && !number.is_empty()
-        && number.bytes().all(|b| b.is_ascii_digit())
-    {
-        return getnotic_i18n::format("Speaker {number}", &[("number", number.to_string())]);
-    }
-    trimmed.to_string()
-}
-
-/// Questions go to the assistant on Return (`AskIntent.isQuestion`).
-pub fn is_question(query: &str) -> bool {
-    const STARTS: &[&str] = &[
-        "what",
-        "why",
-        "how",
-        "when",
-        "where",
-        "who",
-        "whom",
-        "whose",
-        "which",
-        "did",
-        "do",
-        "does",
-        "is",
-        "are",
-        "was",
-        "were",
-        "can",
-        "could",
-        "should",
-        "would",
-        "will",
-        "has",
-        "have",
-        "had",
-        "summarize",
-        "summarise",
-        "explain",
-        "list",
-        "tell",
-        "compare",
-        "remind",
-        "draft",
-    ];
-    let words: Vec<&str> = query.split_whitespace().collect();
-    let Some(first) = words.first() else {
-        return false;
-    };
-    if query.trim().ends_with('?') {
-        return words.len() >= 2;
-    }
-    let lead = first
-        .trim_matches(|c: char| c.is_ascii_punctuation())
-        .to_lowercase();
-    words.len() >= 3 && STARTS.contains(&lead.as_str())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn question_detection_matches_the_mac() {
-        assert!(is_question("What did we decide about Redis?"));
-        assert!(is_question("redis status?"));
-        assert!(is_question("list my recent meetings"));
-        assert!(!is_question("redis cluster"));
-        assert!(!is_question("what?"));
-    }
-
-    #[test]
-    fn speaker_labels() {
-        assert_eq!(speaker_label("Them"), "Other speaker");
-        assert_eq!(speaker_label("them 2"), "Speaker 2");
-        assert_eq!(speaker_label("Maya"), "Maya");
-    }
 
     #[test]
     fn searches_the_demo_library() {
@@ -331,19 +228,93 @@ mod tests {
         let paths = getnotic_core::LibraryPaths::new(&dir);
         getnotic_core::demo::seed(&paths, Utc::now()).unwrap();
         let library = Library::open(paths).unwrap();
+        let chinese_title = library
+            .create_meeting(
+                "会议阶段评审与下一步计划",
+                "Zoom",
+                getnotic_core::time::now_seconds(),
+            )
+            .unwrap();
+        library
+            .save_transcript(
+                &chinese_title,
+                &getnotic_core::Transcript {
+                    segments: vec![getnotic_core::Segment {
+                        start: 0.0,
+                        end: 1.0,
+                        speaker: "them".into(),
+                        text: "嫁妆".into(),
+                        confidence: None,
+                        timing_precision: None,
+                        attribution: None,
+                    }],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        library.reindex_meeting(&chinese_title).unwrap();
         let meetings = library.list_meetings().unwrap();
         let query = Query {
             text: "captions".into(),
+            transcripts_only: true,
             meetings: true,
             screen: true,
             limit: 50,
             ..Default::default()
         };
         let results = run(&library, &meetings, &query);
+        let partial_match = run(
+            &library,
+            &meetings,
+            &Query {
+                text: "captions absenttoken".into(),
+                meetings: true,
+                limit: 50,
+                ..Default::default()
+            },
+        );
+        let title_substring = run(
+            &library,
+            &meetings,
+            &Query {
+                text: "阶段评审".into(),
+                transcripts_only: true,
+                meetings: true,
+                limit: 50,
+                ..Default::default()
+            },
+        );
+        let content_match = run(
+            &library,
+            &meetings,
+            &Query {
+                text: "嫁妆".into(),
+                transcripts_only: true,
+                meetings: true,
+                limit: 50,
+                ..Default::default()
+            },
+        );
+        let list_search_match = library.matching_meeting_ids("嫁妆").unwrap();
         // Windows can't delete the database while the library holds it open.
         drop(library);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!results.meetings.is_empty(), "meeting hits for captions");
         assert!(results.meetings[0].hits[0].snippet.contains('«'));
+        assert!(partial_match.meetings.is_empty(), "all terms must match");
+        assert!(title_substring.meetings.is_empty());
+        assert!(list_search_match.contains(&chinese_title.id));
+        assert_eq!(content_match.meetings.len(), 1);
+        assert_eq!(content_match.meetings[0].meeting.id, chinese_title.id);
+        assert!(
+            content_match.meetings[0]
+                .hits
+                .iter()
+                .all(|hit| hit.kind == DocKind::Segment)
+        );
+        assert!(
+            title_substring.meetings.is_empty(),
+            "transcript search ignores titles"
+        );
     }
 }

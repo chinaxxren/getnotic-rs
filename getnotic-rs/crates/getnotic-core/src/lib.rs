@@ -9,13 +9,13 @@
 
 pub mod access;
 pub mod actions;
-pub mod calendar;
 pub mod config;
 pub mod demo;
 pub mod digest;
 pub mod due;
 pub mod embeddings;
 pub mod evidence;
+pub mod identity;
 pub mod ids;
 pub mod import;
 pub mod jobs;
@@ -23,8 +23,6 @@ pub mod library;
 pub mod merge;
 pub mod model;
 pub mod paths;
-pub mod people;
-pub mod projects;
 pub mod retention;
 pub mod screen;
 pub mod search;

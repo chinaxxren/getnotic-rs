@@ -8,15 +8,12 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, AppContext as _, ClickEvent, Context, Entity,
     FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    WindowControlArea, div, img, px,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    px, rgb,
 };
 
 use crate::auth::LoginPage;
-use crate::pages::{
-    Page, ask::AskPage, meetings::MeetingsPage, people::PeoplePage, projects::ProjectsPage,
-    settings::SettingsPage,
-};
+use crate::pages::{Page, ask::AskPage, meetings::MeetingsPage, settings::SettingsPage};
 use crate::state::{AppData, BackgroundKind, RecordingState, Section};
 use crate::theme::{LbThemeExt as _, metric, ty};
 use crate::ui::{self, Ico, echo};
@@ -24,8 +21,6 @@ use crate::ui::{self, Ico, echo};
 pub struct Workspace {
     data: Entity<AppData>,
     meetings: Entity<MeetingsPage>,
-    people: Entity<PeoplePage>,
-    projects: Entity<ProjectsPage>,
     ask: Entity<AskPage>,
     settings: Entity<SettingsPage>,
     live_transcription: Entity<crate::pages::live_transcription::LiveTranscriptionPage>,
@@ -33,15 +28,12 @@ pub struct Workspace {
     sidebar_open: bool,
     _subscriptions: Vec<Subscription>,
 }
-
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let data = AppData::global(cx);
         let subscriptions = vec![cx.observe(&data, |_, _, cx| cx.notify())];
         Self {
             meetings: cx.new(|cx| MeetingsPage::new(window, cx)),
-            people: cx.new(|cx| PeoplePage::new(window, cx)),
-            projects: cx.new(|cx| ProjectsPage::new(window, cx)),
             ask: cx.new(|cx| AskPage::new(window, cx)),
             settings: cx.new(|cx| SettingsPage::new(window, cx)),
             live_transcription: cx.new(|cx| {
@@ -92,8 +84,6 @@ impl Workspace {
         match section {
             Section::Meetings => parts(&self.meetings, window, cx),
             Section::LiveTranscription => parts(&self.live_transcription, window, cx),
-            Section::People => parts(&self.people, window, cx),
-            Section::Projects => parts(&self.projects, window, cx),
             Section::Ask => parts(&self.ask, window, cx),
             Section::Settings => parts(&self.settings, window, cx),
         }
@@ -231,39 +221,6 @@ impl Workspace {
             )
             .child(div().flex_1())
             .child(self.render_sidebar_footer(cx))
-    }
-
-    /// The app mark at the top of the sidebar; also a window drag handle.
-    fn render_brand(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let lb = cx.lb().clone();
-        drag_region(
-            h_flex()
-                .id("sidebar-brand")
-                .h(metric::TOOLBAR_HEIGHT)
-                .px(px(18.))
-                .gap(px(10.))
-                .items_center()
-                .flex_none()
-                .child(img("brand/getnotic.svg").size(px(26.)).flex_none())
-                .child(
-                    v_flex()
-                        .child(
-                            div()
-                                .text_size(ty::BODY)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(lb.text)
-                                .child("GetNotic"),
-                        )
-                        .child(
-                            div()
-                                .text_size(ty::SMALL)
-                                .text_color(lb.text_secondary)
-                                .child(crate::ui::text::paragraph(getnotic_i18n::tr(
-                                    "Private work memory",
-                                ))),
-                        ),
-                ),
-        )
     }
 
     fn render_sidebar_footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -478,6 +435,12 @@ impl Workspace {
                             .child(leading),
                         None => h_flex().child(
                             div()
+                                // Keep the title clear of the centered meeting tabs.
+                                .w(px(160.))
+                                .max_w(px(160.))
+                                .flex_none()
+                                .min_w_0()
+                                .overflow_hidden()
                                 .text_size(px(14.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(e.text)
@@ -500,52 +463,61 @@ impl Workspace {
     fn render_toast(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let toast = self.data.read(cx).toast.clone()?;
         let lb = cx.lb().clone();
-        let tint = if toast.is_error {
-            lb.attention_text
+        let (background, foreground): (Hsla, Hsla) = if lb.dark {
+            (rgb(0xFFFFFF).into(), rgb(0x000000).into())
         } else {
-            lb.success_text
+            (rgb(0x000000).into(), rgb(0xFFFFFF).into())
         };
         let data = self.data.clone();
         Some(
-            div().p(px(12.)).self_center().max_w(px(680.)).child(
-                h_flex()
-                    .gap(px(10.))
-                    .items_center()
-                    .max_w(px(656.))
-                    .px(px(16.))
-                    .py(px(11.))
-                    .rounded(metric::GROUP_RADIUS)
-                    .bg(lb.status_fill(tint))
-                    .border_1()
-                    .border_color(lb.status_stroke(tint))
-                    .shadow_md()
-                    .child(ui::icon(
-                        if toast.is_error {
-                            Ico::TriangleAlert
-                        } else {
-                            Ico::CircleCheck
-                        },
-                        px(16.),
-                        tint,
-                    ))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .max_w(px(580.))
-                            .text_size(ty::SECONDARY)
-                            .text_color(lb.text)
-                            .child(toast.message),
-                    )
-                    .child(
-                        div()
-                            .id("toast-dismiss")
-                            .cursor_pointer()
-                            .child(ui::icon(Ico::X, px(14.), lb.text_secondary))
-                            .on_click(move |_, _, cx| {
-                                data.update(cx, |data, cx| data.dismiss_toast(cx))
-                            }),
-                    ),
-            ),
+            div()
+                .absolute()
+                .bottom(px(16.))
+                .left_0()
+                .right_0()
+                .w_full()
+                .flex()
+                .justify_center()
+                .px(px(12.))
+                .child(
+                    h_flex()
+                        .gap(px(10.))
+                        .items_center()
+                        .max_w(px(656.))
+                        .px(px(16.))
+                        .py(px(11.))
+                        .rounded(metric::GROUP_RADIUS)
+                        .bg(background)
+                        .border_1()
+                        .border_color(foreground.opacity(0.2))
+                        .shadow_md()
+                        .child(ui::icon(
+                            if toast.is_error {
+                                Ico::TriangleAlert
+                            } else {
+                                Ico::CircleCheck
+                            },
+                            px(16.),
+                            foreground,
+                        ))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .max_w(px(580.))
+                                .text_size(ty::SECONDARY)
+                                .text_color(foreground)
+                                .child(toast.message),
+                        )
+                        .child(
+                            div()
+                                .id("toast-dismiss")
+                                .cursor_pointer()
+                                .child(ui::icon(Ico::X, px(14.), foreground.opacity(0.7)))
+                                .on_click(move |_, _, cx| {
+                                    data.update(cx, |data, cx| data.dismiss_toast(cx))
+                                }),
+                        ),
+                ),
         )
     }
 }
@@ -578,8 +550,14 @@ impl Render for Workspace {
                     .min_w_0()
                     .h_full()
                     .child(self.render_toolbar(title, leading, toolbar, cx))
-                    .child(div().flex_1().min_h_0().relative().child(page))
-                    .children(toast),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .relative()
+                            .child(page)
+                            .children(toast),
+                    ),
             )
             .into_any_element()
     }
@@ -608,18 +586,4 @@ fn progress_line(progress: f32, fill: Hsla, track: Hsla) -> impl IntoElement {
                 .bg(fill)
                 .w(gpui_kit::relative(progress.clamp(0.0, 1.0))),
         )
-}
-
-/// Lets an element move the window, like the title bar does.
-pub fn drag_region<
-    E: gpui_kit::StatefulInteractiveElement + gpui_kit::InteractiveElement + IntoElement,
->(
-    element: E,
-) -> E {
-    let element = element.window_control_area(WindowControlArea::Drag);
-    if cfg!(target_os = "linux") {
-        element.on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
-    } else {
-        element
-    }
 }

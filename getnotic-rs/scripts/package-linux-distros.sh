@@ -26,7 +26,7 @@ ROOT="$(pwd)"
 STAGE="${STAGE:-$ROOT/dist/GetNotic-$VERSION-linux-x86_64}"
 REPO_KEY="${LINUX_REPO_PUBLIC_KEY:-$ROOT/packaging/linux/getnotic-archive-keyring.asc}"
 NFPM="${NFPM:-nfpm}"
-APP_ID=com.getnotic.GetNotic
+APP_ID=com.getnotic.desktopapp
 if [ ! -x "$STAGE/getnotic" ] || [ ! -x "$STAGE/getnotic-cli" ]; then
   echo "$STAGE has no binaries; run scripts/package.sh first." >&2
   exit 1

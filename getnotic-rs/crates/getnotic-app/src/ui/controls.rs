@@ -13,7 +13,6 @@ use super::Ico;
 pub fn bordered(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     Button::new(id).secondary().label(label)
 }
-
 /// Bordered button with a leading icon.
 pub fn bordered_icon(
     id: impl Into<ElementId>,
@@ -24,16 +23,4 @@ pub fn bordered_icon(
         .secondary()
         .icon(Icon::new(icon))
         .label(label)
-}
-
-/// Icon-only toolbar button with a tooltip.
-pub fn toolbar_icon(
-    id: impl Into<ElementId>,
-    icon: Ico,
-    tooltip: impl Into<SharedString>,
-) -> Button {
-    Button::new(id)
-        .ghost()
-        .icon(Icon::new(icon))
-        .tooltip(tooltip)
 }

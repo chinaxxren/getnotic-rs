@@ -19,7 +19,6 @@ pub mod digest;
 pub mod download;
 pub mod embeddings;
 mod error;
-pub mod follow_up;
 pub mod getnotic_api;
 pub mod getnotic_auth;
 pub mod getnotic_realtime;
@@ -32,12 +31,10 @@ pub mod notes;
 pub mod ocr;
 pub mod plans;
 mod process;
-pub mod project_status;
 pub mod prompts;
 pub mod runtime;
 pub mod sanitize;
 pub mod think;
-pub mod upcoming;
 
 #[cfg(test)]
 mod test_support;

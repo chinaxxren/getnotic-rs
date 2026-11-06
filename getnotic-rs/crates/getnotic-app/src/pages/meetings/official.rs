@@ -5,14 +5,23 @@
 //! so the tabs fill in as the server answers.
 
 use std::fs;
+use std::path::Path;
 use std::time::Duration;
 
 use getnotic_ai::getnotic_summary::{MindmapNode, SummaryClient, SummaryState};
 use getnotic_ai::getnotic_transcript::{self, TranscriptError, TranscriptItem};
-use gpui_kit::{Context, Task};
+use gpui_kit::{AppContext as _, Context, Task};
 use uuid::Uuid;
 
 use super::MeetingsPage;
+
+fn cache_transcript(path: &Path, items: &[TranscriptItem]) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, serde_json::to_vec(items)?)?;
+    Ok(())
+}
 
 /// One part of an official meeting.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -33,6 +42,7 @@ pub(crate) struct Official {
     pub transcript: Load<Vec<TranscriptItem>>,
     pub summary: Load<String>,
     pub mindmap: Load<MindmapNode>,
+    pub manual_notes: Load<String>,
     /// The laid-out graph for a ready mind map.
     pub mindmap_graph: Option<gpui_kit::Entity<crate::ui::flow::FlowGraph>>,
     _tasks: Vec<Task<()>>,
@@ -50,6 +60,7 @@ impl MeetingsPage {
         let token = getnotic_engine::secrets::getnotic_token();
         let (Some((meeting, folder)), Some(id), Some(token)) = (meeting, server_id, token) else {
             self.official = Official::default();
+            self.update_find_matches();
             return;
         };
         if self.official.meeting == Some(meeting.id) {
@@ -67,9 +78,11 @@ impl MeetingsPage {
                 transcript: Load::Failed("网络不可用".into()),
                 summary: Load::Failed("网络不可用，联网后自动加载".into()),
                 mindmap: Load::Failed("网络不可用，联网后自动加载".into()),
+                manual_notes: Load::Failed("网络不可用，联网后自动加载".into()),
                 mindmap_graph: None,
                 _tasks: Vec::new(),
             };
+            self.update_find_matches();
             let wait = cx.spawn(async move |this, cx| {
                 while !getnotic_platform::network::maybe_online() {
                     cx.background_executor().timer(Duration::from_secs(3)).await;
@@ -94,14 +107,21 @@ impl MeetingsPage {
             "official meeting detail: loading server transcript and summary for {}",
             meeting.short_id()
         );
+        let notes_base = base.clone();
+        let notes_token = token.clone();
+        let notes_id = id.clone();
+        let notes_library = self.data.read(cx).library.clone();
+        let notes_meeting = meeting.clone();
         self.official = Official {
             meeting: Some(local),
             transcript: Load::Loading,
             summary: Load::Loading,
             mindmap: Load::Loading,
+            manual_notes: Load::Loading,
             mindmap_graph: None,
             _tasks: Vec::new(),
         };
+        self.update_find_matches();
 
         let transcript = {
             let (base, token, id) = (base.clone(), token.clone(), id.clone());
@@ -121,10 +141,8 @@ impl MeetingsPage {
                     if !items.is_empty()
                         && let Some(path) = &transcript_cache
                     {
-                        if let Ok(bytes) = serde_json::to_vec(&items) {
-                            if let Err(err) = fs::write(path, bytes) {
-                                log::warn!("could not cache server transcript local={local}: {err}");
-                            }
+                        if let Err(err) = cache_transcript(path, &items) {
+                            log::warn!("could not cache server transcript local={local}: {err:#}");
                         }
                     }
                     Ok(items)
@@ -147,6 +165,7 @@ impl MeetingsPage {
                             Load::Failed(err.to_string())
                         }
                     };
+                    this.update_find_matches();
                     cx.notify();
                 });
             })
@@ -175,6 +194,7 @@ impl MeetingsPage {
                 if !has_summary {
                     this.official.mindmap = Load::Empty;
                 }
+                this.update_find_matches();
                 cx.notify();
             });
             if !has_summary {
@@ -206,7 +226,69 @@ impl MeetingsPage {
                 cx.notify();
             });
         });
-        self.official._tasks = vec![transcript, summary];
+        let manual_notes = cx.spawn(async move |this, cx| {
+            let content = cx
+                .background_executor()
+                .spawn(async move {
+                    let client =
+                        getnotic_ai::getnotic_api::GetNoticApi::new(notes_base, notes_token);
+                    client.manual_note(&notes_id)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.official.meeting != Some(local) {
+                    return;
+                }
+                match content {
+                    Ok(content) => {
+                        let text = content.unwrap_or_default();
+                        this.official.manual_notes = if text.is_empty() {
+                            Load::Empty
+                        } else {
+                            Load::Ready(text.clone())
+                        };
+                        let library = notes_library.clone();
+                        let meeting = notes_meeting.clone();
+                        cx.background_spawn(async move {
+                            if library.save_notes(&meeting, &text).is_ok() {
+                                let _ = library.reindex_meeting(&meeting);
+                            }
+                        })
+                        .detach();
+                    }
+                    Err(err) => {
+                        log::warn!("could not load GetNotic manual note local={local}: {err:#}");
+                        this.official.manual_notes = Load::Failed(err.to_string());
+                    }
+                }
+                this.update_find_matches();
+                cx.notify();
+            });
+        });
+        self.official._tasks = vec![transcript, summary, manual_notes];
         self.load_manual_summary(&manual_id, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transcript_cache_creates_missing_parent_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("meeting/transcript.json");
+        let items = vec![TranscriptItem {
+            speaker: "Speaker 1".into(),
+            start: 1.0,
+            text: "Hello".into(),
+            translation: String::new(),
+        }];
+
+        cache_transcript(&path, &items).unwrap();
+
+        let cached: Vec<TranscriptItem> =
+            serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(cached, items);
     }
 }

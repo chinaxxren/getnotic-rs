@@ -23,11 +23,6 @@ enum DesktopEvent {
     Tray(TrayEvent),
     Shortcut(ShortcutEvent),
     Ipc(IpcCommand),
-    /// The user chose an action on the "Meeting detected" notification.
-    RecordDetected {
-        title: String,
-        app_name: String,
-    },
     /// The "GetNotic <version> is available" notification was clicked.
     ShowUpdate,
 }
@@ -65,6 +60,7 @@ pub fn start(data: &Entity<AppData>, root: &Path, cx: &mut App) {
         match tray_icon_rgba() {
             Some(icon) => match Tray::new(
                 icon,
+                include_bytes!("../../../packaging/icons/getnotic-master.png"),
                 "GetNotic",
                 tray::standard_items(&tray_state(data.read(cx), tray_update(cx))),
                 Box::new(move |event| {
@@ -177,28 +173,17 @@ fn tray_state(data: &AppData, update: Option<TrayUpdate>) -> TrayMenuState {
             Some(getnotic_core::time::timer(*elapsed_seconds)),
             meeting.display_title(),
         ),
-        _ => (false, None, mode_status(&data.settings).to_string()),
+        _ => (false, None, String::new()),
     };
     TrayMenuState {
         interface_language: getnotic_i18n::current().code.into(),
         recording,
         timer,
         subtitle,
-        day_memory_paused: data.day_memory_paused,
         screen_capture: data.settings.tracking_enabled
             && data.settings.screen_context_capture_mode
                 != getnotic_core::ScreenContextMode::ActivityOnly,
         update,
-    }
-}
-
-/// The menu's second line when nothing is recording (`MenuBarView.swift`).
-fn mode_status(settings: &getnotic_core::Settings) -> &'static str {
-    use getnotic_core::settings::AutoRecordMode;
-    match settings.auto_record_mode {
-        AutoRecordMode::Automatic => getnotic_i18n::tr("Auto-records detected meetings"),
-        AutoRecordMode::Ask => getnotic_i18n::tr("Asks before recording meetings"),
-        AutoRecordMode::Manual => getnotic_i18n::tr("Manual recording only"),
     }
 }
 
@@ -216,7 +201,6 @@ fn refresh_tray(data: &Entity<AppData>, cx: &mut App) {
         l.recording != state.recording
             || l.interface_language != state.interface_language
             || l.subtitle != state.subtitle
-            || l.day_memory_paused != state.day_memory_paused
             || l.screen_capture != state.screen_capture
             || l.update != state.update
     });
@@ -271,6 +255,7 @@ fn handle(data: &Entity<AppData>, event: DesktopEvent, cx: &mut App) {
                 Command::StartRecording {
                     title: None,
                     app_name: None,
+                    audio_source: getnotic_engine::AudioSource::default(),
                 },
                 cx,
             ),
@@ -320,13 +305,6 @@ fn handle(data: &Entity<AppData>, event: DesktopEvent, cx: &mut App) {
                 }
             }
         },
-        DesktopEvent::RecordDetected { title, app_name } => crate::bridge::send(
-            Command::StartRecording {
-                title: Some(title),
-                app_name: Some(app_name),
-            },
-            cx,
-        ),
         DesktopEvent::ShowUpdate => {
             show_main_window(cx);
             data.update(cx, |data, cx| {
@@ -347,39 +325,6 @@ pub fn show_main_window(cx: &mut App) {
         return;
     }
     crate::open_main_window(AppData::global(cx), cx);
-}
-
-/// Shows "Meeting detected — Record <title>?" with Record and Ignore.
-pub fn notify_meeting_detected(app_name: String, title: String, cx: &mut App) {
-    let Some(desktop) = desktop(cx) else { return };
-    let tx = desktop.sender.clone();
-    std::thread::spawn(move || {
-        let body = getnotic_i18n::format("Record {title}?", &[("title", title.to_string())]);
-        let callback_title = title.clone();
-        let result = getnotic_platform::notify::notify_with_timeout(
-            getnotic_i18n::tr("Meeting detected"),
-            &body,
-            &[
-                ("record", getnotic_i18n::tr("Record")),
-                ("ignore", getnotic_i18n::tr("Ignore")),
-            ],
-            Some(Box::new(move |action| {
-                if action == "record" || action == "default" {
-                    let _ = tx.send_blocking(DesktopEvent::RecordDetected {
-                        title: callback_title.clone(),
-                        app_name: app_name.clone(),
-                    });
-                }
-            })),
-            Some(getnotic_platform::notify::MEETING_PROMPT_LIFETIME),
-        );
-        if let Err(err) = result {
-            log::warn!(
-                "{}: {err:#}",
-                getnotic_platform::notify::notifications_unavailable_message(&title)
-            );
-        }
-    });
 }
 
 /// "Recording saved · <title> · N min", like the macOS notification.

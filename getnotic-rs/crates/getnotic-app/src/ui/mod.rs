@@ -6,14 +6,12 @@
 //! Page code should compose these instead of restyling raw `div`s so every
 //! page keeps the same radii, paddings and colors.
 
-pub mod action_row;
 pub mod answer_text;
 pub mod citations;
 pub mod controls;
 pub mod echo;
 pub mod flow;
 pub mod glyphs;
-pub mod profile;
 pub mod result_row;
 pub mod rule_list;
 pub mod settings_row;
@@ -35,7 +33,6 @@ use crate::theme::{LbThemeExt as _, metric, ty};
 pub fn icon(name: Ico, size: Pixels, color: Hsla) -> Icon {
     Icon::new(name).size(size).text_color(color)
 }
-
 /// The rounded well behind Recap, Action Items, Decisions and settings groups.
 pub fn grouped_surface(cx: &App) -> Div {
     let lb = cx.lb();
@@ -147,22 +144,4 @@ pub fn link(
         .hover(|style| style.underline())
         .child(label.into())
         .on_click(move |_, window, cx| on_click(window, cx))
-}
-
-/// Initials avatar tinted from the speaker palette.
-pub fn avatar(initials: impl Into<SharedString>, tint: Hsla, size: Pixels) -> Div {
-    div()
-        .size(size)
-        .flex_none()
-        .rounded_full()
-        .bg(tint.opacity(0.16))
-        .border_1()
-        .border_color(tint.opacity(0.28))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(size * 0.38)
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(tint)
-        .child(initials.into())
 }

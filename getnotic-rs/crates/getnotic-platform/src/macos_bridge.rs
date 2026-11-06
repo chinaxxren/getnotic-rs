@@ -35,17 +35,16 @@ unsafe extern "C" {
         output: *mut f32,
         capacity: usize,
     ) -> usize;
-    fn getnotic_macos_menu_bar_start() -> bool;
+    fn getnotic_macos_menu_bar_start(icon_png: *const u8, length: usize) -> bool;
     fn getnotic_macos_menu_bar_stop();
     fn getnotic_macos_menu_bar_recording(recording: bool);
+    fn getnotic_macos_recording_panel(visible: bool);
+    fn getnotic_macos_recording_panel_toggle();
     fn getnotic_macos_network_status() -> i32;
     fn getnotic_macos_menu_bar_set_items(json: *const std::ffi::c_char);
     fn getnotic_macos_menu_bar_set_callback(
         callback: Option<extern "C" fn(*const std::ffi::c_char)>,
     );
-    fn getnotic_macos_calendar_access() -> i32;
-    fn getnotic_macos_request_calendar_access();
-    fn getnotic_macos_calendar_events_json() -> *mut std::ffi::c_char;
     fn getnotic_macos_free_string(value: *mut std::ffi::c_char);
 }
 
@@ -117,8 +116,8 @@ pub(crate) fn request_screen_recording() -> bool {
     unsafe { getnotic_macos_request_screen_recording() }
 }
 
-pub(crate) fn menu_bar_start() -> bool {
-    unsafe { getnotic_macos_menu_bar_start() }
+pub(crate) fn menu_bar_start(icon_png: &[u8]) -> bool {
+    unsafe { getnotic_macos_menu_bar_start(icon_png.as_ptr(), icon_png.len()) }
 }
 
 pub(crate) fn menu_bar_stop() {
@@ -129,6 +128,14 @@ pub(crate) fn menu_bar_recording(recording: bool) {
     unsafe { getnotic_macos_menu_bar_recording(recording) }
 }
 
+pub(crate) fn recording_panel(visible: bool) {
+    unsafe { getnotic_macos_recording_panel(visible) }
+}
+
+pub(crate) fn toggle_recording_panel() {
+    unsafe { getnotic_macos_recording_panel_toggle() }
+}
+
 pub(crate) fn menu_bar_set_items(json: &str) {
     if let Ok(value) = std::ffi::CString::new(json) {
         unsafe { getnotic_macos_menu_bar_set_items(value.as_ptr()) };
@@ -137,18 +144,6 @@ pub(crate) fn menu_bar_set_items(json: &str) {
 
 pub(crate) fn menu_bar_set_callback(callback: Option<extern "C" fn(*const std::ffi::c_char)>) {
     unsafe { getnotic_macos_menu_bar_set_callback(callback) }
-}
-
-pub(crate) fn calendar_access() -> i32 {
-    unsafe { getnotic_macos_calendar_access() }
-}
-
-pub(crate) fn request_calendar_access() {
-    unsafe { getnotic_macos_request_calendar_access() }
-}
-
-pub(crate) fn calendar_events_json() -> Option<String> {
-    unsafe { take_string(getnotic_macos_calendar_events_json()) }
 }
 
 pub(crate) fn capture_window_png(window_id: u32) -> Option<Vec<u8>> {

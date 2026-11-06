@@ -57,7 +57,7 @@ fn commands_honor_the_access_gate() {
 }
 
 #[test]
-fn list_get_search_actions_and_people() {
+fn list_get_search_and_actions() {
     let (_dir, root) = seeded();
     access::set_meetings_access(&LibraryPaths::new(&root), true).unwrap();
     let before = snapshot(&root);
@@ -124,13 +124,6 @@ fn list_get_search_actions_and_people() {
     assert_eq!(first["overdue"], true);
     assert_eq!(first["owner"], "Me");
 
-    let people = stdout(&cli(&root, &["people", "--table"]));
-    assert!(people.contains("Maya Chen") && people.contains("John Park"));
-    let maya: serde_json::Value =
-        serde_json::from_str(&stdout(&cli(&root, &["people", "Maya"]))).unwrap();
-    assert_eq!(maya["name"], "Maya Chen");
-    assert!(maya["meetings"].as_array().unwrap().len() >= 5);
-
     let bad = cli(&root, &["get", "latest", "--include", "audio"]);
     assert_eq!(bad.status.code(), Some(64));
     assert!(String::from_utf8_lossy(&bad.stderr).contains("Unknown --include value(s): audio."));
@@ -158,7 +151,7 @@ fn brief_names_cli_commands_where_get_briefing_names_tools() {
     .briefing();
 
     assert!(
-        brief.contains(". Commands: search, get, list, actions, and people.\n"),
+        brief.contains(". Commands: search, get, list, and actions.\n"),
         "{brief}"
     );
     assert!(
@@ -171,7 +164,6 @@ fn brief_names_cli_commands_where_get_briefing_names_tools() {
         "get_meeting",
         "list_meetings",
         "get_action_items",
-        "get_person",
         "ask_library",
         "search_screen",
         "get_timeline",
@@ -327,9 +319,9 @@ fn mcp_round_trip() {
     assert_eq!(lines[0]["result"]["protocolVersion"], "2025-06-18");
     assert_eq!(lines[0]["result"]["serverInfo"]["name"], "getnotic");
     let tools = lines[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 14);
+    assert_eq!(tools.len(), 12);
     assert_eq!(tools[0]["name"], "get_briefing");
-    assert_eq!(tools[13]["name"], "get_personal_context");
+    assert_eq!(tools[11]["name"], "get_personal_context");
     assert_eq!(lines[2]["result"]["isError"], false);
     let hits: serde_json::Value =
         serde_json::from_str(lines[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();

@@ -47,11 +47,11 @@ sha256sums_x86_64=('1010199e8597ebe53bec3023b477a722ecfca803de8ab4920dff13b7e5ad
 package() {
   cd "GetNotic-$pkgver-linux-$CARCH"
   install -Dm755 getnotic getnotic-cli -t "$pkgdir/usr/bin/"
-  install -Dm644 com.getnotic.GetNotic.desktop -t "$pkgdir/usr/share/applications/"
+  install -Dm644 com.getnotic.desktopapp.desktop -t "$pkgdir/usr/share/applications/"
   local size
   for size in 16 24 32 48 64 128 256 512; do
     install -Dm644 "icons/getnotic-$size.png" \
-      "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/com.getnotic.GetNotic.png"
+      "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/com.getnotic.desktopapp.png"
   done
   # GPL-3.0 for GetNotic. THIRD_PARTY_NOTICES.md names every other license
   # licenses) by its path under LICENSES/, so keep that layout.

@@ -1,7 +1,6 @@
 //! Settings (`SettingsView.swift`): categories with teal icons on the left,
 //! a title and grouped form on the right, and search across every category.
 
-mod calendar;
 pub mod catalog;
 mod general;
 pub mod meetings;
@@ -102,7 +101,6 @@ pub struct SettingsPage {
     screen_access: Option<Option<ScreenScope>>,
     cli_installed: Option<bool>,
     models: models::ModelsState,
-    calendar: calendar::CalendarState,
     last_settings: Settings,
     _subscriptions: Vec<Subscription>,
 }
@@ -250,8 +248,6 @@ impl SettingsPage {
 
         let models = models::ModelsState::new(&settings, window, cx);
         subscriptions.extend(models::ModelsState::subscribe(&models, window, cx));
-        let calendar = calendar::CalendarState::new(&settings, window, cx);
-        subscriptions.extend(calendar::CalendarState::subscribe(&calendar, window, cx));
         let mut page = Self {
             data,
             search,
@@ -269,7 +265,6 @@ impl SettingsPage {
             screen_access: None,
             cli_installed: None,
             models,
-            calendar,
             last_settings: settings,
             _subscriptions: subscriptions,
         };
@@ -324,7 +319,6 @@ impl SettingsPage {
             cx,
         );
         self.models.sync(&old, &settings, window, cx);
-        self.calendar.sync(&old, &settings, window, cx);
         cx.notify();
     }
 

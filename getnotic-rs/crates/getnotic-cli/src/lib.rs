@@ -109,20 +109,6 @@ pub enum Command {
         #[arg(long)]
         table: bool,
     },
-    /// List people from meetings, or show one person's open work and decisions.
-    People {
-        /// Optional person id or name.
-        person: Option<String>,
-        /// Filter the list by a name substring.
-        #[arg(long)]
-        query: Option<String>,
-        /// Maximum number of people to list.
-        #[arg(long, default_value_t = 50)]
-        limit: i64,
-        /// Plain-text table instead of JSON (list only).
-        #[arg(long)]
-        table: bool,
-    },
     /// Show what the user shared about themselves that is relevant to a task
     /// (written in the Mac app; read from a library that came from a Mac).
     #[command(name = "personal-context")]
@@ -413,39 +399,6 @@ pub fn run(cli: Cli) -> Result<String, CliError> {
                 reports::actions_table(&entries)
             } else {
                 reports::actions_json(&entries)
-            })
-        }
-        Command::People {
-            person,
-            query,
-            limit,
-            table,
-        } => {
-            require_meeting_access(&paths)?;
-            if !(1..=reports::MAXIMUM_ENTRIES as i64).contains(&limit) {
-                return Err(validation(format!(
-                    "--limit must be between 1 and {}.",
-                    reports::MAXIMUM_ENTRIES
-                )));
-            }
-            let session = Session::open(paths)?;
-            let people = session.library.people()?;
-            if let Some(person) = person {
-                let Some(found) = reports::find_person(&person, &people) else {
-                    return Err(validation(format!(
-                        "No single person matches \"{person}\". Run `people --query` to list candidates."
-                    )));
-                };
-                return Ok(json::pretty(
-                    &reports::person_detail(found, chrono::Utc::now()),
-                    true,
-                ));
-            }
-            let summaries = reports::person_summaries(&people, query.as_deref(), limit as usize);
-            Ok(if table {
-                reports::people_table(&summaries)
-            } else {
-                json::pretty(&summaries, true)
             })
         }
         Command::PersonalContext {

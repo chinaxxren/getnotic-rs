@@ -4,7 +4,7 @@
 use getnotic_core::Settings;
 use getnotic_core::settings::{AppTheme, TextSize};
 
-use crate::state::SettingsCategory;
+use crate::state::SettingsCategory::{self, General, Meetings, Models, Privacy};
 
 pub struct Entry {
     pub id: &'static str,
@@ -19,14 +19,6 @@ fn on_off(value: bool) -> String {
         getnotic_i18n::tr("On").into()
     } else {
         getnotic_i18n::tr("Off").into()
-    }
-}
-
-fn text(value: &str) -> String {
-    if value.trim().is_empty() {
-        getnotic_i18n::tr("Not set").into()
-    } else {
-        value.chars().take(70).collect()
     }
 }
 
@@ -51,8 +43,6 @@ pub fn text_size_label(size: TextSize) -> &'static str {
         TextSize::Largest => getnotic_i18n::tr("Largest"),
     }
 }
-
-use SettingsCategory::*;
 
 pub const ENTRIES: &[Entry] = &[
     Entry {
@@ -119,13 +109,6 @@ pub const ENTRIES: &[Entry] = &[
         value: |_| env!("CARGO_PKG_VERSION").into(),
     },
     Entry {
-        id: "settings.autoRecordMode",
-        title: "When a meeting is detected",
-        category: Meetings,
-        aliases: "auto record detect notification consent",
-        value: |s| getnotic_i18n::tr(s.auto_record_mode.label()).into(),
-    },
-    Entry {
         id: "settings.transcriptionProvider",
         title: "Transcription provider",
         category: Meetings,
@@ -169,13 +152,6 @@ pub const ENTRIES: &[Entry] = &[
         },
     },
     Entry {
-        id: "settings.recordSystemAudio",
-        title: "Record system audio",
-        category: Meetings,
-        aliases: "speakers other side loopback",
-        value: |s| on_off(s.record_system_audio),
-    },
-    Entry {
         id: "settings.microphoneDevice",
         title: "Microphone",
         category: Meetings,
@@ -187,48 +163,6 @@ pub const ENTRIES: &[Entry] = &[
                 s.microphone_device.clone()
             }
         },
-    },
-    Entry {
-        id: "settings.calendarDetectionEnabled",
-        title: "Use calendar to improve detection",
-        category: Meetings,
-        aliases: "calendar ical caldav google outlook evolution gnome schedule",
-        value: |s| on_off(s.calendar_detection_enabled),
-    },
-    Entry {
-        id: "settings.calendarLinks",
-        title: "Calendar links",
-        category: Meetings,
-        aliases: "calendar ical caldav webcal feed google outlook link",
-        value: details,
-    },
-    Entry {
-        id: "settings.calendarMyEmailAddresses",
-        title: "My email addresses",
-        category: Meetings,
-        aliases: "calendar email address attendee declined",
-        value: |s| text(&s.calendar_my_email_addresses),
-    },
-    Entry {
-        id: "settings.useCalendarTitles",
-        title: "Use calendar titles for recordings",
-        category: Meetings,
-        aliases: "calendar title name recording",
-        value: |s| on_off(s.use_calendar_titles),
-    },
-    Entry {
-        id: "settings.requireCalendarForBrowser",
-        title: "Require a calendar match for browser auto-recording",
-        category: Meetings,
-        aliases: "calendar browser google meet strict",
-        value: |s| on_off(s.require_calendar_for_browser),
-    },
-    Entry {
-        id: "settings.useCalendarAgenda",
-        title: "Use invitation agendas",
-        category: Meetings,
-        aliases: "calendar agenda invitation notes",
-        value: |s| on_off(s.use_calendar_agenda),
     },
     Entry {
         id: "settings.autoTranscribe",
@@ -257,13 +191,6 @@ pub const ENTRIES: &[Entry] = &[
         category: Meetings,
         aliases: "summary translate language",
         value: |s| super::meetings::summary_language_label(&s.summary_language),
-    },
-    Entry {
-        id: "settings.meetingNotesUseCalendarContext",
-        title: "Give notes the calendar title and invited names",
-        category: Meetings,
-        aliases: "calendar notes context attendees",
-        value: |s| on_off(s.meeting_notes_use_calendar_context),
     },
     Entry {
         id: "settings.multiSpeakerDiarization",

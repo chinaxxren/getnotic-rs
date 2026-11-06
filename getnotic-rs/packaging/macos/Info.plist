@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>com.getnotic.GetNotic</string>
+<key>CFBundleIdentifier</key><string>com.getnotic.desktopapp</string>
 <key>CFBundleName</key><string>GetNotic</string>
 <key>CFBundleDisplayName</key><string>GetNotic</string>
 <key>CFBundleExecutable</key><string>getnotic</string>
@@ -10,7 +10,6 @@
 <key>CFBundleVersion</key><string>$(VERSION)</string>
 <key>CFBundleShortVersionString</key><string>$(VERSION)</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
-<key>LSUIElement</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>GetNotic uses the microphone to record meetings and dictation.</string>
 <key>NSScreenCaptureUsageDescription</key><string>GetNotic uses screen capture to record system audio and optional screen context.</string>
 <key>NSAppleEventsUsageDescription</key><string>GetNotic uses Accessibility and Input Monitoring to insert dictated text.</string>

@@ -36,8 +36,8 @@ use gpui_kit::{
 };
 use uuid::Uuid;
 
-use self::scope::{DateScope, Sources};
-use self::search::{Facet, MeetingGroup, ScreenResult};
+use self::scope::DateScope;
+use self::search::MeetingGroup;
 use crate::pages::Page;
 use crate::state::{AppData, AppEvent, AskRequest, MeetingTab, Section};
 use crate::theme::LbThemeExt as _;
@@ -62,18 +62,15 @@ struct Results {
     query: String,
     running: bool,
     meetings: Vec<MeetingGroup>,
-    screens: Vec<ScreenResult>,
-    truncated: bool,
     selected: usize,
-    /// Arrow keys picked a row, so Return opens it even for a question.
-    picked_with_keyboard: bool,
-    expanded: HashSet<Uuid>,
+    /// One meeting must be selected before asking about search results.
+    selected_meeting: Option<Uuid>,
 }
 
 impl Results {
     /// Meeting groups and screen moments, in list order.
     fn count(&self) -> usize {
-        self.meetings.len() + self.screens.len()
+        self.meetings.len()
     }
 }
 
@@ -97,15 +94,13 @@ pub struct AskPage {
     selected: Option<Uuid>,
     history_input: Entity<InputState>,
     history_query: String,
+    search_input: Entity<InputState>,
+    search_query: String,
     composer: Entity<TextareaState>,
     query: String,
-    sources: Sources,
     date_scope: DateScope,
-    facet: Facet,
     /// Evidence boundary from "Ask This Meeting" or from asking about results.
     meeting_scope: Option<Vec<Uuid>>,
-    /// A question asked while its search was still running.
-    pending_question: Option<String>,
     /// The "Answer sources" disclosure above the composer.
     sources_expanded: bool,
     date_picker: Entity<CalendarState>,
@@ -151,6 +146,13 @@ impl AskPage {
                 .submit_on_enter(true)
                 .placeholder(crate::i18n::placeholder("Ask your work memory", window, cx))
         });
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::i18n::placeholder(
+                "Search my notes",
+                window,
+                cx,
+            ))
+        });
         let date_picker = cx.new(|cx| CalendarState::new(window, cx));
         let subscriptions = vec![
             cx.observe_in(&data, window, Self::on_data_changed),
@@ -183,13 +185,26 @@ impl AskPage {
                         let value = input.read(cx).value().to_string();
                         if value != this.query {
                             this.query = value;
-                            this.on_query_changed(window, cx);
+                            cx.notify();
                         }
                     }
                     InputEvent::PressEnter { secondary, shift } if !shift => {
-                        this.submit(*secondary, window, cx)
+                        this.submit(window, cx)
                     }
                     _ => {}
+                },
+            ),
+            cx.subscribe_in(
+                &search_input,
+                window,
+                |this, input, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        let value = input.read(cx).value().trim().to_string();
+                        if value != this.search_query {
+                            this.search_query = value;
+                            this.on_search_changed(window, cx);
+                        }
+                    }
                 },
             ),
         ];
@@ -202,13 +217,12 @@ impl AskPage {
             selected: None,
             history_input,
             history_query: String::new(),
+            search_input,
+            search_query: String::new(),
             composer,
             query: String::new(),
-            sources: Sources::default(),
             date_scope: DateScope::AnyTime,
-            facet: Facet::All,
             meeting_scope: None,
-            pending_question: None,
             sources_expanded: false,
             date_picker,
             picked_day: None,
@@ -337,12 +351,11 @@ impl AskPage {
         } = request;
         self.selected = None;
         self.date_scope = DateScope::AnyTime;
-        self.facet = Facet::All;
-        self.pending_question = None;
         self.meeting_scope = (!meeting_ids.is_empty()).then_some(meeting_ids);
+        self.clear_meeting_search(window, cx);
         self.set_composer_text(&question, window, cx);
         if submit {
-            self.submit(true, window, cx);
+            self.submit(window, cx);
         }
         self.focus_composer(window, cx);
     }
@@ -351,9 +364,7 @@ impl AskPage {
         self.selected = None;
         self.meeting_scope = None;
         self.date_scope = DateScope::AnyTime;
-        self.sources = Sources::default();
-        self.facet = Facet::All;
-        self.pending_question = None;
+        self.clear_meeting_search(window, cx);
         self.set_composer_text("", window, cx);
         self.focus_composer(window, cx);
         cx.notify();
@@ -361,7 +372,8 @@ impl AskPage {
 
     fn select_conversation(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = Some(id);
-        self.pending_question = None;
+        self.meeting_scope = None;
+        self.clear_meeting_search(window, cx);
         self.follow_stream = true;
         self.set_composer_text("", window, cx);
         self.focus_composer(window, cx);
@@ -386,7 +398,13 @@ impl AskPage {
         self.composer.update(cx, |state, cx| {
             state.set_value(text.to_string(), window, cx)
         });
-        self.on_query_changed(window, cx);
+    }
+
+    fn clear_meeting_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_query.clear();
+        self.search_input
+            .update(cx, |state, cx| state.set_value(String::new(), window, cx));
+        self.results = Results::default();
     }
 
     fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -395,7 +413,7 @@ impl AskPage {
     }
 
     fn phase(&self, cx: &App) -> Phase {
-        if !self.query.trim().is_empty() {
+        if !self.search_query.trim().is_empty() {
             return Phase::Searching;
         }
         let has_messages = self
@@ -422,37 +440,32 @@ impl AskPage {
             .is_some_and(|s| s.error.is_none())
     }
 
-    /// Return asks a question or opens the selected result; Ctrl+Return
-    /// always asks (`AskReturnAction`).
-    fn submit(&mut self, force_ask: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Ask only within the one selected meeting result.
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let question = self.query.trim().to_string();
         if question.is_empty() || self.is_responding(cx) {
             return;
         }
-        if !force_ask {
-            let asks = !self.results.picked_with_keyboard && search::is_question(&question);
-            if !asks {
-                if self.results.query == self.query && !self.results.running {
-                    self.open_selected_result(cx);
-                }
-                return;
-            }
+        if self.meeting_scope.is_none()
+            && (self.results.running || self.results.query != self.search_query)
+        {
+            return;
         }
-        if self.results.running || self.results.query != self.query {
-            // Ask once this text's sources are known, like "Waiting for sources…".
-            self.pending_question = Some(self.query.clone());
+        if self.results.selected_meeting.is_none() && self.meeting_scope.is_none() {
             return;
         }
         self.ask(question, window, cx);
     }
 
     fn ask(&mut self, question: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.pending_question = None;
-        if !self.results.meetings.is_empty() {
-            self.meeting_scope = Some(self.results.meetings.iter().map(|g| g.meeting.id).collect());
-        }
+        let selected_meeting = self.results.selected_meeting;
         let conversation_id = *self.selected.get_or_insert_with(Uuid::new_v4);
-        let scope = scope::ask_scope(self.sources, self.date_scope, self.meeting_scope.as_deref());
+        let scope = if let Some(id) = selected_meeting {
+            scope::ask_scope(self.date_scope, Some(&[id]))
+        } else {
+            scope::ask_scope(self.date_scope, self.meeting_scope.as_deref())
+        };
+        self.clear_meeting_search(window, cx);
         self.follow_stream = true;
         self.data.update(cx, |data, cx| {
             data.request(
@@ -505,7 +518,7 @@ impl AskPage {
             return;
         };
         self.results = Results::default();
-        let scope = scope::ask_scope(self.sources, self.date_scope, self.meeting_scope.as_deref());
+        let scope = scope::ask_scope(self.date_scope, self.meeting_scope.as_deref());
         self.follow_stream = true;
         self.data.update(cx, |data, cx| {
             data.request(
@@ -540,24 +553,19 @@ impl AskPage {
 
     // -------------------------------------------------------------- search
 
-    fn on_query_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending_question.as_deref() != Some(self.query.as_str()) {
-            self.pending_question = None;
-        }
+    fn on_search_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.results.selected = 0;
-        self.results.picked_with_keyboard = false;
+        self.results.selected_meeting = None;
         self.run_search(window, cx);
         cx.notify();
     }
 
     fn run_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.query.trim().to_string();
-        self.results.query = self.query.clone();
+        let text = self.search_query.trim().to_string();
+        self.results.query = self.search_query.clone();
         self.results.meetings.clear();
-        self.results.screens.clear();
-        self.results.truncated = false;
-        self.results.expanded.clear();
-        if text.is_empty() || !(self.sources.meetings || self.sources.screen) {
+        self.results.selected_meeting = None;
+        if text.is_empty() {
             self.results.running = false;
             self.search_task = None;
             return;
@@ -570,15 +578,15 @@ impl AskPage {
         let bounds = self.date_scope.bounds();
         let query = search::Query {
             text,
-            facet: self.facet,
-            meetings: self.sources.meetings,
-            screen: self.sources.screen,
+            transcripts_only: true,
+            meetings: true,
+            screen: false,
             meeting_ids: self.meeting_scope.clone(),
             since: bounds.map(|(since, _)| since),
             until: bounds.map(|(_, until)| until),
             limit: 50,
         };
-        let for_query = self.query.clone();
+        let for_query = self.search_query.clone();
         self.search_task = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(160))
@@ -586,40 +594,19 @@ impl AskPage {
             let found = cx
                 .background_spawn(async move { search::run(&library, &meetings, &query) })
                 .await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if this.query != for_query {
+            let _ = this.update_in(cx, |this, _, cx| {
+                if this.search_query != for_query {
                     return;
                 }
                 this.results.meetings = found.meetings;
-                this.results.screens = found.screens;
-                this.results.truncated = found.truncated;
                 this.results.running = false;
                 this.results.selected = this
                     .results
                     .selected
                     .min(this.results.count().saturating_sub(1));
                 cx.notify();
-                if this.pending_question.as_deref() == Some(for_query.as_str()) {
-                    this.ask(for_query.trim().to_string(), window, cx);
-                }
             });
         }));
-    }
-
-    fn open_selected_result(&mut self, cx: &mut Context<Self>) {
-        let selected = self.results.selected;
-        if let Some(group) = self.results.meetings.get(selected) {
-            let at = group.hits[0].moment();
-            let id = group.meeting.id;
-            self.open_meeting(id, at, cx);
-        } else if let Some(screen) = self
-            .results
-            .screens
-            .get(selected - self.results.meetings.len())
-        {
-            let moment = screen.moment.clone();
-            open_screen_moment(&self.data, &moment, cx);
-        }
     }
 
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -629,21 +616,34 @@ impl AskPage {
         }
         let next = (self.results.selected as isize + delta).clamp(0, count as isize - 1) as usize;
         self.results.selected = next;
-        self.results.picked_with_keyboard = true;
-        self.pending_question = None;
+        self.results.selected_meeting = self
+            .results
+            .meetings
+            .get(next)
+            .map(|group| group.meeting.id);
         self.results_scroll
             .scroll_to_item(next + results::HEADER_ROWS);
         cx.notify();
     }
 
+    pub(super) fn select_result_meeting(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.results.selected = self
+            .results
+            .meetings
+            .iter()
+            .position(|group| group.meeting.id == id)
+            .unwrap_or(0);
+        self.results.selected_meeting = Some(id);
+        cx.notify();
+    }
+
     fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.facet = Facet::All;
         self.date_scope = DateScope::AnyTime;
         self.run_search(window, cx);
         cx.notify();
     }
 
-    /// Re-runs the search after a source, date or facet change.
+    /// Re-runs the search after a date change.
     fn scope_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.results.selected = 0;
         self.run_search(window, cx);
@@ -703,6 +703,7 @@ impl Render for AskPage {
                     .flex_1()
                     .min_w_0()
                     .h_full()
+                    .child(self.render_search_input())
                     .child(div().flex_1().min_h_0().child(body))
                     .child(self.render_dock(window, cx)),
             )

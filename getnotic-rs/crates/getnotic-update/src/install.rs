@@ -17,7 +17,7 @@ use std::process::{Command, Stdio};
 /// The relaunched copy waits for the old one to release the library.
 pub const AFTER_UPDATE_ARG: &str = "--after-update";
 /// install.sh's desktop entry and icon name.
-pub const APP_ID: &str = "com.getnotic.GetNotic";
+pub const APP_ID: &str = "com.getnotic.desktopapp";
 const ICON_SIZES: [u32; 8] = [16, 24, 32, 48, 64, 128, 256, 512];
 /// The archive's folder of license texts.
 const LICENSES_DIR: &str = "LICENSES";
@@ -654,7 +654,7 @@ mod tests {
         write(&staged.join("LICENSES/MIT.txt"), "added license");
         write(
             &staged.join(format!("{APP_ID}.desktop")),
-            "[Desktop Entry]\nName=GetNotic\nExec=getnotic %U\nIcon=com.getnotic.GetNotic\n",
+            "[Desktop Entry]\nName=GetNotic\nExec=getnotic %U\nIcon=com.getnotic.desktopapp\n",
         );
         for size in ICON_SIZES {
             write(
@@ -894,7 +894,7 @@ mod tests {
         assert_eq!(
             read(&entry),
             format!(
-                "[Desktop Entry]\nName=GetNotic\nExec={} %U\nIcon=com.getnotic.GetNotic\n",
+                "[Desktop Entry]\nName=GetNotic\nExec={} %U\nIcon=com.getnotic.desktopapp\n",
                 bin.join(APP_BINARY).display()
             )
         );

@@ -1,7 +1,7 @@
 //! Meetings: detection, processing, summaries and speakers. Per-meeting note
 //! export is not implemented on Linux and Windows, so its rows are not shown.
 
-use getnotic_core::settings::{AutoRecordMode, NoteTemplate};
+use getnotic_core::settings::NoteTemplate;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::{Context, SharedString};
@@ -151,18 +151,6 @@ impl SettingsPage {
 
         let meetings = Section::new(getnotic_i18n::tr("Meetings"))
             .row(
-                "settings.autoRecordMode",
-                self.choice(
-                    "settings.autoRecordMode",
-                    getnotic_i18n::tr("When a meeting is detected"),
-                    Some(getnotic_i18n::tr("Only record when everyone has been informed and any consent the meeting or location requires is in place.").into()),
-                    AutoRecordMode::ALL.iter().map(|m| (*m, SharedString::from(getnotic_i18n::tr(m.label())))).collect(),
-                    settings.auto_record_mode,
-                    |s, v| s.auto_record_mode = v,
-                    cx,
-                ),
-            )
-            .row(
                 "settings.detectedApps",
                 settings_row::row(
                     "settings.detectedApps",
@@ -181,27 +169,21 @@ impl SettingsPage {
                     None,
                     settings_row::stepper(
                         "settings-stop-debounce",
-                        getnotic_i18n::format("{debounce} s after audio stops", &[("debounce", format!("{}", debounce))]),
+                        getnotic_i18n::format(
+                            "{debounce} s after audio stops",
+                            &[("debounce", format!("{}", debounce))],
+                        ),
                         debounce > 5.,
                         debounce < 120.,
                         move |step, _, cx| {
                             let next = (debounce + f64::from(step) * 5.).clamp(5., 120.);
-                            debounce_data.update(cx, |data, cx| data.update_settings(|s| s.stop_debounce_seconds = next, cx));
+                            debounce_data.update(cx, |data, cx| {
+                                data.update_settings(|s| s.stop_debounce_seconds = next, cx)
+                            });
                         },
                         cx,
                     ),
                     self.is_focused("settings.stopDebounceSeconds"),
-                    cx,
-                ),
-            )
-            .row(
-                "settings.recordSystemAudio",
-                self.toggle(
-                    "settings.recordSystemAudio",
-                    getnotic_i18n::tr("Record system audio"),
-                    Some(getnotic_i18n::tr("Records the other side of calls from your speakers or headset. Without it, only your microphone is recorded.")),
-                    settings.record_system_audio,
-                    |s, v| s.record_system_audio = v,
                     cx,
                 ),
             )
@@ -211,11 +193,18 @@ impl SettingsPage {
                     "settings.microphoneDevice",
                     getnotic_i18n::tr("Microphone"),
                     None,
-                    settings_row::picker("settings-microphone", microphone_current, microphone_items, move |index, _, cx| {
-                        if let Some(value) = microphone_values.get(index).cloned() {
-                            microphone_data.update(cx, |data, cx| data.update_settings(|s| s.microphone_device = value, cx));
-                        }
-                    }),
+                    settings_row::picker(
+                        "settings-microphone",
+                        microphone_current,
+                        microphone_items,
+                        move |index, _, cx| {
+                            if let Some(value) = microphone_values.get(index).cloned() {
+                                microphone_data.update(cx, |data, cx| {
+                                    data.update_settings(|s| s.microphone_device = value, cx)
+                                });
+                            }
+                        },
+                    ),
                     self.is_focused("settings.microphoneDevice"),
                     cx,
                 ),
@@ -225,7 +214,9 @@ impl SettingsPage {
                 self.toggle(
                     "settings.keepRecordedAudio",
                     getnotic_i18n::tr("Keep recorded audio"),
-                    Some(getnotic_i18n::tr("When off, temporary recording files are removed after transcription.")),
+                    Some(getnotic_i18n::tr(
+                        "When off, temporary recording files are removed after transcription.",
+                    )),
                     settings.keep_recorded_audio,
                     |s, v| s.keep_recorded_audio = v,
                     cx,
@@ -315,17 +306,6 @@ impl SettingsPage {
                     |s, v| s.summary_language = v.to_string(),
                     cx,
                 ),
-            )
-            .row(
-                "settings.meetingNotesUseCalendarContext",
-                self.toggle(
-                    "settings.meetingNotesUseCalendarContext",
-                    getnotic_i18n::tr("Give notes the calendar title and invited names"),
-                    Some(getnotic_i18n::tr("Helps spell names and relate the discussion to the meeting. Names only; email addresses are never included. The transcript stays the only evidence for decisions and actions.")),
-                    settings.meeting_notes_use_calendar_context,
-                    |s, v| s.meeting_notes_use_calendar_context = v,
-                    cx,
-                ),
             );
 
         let speakers = Section::new(getnotic_i18n::tr("Speaker names"))
@@ -352,8 +332,7 @@ impl SettingsPage {
                 ),
             );
 
-        let calendar = self.calendar_section(cx);
-        vec![meetings, calendar, processing, summarization, speakers]
+        vec![meetings, processing, summarization, speakers]
     }
 }
 

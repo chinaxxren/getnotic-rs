@@ -278,26 +278,6 @@ pub const CONNECTIVITY_TEST_SYSTEM: &str =
     "You are a connectivity test. Reply with one short sentence.";
 pub const CONNECTIVITY_TEST_PROMPT: &str = "Say hello and name the model you are.";
 
-/// `FollowUpDraftGenerator.system`.
-pub const FOLLOW_UP_SYSTEM: &str = "You write a short follow-up email the sender will review and send themselves.
-Use only the supplied meeting evidence. Do not invent decisions, owners, dates, numbers, or commitments.
-Greet invited participants by first name when there are only a few; otherwise use a general greeting.
-Thank them briefly, summarize what was decided, list next steps with their owners and due dates, and
-mention open questions. Write \"I\" for actions owned by the sender. Use plain text with simple \"- \" bullets.
-Do not include a signature name, email addresses, or links. Return only the requested JSON object.";
-
-/// `ProjectStatusGenerator.system`.
-pub const PROJECT_STATUS_SYSTEM: &str = "You write a short status note on one project for the person who works on it.
-Use only the supplied evidence from their meetings and overnight work review.
-Say where the project stands now: the latest state, what changed recently, decisions, concerns,
-and what is still open. When meetings disagree, prefer the newest one (M1 is the newest).
-Do not invent owners, dates, numbers, or commitments. \"Speaker 4\" and similar labels are unnamed
-participants; keep them unnamed. \"The user\" is the person reading the note; address them as \"you\".
-overview: one or two plain sentences on where it stands. points: at most five short points, newest
-first, each with the label of the meeting it comes from, or \"review\" for an overnight review note.
-open_questions: at most three questions the evidence leaves open; an empty list when there are none.
-Return only the requested JSON object.";
-
 /// `AskLibraryEngine` (CLI/MCP `ask_library`). `today` is
 /// `EEEE, yyyy-MM-dd`, `zone` the time zone identifier.
 pub fn ask_library_system(today: &str, zone: &str) -> String {

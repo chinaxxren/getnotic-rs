@@ -17,10 +17,7 @@ GetNotic can store the following under its Application Support directory:
 
 - meeting microphone and system-audio tracks, and an AAC copy of the audio
   in recordings you import;
-- transcripts, summaries, notes, search indexes, and meeting metadata,
-  including attendee names and emails for calendar-matched meetings and,
-  only when you turn on **Use invitation agendas**, the invitation's agenda
-  with joining details, links, phone numbers, and addresses removed;
+- transcripts, summaries, notes, search indexes, and meeting metadata;
 - the names GetNotic added to a meeting's transcription vocabulary;
 - the projects you track in Projects, suggestions you mark **Not a Project**,
   and the "Where it stands" notes written for tracked projects;
@@ -218,17 +215,9 @@ remain in your chosen folders until removed; deleting a meeting does not delete
 its exported note. Disabling these features stops future runs; it does not
 delete those existing copies.
 
-Browser meeting detection checks the Meet document URL and call controls through Accessibility. When the controls cannot be read, it checks whether the call's window and tab are still open by their titles. These transient lifecycle checks do not retain page text, participant names, or pixels, and the call tab's title is kept in memory only. Calendar entries and browser audio alone cannot authorize automatic recording.
-
-An authorized browser recording continues when call observation is unavailable,
-including a temporarily missing browser host. It stops when you press Stop or
-when GetNotic positively verifies the call ended or its bound tab closed. The
-recording UI keeps the uncertainty visible. Capture is scoped to an application
-process, not reliably to one tab, so continuing browser capture may include
-other tabs playing audio in that process. A replacement browser host must verify
-the same call before recovery attaches; uncertainty does not authorize another
-app, a global audio tap, or a new automatic recording. Microphone-only recording
-never acquires system audio through recovery.
+Meeting audio is captured only after you start a recording. It continues until
+you stop it or quit GetNotic; the app does not inspect meeting windows, browser
+call controls, or calendars to identify calls.
 
 Recordings also keep local PCM recovery checkpoints, manifests, and capture-health
 reports beside the original tracks. These follow the meeting's deletion rules
@@ -347,9 +336,8 @@ The app may make these outbound connections:
   model list from that approved origin at most once a day, or asks an allowed
   Ollama server for the selected model's capabilities. These requests carry
   no API key or content; the Ollama one names only the model.
-  Meeting notes sent to an approved server can include the calendar title,
-  invited participants' names, titles of documents on screen during the call,
-  and, when enabled, the invitation agenda; each has its own setting.
+  Meeting notes sent to an approved server can include titles of documents on
+  screen during the recording when screen context is enabled.
   Follow-up drafts and pre-meeting briefs are written only by an on-device
   Think model. A tracked project's "Where it stands" note uses the Think model
   you chose: **Write Note** or **Update** sends the project's names, the lines
@@ -397,7 +385,7 @@ The app may make these outbound connections:
   dictation recordings, the live preview while recording when you turn it on,
   and the Transcribe model check's built-in spoken sample. Each clip carries
   the model id, the language hint, and the transcription vocabulary, including
-  names added from your calendar, related meetings, and projects. The server
+  names added from related meetings and projects. The server
   returns text. For a meeting track with several voices, MAI-Transcribe-2,
   Gemini 3.5 Transcribe, and Whisper large-v3 turbo on OpenRouter are also
   asked when each word was spoken in the clip, and GetNotic matches those words
@@ -534,19 +522,7 @@ GetNotic asks only for permissions needed by enabled features. macOS does not
 grant optional permissions until you approve them:
 
 - Microphone and system audio for recording meetings.
-- Calendar access for meeting detection, titles, local speaker-name
-  suggestions, and names used as transcription vocabulary and meeting-notes
-  context. The separate, off-by-default **Use invitation agendas** setting
-  also reads the invitation's notes, keeps only the agenda text, and saves it
-  with calendar-matched recordings; agendas already saved stay with their
-  meeting until it is deleted. Attendee emails remain in meeting metadata, are
-  deleted with the meeting, and are never added to transcripts, exports, CLI
-  or MCP results, or model prompts. On this Mac they help recognize the same
-  person across meetings in People, where they are never shown, and, once you
-  connect email, choose which mail conversations GetNotic downloads. When an
-  attendee has no display name, People uses the name suggested from a company
-  address ("dragan@…" becomes "Dragan"); the address itself is not shown.
-- Accessibility for browser-meeting detection, Autocomplete (the Cotyping
+- Accessibility for Autocomplete (the Cotyping
   engine), dictation insertion, selection actions, visible-text context, and
   approved agent interaction.
 - Screen Recording when visual screen context is selected. Meeting-speaker
@@ -981,21 +957,6 @@ platform differences:
 - **The live transcript preview** runs only when you start it during a
   recording. It uses the local transcription model and is not saved; the
   full transcript replaces it after the meeting.
-- **Calendar** is off until you turn on **Use calendar to improve detection**
-  in Settings → Meetings. Instead of the Mac Calendar it reads:
-  - private calendar links you add (an iCal feed such as Google Calendar's
-    secret address or a published Outlook calendar, or a CalDAV collection).
-    Each link is fetched from its own server every five minutes while
-    calendar use is on. Links can carry credentials, so they are kept only in
-    the system credential store, and only their host appears in Settings and
-    in logs;
-  - on Linux, the calendars of Evolution Data Server (including GNOME Online
-    Accounts), read on this computer over D-Bus.
-  Events stay in memory. Matched recordings keep the same metadata as on
-  macOS, including the agenda only with **Use invitation agendas**. The
-  addresses you enter as your own are kept in settings to leave you out of
-  attendee lists and skip invitations you declined. The pre-meeting brief on
-  Today is written only by a Think model on this computer and is not saved.
 - **Remote Think** is off until you choose a server or plan under Settings →
   Models → Connections and turn on its approval. The built-in model on this
   PC stays the default.
@@ -1045,9 +1006,7 @@ platform differences:
   the next dictation, and **Clear** deletes the file. Text dictated into a
   password manager is never kept; password fields in other apps can't be
   detected there. There is no **Learn from my dictation**.
-- **Meeting detection** looks at which apps are using the microphone
-  (PulseAudio source outputs on Linux, WASAPI capture sessions on Windows) and
-  by default asks with a notification before recording. System audio comes
+- **Manual meeting recording** starts only when you choose Record. System audio comes
   from the whole output (a PulseAudio or PipeWire monitor, or WASAPI loopback),
   not from one app, so anything else playing during a recording is recorded
   too.
@@ -1068,8 +1027,7 @@ platform differences:
 - **Network access** is limited to model and runtime downloads you request
   (models from Hugging Face and GitHub, the llama.cpp runtime from GitHub, the
   OCR model from the ocrs project's storage), Agent Mode setup, update checks,
-  AI servers and subscription plans you approve, and the calendar links you
-  add.
+  AI servers and subscription plans you approve.
 
 ## Security and changes
 

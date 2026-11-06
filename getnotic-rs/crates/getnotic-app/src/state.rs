@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use getnotic_core::{ActionStatus, Library, Meeting, Settings};
+use getnotic_core::{Library, Meeting, Settings};
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString};
 use uuid::Uuid;
 
@@ -16,8 +16,6 @@ use uuid::Uuid;
 pub enum Section {
     Meetings,
     LiveTranscription,
-    People,
-    Projects,
     Ask,
     Settings,
 }
@@ -36,6 +34,7 @@ pub enum MeetingTab {
     Summary,
     Transcript,
     Notes,
+    ManualNotes,
     Review,
 }
 
@@ -149,11 +148,8 @@ pub struct AppData {
     /// Set by the sidebar's 会议记录: Meetings returns to its list.
     pub meeting_list_requested: bool,
     pub ask_request: Option<AskRequest>,
-    /// A person (`PersonProfile::id`) for People to select.
-    pub person_focus: Option<String>,
-    /// A project (`ProjectProfile::id`) for Projects to select.
-    pub project_focus: Option<String>,
     pub recording: RecordingState,
+    pub recording_audio_source: getnotic_engine::AudioSource,
     pub processing: HashMap<Uuid, ProcessingStage>,
     /// File names waiting to be imported, the one in progress first.
     pub importing: Vec<SharedString>,
@@ -163,7 +159,6 @@ pub struct AppData {
     pub import_post_processing: bool,
     pub background: Vec<BackgroundItem>,
     pub toast: Option<Toast>,
-    pub day_memory_paused: bool,
     pub inference_label: SharedString,
     pub remote_hosts: Vec<SharedString>,
     /// The answer being written right now, if any. The engine appends text
@@ -175,8 +170,6 @@ pub struct AppData {
     pub models: ModelStatus,
     /// Day whose digest is being written.
     pub digest_running: Option<chrono::NaiveDate>,
-    /// Project ids whose "Where it stands" note is being written.
-    pub project_notes_running: Vec<String>,
     /// Microphone names for the device pickers in Settings, filled by the engine.
     pub audio_inputs: Vec<SharedString>,
     /// Settings is recording a new shortcut: global shortcuts should pause
@@ -184,29 +177,10 @@ pub struct AppData {
     pub shortcut_recording: bool,
     /// "Mic · Receiving audio" / "System · Not attached" while recording.
     pub recording_statuses: Option<(SharedString, SharedString)>,
-    /// The latest "Write with Think" for a meeting's follow-up.
-    pub follow_up: Option<(Uuid, FollowUpWriting)>,
     /// The opt-in live transcript preview of the meeting being recorded.
     pub live_preview: getnotic_engine::LivePreview,
     /// Screen context capture, as the engine reports it.
     pub screen: getnotic_engine::ScreenStatus,
-    /// The user's calendars, as the engine last read them.
-    pub calendar: getnotic_engine::CalendarSnapshot,
-    /// Today's preparation for the next meeting (in memory only).
-    pub meeting_preparation: Option<getnotic_engine::MeetingPreparation>,
-}
-
-/// A follow-up being rewritten with Think (`FollowUpDraftSheet`).
-#[derive(Clone, Debug, PartialEq)]
-pub enum FollowUpWriting {
-    Writing,
-    Written {
-        subject: SharedString,
-        body: SharedString,
-        /// "Qwen3.5 4B", for "Written on this PC by …".
-        model: SharedString,
-    },
-    Failed(SharedString),
 }
 
 /// Progress of an answer in Ask.
@@ -317,32 +291,26 @@ impl AppData {
             meeting_focus: None,
             meeting_list_requested: false,
             ask_request: None,
-            person_focus: None,
-            project_focus: None,
             recording: RecordingState::Idle,
+            recording_audio_source: getnotic_engine::AudioSource::Microphone,
             processing: HashMap::new(),
             import_task: None,
             import_progress: None,
             import_post_processing: false,
             background: Vec::new(),
             toast: None,
-            day_memory_paused: false,
             inference_label,
             remote_hosts,
             ask_stream: None,
             downloads: HashMap::new(),
             models: ModelStatus::default(),
             digest_running: None,
-            project_notes_running: Vec::new(),
             recording_statuses: None,
-            follow_up: None,
             live_preview: Default::default(),
             audio_inputs: Vec::new(),
             shortcut_recording: false,
             screen: Default::default(),
             importing: Vec::new(),
-            calendar: Default::default(),
-            meeting_preparation: None,
         }
     }
 
@@ -372,18 +340,6 @@ impl AppData {
             at,
         });
         self.section = Section::Meetings;
-        cx.notify();
-    }
-
-    pub fn open_person(&mut self, id: String, cx: &mut Context<Self>) {
-        self.person_focus = Some(id);
-        self.section = Section::People;
-        cx.notify();
-    }
-
-    pub fn open_project(&mut self, id: String, cx: &mut Context<Self>) {
-        self.project_focus = Some(id);
-        self.section = Section::Projects;
         cx.notify();
     }
 
@@ -436,40 +392,6 @@ impl AppData {
     pub fn mark_library_changed(&mut self, cx: &mut Context<Self>) {
         self.revision += 1;
         cx.notify();
-    }
-
-    pub fn set_action_status(
-        &mut self,
-        meeting_id: Uuid,
-        action_id: String,
-        status: ActionStatus,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(meeting) = self.meeting(meeting_id).cloned() else {
-            return;
-        };
-        let library = self.library.clone();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(
-                    async move { library.set_action_status(&meeting, &action_id, status) },
-                )
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if let Err(err) = result {
-                    this.show_error(
-                        getnotic_i18n::format(
-                            "Could not update the action: {err}",
-                            &[("err", format!("{:#}", err))],
-                        ),
-                        cx,
-                    );
-                }
-                this.revision += 1;
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     /// Processing that blocks merging or undoing a merge:
@@ -725,7 +647,9 @@ impl AppData {
     }
 
     pub fn start_recording(&mut self, cx: &mut Context<Self>) {
-        cx.emit(AppEvent::StartRecording);
+        self.live_preview = getnotic_engine::LivePreview::default();
+        cx.emit(AppEvent::StartRecording(self.recording_audio_source));
+        cx.notify();
     }
 
     pub fn stop_recording(&mut self, cx: &mut Context<Self>) {
@@ -774,7 +698,7 @@ impl AppData {
 /// `digest_running`, …) followed by `revision` bumps when files changed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AppEvent {
-    StartRecording,
+    StartRecording(getnotic_engine::AudioSource),
     StopRecording,
     SettingsChanged,
     AppearanceChanged,
@@ -798,25 +722,12 @@ pub enum AppEvent {
     DeleteModel(String),
     /// Download every model the current settings need.
     PrepareModels,
-    /// Write the "Where it stands" note for a project id.
-    WriteProjectNote(String),
-    /// Rewrite a meeting's follow-up outline with the local Think model.
-    WriteFollowUp(Uuid),
     /// Start, pause, resume or retry the live transcript preview.
     LivePreview(getnotic_engine::LivePreviewCommand),
-    /// A meeting app started a call while recording asks first.
-    MeetingDetected {
-        app_name: String,
-        title: String,
-    },
     /// Store the API key for the OpenAI-compatible server in the system
     /// credential store (never in settings.json).
     SaveApiKey(String),
     SaveProviderApiKey(getnotic_engine::secrets::ProviderSecret, String),
-    /// "Capture Screen Now" (tray and Timeline).
-    /// Replace the private calendar links kept in the credential store.
-    SetCalendarLinks(Vec<String>),
-    RefreshCalendar,
 }
 
 impl gpui_kit::EventEmitter<AppEvent> for AppData {}

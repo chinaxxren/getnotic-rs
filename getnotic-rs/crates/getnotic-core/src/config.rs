@@ -28,6 +28,16 @@ const TRANSCRIPTION_PATH: &str = "/ws/transcription";
 #[serde(default)]
 pub struct Config {
     pub server: ServerConfig,
+    pub window: WindowConfig,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct WindowConfig {
+    /// Main window width in GPUI logical pixels.
+    pub width: Option<u32>,
+    /// Main window height in GPUI logical pixels.
+    pub height: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -81,6 +91,12 @@ impl Config {
         }
         if non_empty(&other.server.websocket_url).is_some() {
             self.server.websocket_url = other.server.websocket_url;
+        }
+        if other.window.width.is_some() {
+            self.window.width = other.window.width;
+        }
+        if other.window.height.is_some() {
+            self.window.height = other.window.height;
         }
         self
     }
@@ -170,6 +186,8 @@ mod tests {
         let config =
             Config::parse(PROJECT_CONFIG).expect("getnotic-rs/config.toml must be valid TOML");
         assert!(non_empty(&config.server.base_url).is_some());
+        assert_eq!(config.window.width, Some(960));
+        assert_eq!(config.window.height, Some(640));
     }
 
     #[test]
@@ -181,6 +199,15 @@ mod tests {
         let merged = project.merged(local);
         assert_eq!(merged.server.base_url.as_deref(), Some("http://b"));
         assert_eq!(merged.server.websocket_url.as_deref(), Some("ws://a/ws"));
+    }
+
+    #[test]
+    fn library_window_config_overrides_each_dimension_independently() {
+        let project = Config::parse("[window]\nwidth = 960\nheight = 640\n").unwrap();
+        let local = Config::parse("[window]\nwidth = 1180\n").unwrap();
+        let merged = project.merged(local);
+        assert_eq!(merged.window.width, Some(1180));
+        assert_eq!(merged.window.height, Some(640));
     }
 
     #[test]

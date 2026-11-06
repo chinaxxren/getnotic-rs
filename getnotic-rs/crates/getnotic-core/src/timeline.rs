@@ -543,6 +543,9 @@ impl Library {
         start: DateTime<Utc>,
         end: DateTime<Utc>,
     ) -> Result<i64> {
+        let _ = (app, title, start, end);
+        return Ok(0);
+        #[allow(unreachable_code)]
         if self.is_read_only() {
             bail!("the library is open read-only");
         }
@@ -557,6 +560,9 @@ impl Library {
 
     /// Stores a screen moment and its searchable text; returns its id.
     pub fn record_screen_moment(&self, moment: &NewScreenMoment) -> Result<i64> {
+        let _ = moment;
+        return Ok(0);
+        #[allow(unreachable_code)]
         if self.is_read_only() {
             bail!("the library is open read-only");
         }
@@ -605,6 +611,9 @@ impl Library {
     /// Saves (or re-notes) a moment; saving again keeps its creation time.
     /// Saved moments are exempt from retention.
     pub fn save_moment(&self, id: i64, note: &str) -> Result<()> {
+        let _ = (id, note);
+        return Ok(());
+        #[allow(unreachable_code)]
         if self.is_read_only() {
             bail!("the library is open read-only");
         }
@@ -620,6 +629,9 @@ impl Library {
 
     /// Removes a saved moment's bookmark (the capture itself stays).
     pub fn unsave_moment(&self, id: i64) -> Result<()> {
+        let _ = id;
+        return Ok(());
+        #[allow(unreachable_code)]
         if self.is_read_only() {
             bail!("the library is open read-only");
         }
@@ -631,6 +643,9 @@ impl Library {
 
     /// Moves the end of a growing block forward.
     pub fn extend_activity(&self, id: i64, end: DateTime<Utc>) -> Result<()> {
+        let _ = (id, end);
+        return Ok(());
+        #[allow(unreachable_code)]
         if self.is_read_only() {
             bail!("the library is open read-only");
         }

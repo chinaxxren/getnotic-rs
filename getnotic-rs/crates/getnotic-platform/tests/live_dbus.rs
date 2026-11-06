@@ -179,9 +179,10 @@ fn tray_menu_items_reach_the_callback() {
     let icon = (vec![0x40u8; 22 * 22 * 4], 22, 22);
     let tray = Tray::new(
         icon,
+        &[],
         "GetNotic",
         standard_items(&TrayMenuState {
-            subtitle: "Asks before recording meetings".into(),
+            subtitle: "Manual recording only".into(),
             ..Default::default()
         }),
         Box::new(move |event| {

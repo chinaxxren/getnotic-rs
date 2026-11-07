@@ -2,10 +2,10 @@
 //! `ThinkExecution.swift`, `ReasoningLevels.swift`, `EmbeddingIndex.swift`).
 //!
 //! The built-in backend leases the local `llama-server` for each request.
-//! Ollama and OpenAI-compatible servers on another machine are refused until
-//! the user approves their exact origin (`access::remote_block_reason`).
+//! Configuring an Ollama or OpenAI-compatible server authorizes it to receive
+//! context; public endpoints must use HTTPS.
 //! Anthropic's API speaks its own Messages API ([`crate::anthropic`]). A
-//! ChatGPT or Claude plan ([`crate::plans`]) needs its own approval entry.
+//! ChatGPT or Claude plan ([`crate::plans`]) needs its own consent entry.
 
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,7 +17,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use getnotic_core::Settings;
-use getnotic_core::access::{is_loopback_url, remote_block_reason};
+use getnotic_core::access::{is_loopback_url, remote_endpoint_block_reason};
 use getnotic_core::settings::{
     OpenRouterDataPolicy, ReasoningLevel, SubscriptionPlan, SummarizerBackend,
 };
@@ -197,10 +197,11 @@ pub struct ThinkClient {
     inner: Arc<Inner>,
 }
 
-fn consent(url: &str, approved: &[String]) -> Result<()> {
-    match remote_block_reason(url, approved) {
-        Some(reason) => Err(AiError::ConsentRequired(reason).into()),
-        None => Ok(()),
+fn validate_remote_endpoint(url: &str) -> Result<()> {
+    if let Some(reason) = remote_endpoint_block_reason(url) {
+        Err(AiError::ConsentRequired(reason).into())
+    } else {
+        Ok(())
     }
 }
 
@@ -209,7 +210,7 @@ fn trimmed_base(url: &str) -> String {
 }
 
 impl ThinkClient {
-    /// The Think backend `settings` select. Remote servers must be approved.
+    /// The Think backend `settings` select. Configured remote endpoints are enabled.
     /// An OpenAI-compatible API key comes from the platform keyring; pass it
     /// with [`with_api_key`](Self::with_api_key).
     pub fn new(runtime: &RuntimeManager, settings: &Settings) -> Result<Self> {
@@ -227,7 +228,7 @@ impl ThinkClient {
             }
             SummarizerBackend::Ollama => {
                 let base = trimmed_base(&settings.ollama_base_url);
-                consent(&base, &settings.approved_remote_inference_origins)?;
+                validate_remote_endpoint(&base)?;
                 Backend::Ollama {
                     base,
                     model: settings.ollama_model.trim().to_string(),
@@ -235,7 +236,7 @@ impl ThinkClient {
             }
             SummarizerBackend::OpenAICompatible => {
                 let base = trimmed_base(&settings.openai_base_url);
-                consent(&base, &settings.approved_remote_inference_origins)?;
+                validate_remote_endpoint(&base)?;
                 if settings.openai_model.trim().is_empty() {
                     return Err(AiError::NoModel.into());
                 }
@@ -301,14 +302,9 @@ impl ThinkClient {
         )
     }
 
-    pub fn openai_compatible(
-        base_url: &str,
-        model: &str,
-        api_key: Option<String>,
-        approved: &[String],
-    ) -> Result<Self> {
+    pub fn openai_compatible(base_url: &str, model: &str, api_key: Option<String>) -> Result<Self> {
         let base = trimmed_base(base_url);
-        consent(&base, approved)?;
+        validate_remote_endpoint(&base)?;
         if anthropic::is_anthropic(&base) {
             return Ok(Self::from_backend(
                 Backend::Anthropic(anthropic::Engine {
@@ -332,9 +328,9 @@ impl ThinkClient {
         ))
     }
 
-    pub fn ollama(base_url: &str, model: &str, approved: &[String]) -> Result<Self> {
+    pub fn ollama(base_url: &str, model: &str) -> Result<Self> {
         let base = trimmed_base(base_url);
-        consent(&base, approved)?;
+        validate_remote_endpoint(&base)?;
         Ok(Self::from_backend(
             Backend::Ollama {
                 base,
@@ -2137,7 +2133,7 @@ mod tests {
                 chat_reply("ok", "stop")
             }
         });
-        let client = ThinkClient::openai_compatible(&server.url("/v1"), "m", None, &[]).unwrap();
+        let client = ThinkClient::openai_compatible(&server.url("/v1"), "m", None).unwrap();
         assert_eq!(client.complete(&ChatRequest::new("s", "u")).unwrap(), "ok");
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
@@ -2154,8 +2150,7 @@ mod tests {
             ])
         });
         let client =
-            ThinkClient::openai_compatible(&server.url("/v1"), "m", Some("key".into()), &[])
-                .unwrap();
+            ThinkClient::openai_compatible(&server.url("/v1"), "m", Some("key".into())).unwrap();
         let mut deltas = Vec::new();
         let text = client
             .stream(&ChatRequest::new("s", "u"), &mut |d| {
@@ -2202,7 +2197,7 @@ mod tests {
                 chat_reply("whole", "stop")
             }
         });
-        let client = ThinkClient::openai_compatible(&server.url("/v1"), "m", None, &[]).unwrap();
+        let client = ThinkClient::openai_compatible(&server.url("/v1"), "m", None).unwrap();
         let mut seen = String::new();
         assert_eq!(
             client
@@ -2231,7 +2226,7 @@ mod tests {
             ),
             _ => Reply::Text(404, String::new()),
         });
-        let client = ThinkClient::ollama(&server.url(""), "", &[]).unwrap();
+        let client = ThinkClient::ollama(&server.url(""), "").unwrap();
         let schema = json!({"type": "object"});
         let text = client
             .complete(
@@ -2260,31 +2255,14 @@ mod tests {
     }
 
     #[test]
-    fn remote_servers_need_approval_and_https() {
-        let err = ThinkClient::openai_compatible("https://api.openai.com/v1", "gpt-4.1", None, &[])
+    fn configured_remote_servers_need_https() {
+        let client =
+            ThinkClient::openai_compatible("https://api.openai.com/v1", "gpt-4.1", None).unwrap();
+        assert!(!client.is_local());
+        let err = ThinkClient::ollama("http://example.com:11434", "m")
             .err()
             .unwrap();
-        assert!(matches!(
-            err.downcast_ref::<AiError>(),
-            Some(AiError::ConsentRequired(_))
-        ));
-        assert!(err.to_string().contains("https://api.openai.com"));
-        let err = ThinkClient::ollama(
-            "http://example.com:11434",
-            "m",
-            &["http://example.com:11434".into()],
-        )
-        .err()
-        .unwrap();
         assert!(err.to_string().contains("HTTPS"));
-        let client = ThinkClient::openai_compatible(
-            "https://api.openai.com/v1",
-            "gpt-4.1",
-            None,
-            &["https://api.openai.com".into()],
-        )
-        .unwrap();
-        assert!(!client.is_local());
         assert_eq!(client.display_name(), "gpt-4.1 · api.openai.com");
         assert!(client.inference_privacy().contains("api.openai.com"));
         assert_eq!(client.structured_output_enum_limit(), Some(1_000));
@@ -2297,8 +2275,6 @@ mod tests {
         settings.openai_model = "meta/llama".into();
         let dir = tempfile::tempdir().unwrap();
         let runtime = RuntimeManager::new(getnotic_core::LibraryPaths::new(dir.path()), &settings);
-        assert!(ThinkClient::new(&runtime, &settings).is_err());
-        settings.approved_remote_inference_origins = vec!["https://openrouter.ai".into()];
         let client = ThinkClient::new(&runtime, &settings).unwrap();
         assert_eq!(client.structured_output_enum_limit(), Some(500));
     }
@@ -2394,7 +2370,6 @@ mod tests {
             summarizer_backend: SummarizerBackend::OpenAICompatible,
             openai_base_url: "https://openrouter.ai/api/v1".into(),
             openai_model: "meta/llama".into(),
-            approved_remote_inference_origins: vec!["https://openrouter.ai".into()],
             ..Settings::default()
         };
         let runtime = RuntimeManager::new(getnotic_core::LibraryPaths::new(dir.path()), &settings);
@@ -2423,11 +2398,6 @@ mod tests {
             ..Settings::default()
         };
         let runtime = RuntimeManager::new(getnotic_core::LibraryPaths::new(dir.path()), &settings);
-        assert!(
-            ThinkClient::new(&runtime, &settings).is_err(),
-            "needs approval"
-        );
-        settings.approved_remote_inference_origins = vec!["https://api.anthropic.com".into()];
         let client = ThinkClient::new(&runtime, &settings)
             .unwrap()
             .with_api_key(Some("sk-ant".into()))
@@ -2452,8 +2422,6 @@ mod tests {
         let mut settings = Settings {
             summarizer_backend: SummarizerBackend::ChatGptPlan,
             chatgpt_plan_model: "gpt-5.5".into(),
-            // An API approval for the same company does not cover the plan.
-            approved_remote_inference_origins: vec!["https://api.openai.com".into()],
             ..Settings::default()
         };
         let runtime = RuntimeManager::new(getnotic_core::LibraryPaths::new(dir.path()), &settings);

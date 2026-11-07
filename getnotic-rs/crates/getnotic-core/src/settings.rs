@@ -163,8 +163,8 @@ pub struct Settings {
     pub retention_days: u32,
     #[serde(rename = "keepOCRTextForever")]
     pub keep_ocr_text_forever: bool,
+    /// Subscription plan consent keys only; configured API endpoints do not use this list.
     pub approved_remote_inference_origins: Vec<String>,
-    pub approved_remote_transcription_origins: Vec<String>,
 
     // Models
     pub transcription_model: String,
@@ -178,6 +178,8 @@ pub struct Settings {
     /// summarized. Remembered across launches.
     pub model_source: ModelSource,
     pub transcription_config: TranscriptionConfig,
+    /// Saved remote provider while the active transcription mode is local.
+    pub remote_transcription_config: Option<TranscriptionProviderConfig>,
     pub transcription_prompt: String,
     pub auto_transcription_vocabulary: bool,
     pub summarizer_backend: SummarizerBackend,
@@ -258,7 +260,6 @@ impl Default for Settings {
             retention_days: 14,
             keep_ocr_text_forever: false,
             approved_remote_inference_origins: Vec::new(),
-            approved_remote_transcription_origins: Vec::new(),
 
             transcription_model: "qwen3-asr-0.6b".into(),
             transcription_language: "auto".into(),
@@ -273,6 +274,7 @@ impl Default for Settings {
                 },
                 per_language: BTreeMap::new(),
             },
+            remote_transcription_config: None,
             transcription_prompt: String::new(),
             auto_transcription_vocabulary: true,
             summarizer_backend: SummarizerBackend::BuiltIn,
@@ -344,7 +346,7 @@ impl Settings {
             .unwrap_or(self.think_reasoning_level)
     }
 
-    /// Whether the selected Think backend runs on this machine without approval.
+    /// Whether the selected Think backend avoids sending inference to a remote service.
     pub fn think_is_local(&self) -> bool {
         match self.summarizer_backend {
             SummarizerBackend::BuiltIn => true,
@@ -501,10 +503,9 @@ impl SummarizerBackend {
 /// of an API key (`SubscriptionPlan.swift`). Requests count toward that
 /// plan's usage limits.
 ///
-/// Each plan has its own entry in `approved_remote_inference_origins`. The
-/// entries are not URL origins, so approving an API server
-/// (`https://api.openai.com` with a key) never approves plan usage, and the
-/// reverse: the two run under different provider terms.
+/// Each plan has its own consent entry in `approved_remote_inference_origins`.
+/// Configuring an API endpoint does not grant plan consent; these run under
+/// different provider terms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SubscriptionPlan {
     ChatGpt,
@@ -571,12 +572,6 @@ impl SubscriptionPlan {
         }
     }
 
-    pub fn for_consent_key(key: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|plan| plan.consent_key().eq_ignore_ascii_case(key.trim()))
-    }
-
     pub fn is_approved(self, settings: &Settings) -> bool {
         settings
             .approved_remote_inference_origins
@@ -610,14 +605,6 @@ impl SubscriptionPlan {
             self.provider_name(),
             self.title()
         )
-    }
-
-    /// The approval list shows a plan entry by name rather than its key.
-    pub fn approval_display_name(entry: &str) -> String {
-        match Self::for_consent_key(entry) {
-            Some(plan) => format!("{} · {}", plan.title(), plan.destination_host()),
-            None => entry.to_string(),
-        }
     }
 }
 
@@ -701,7 +688,7 @@ mod tests {
         // As the Mac writes them, beside keys this port does not know.
         std::fs::write(
             &path,
-            r#"{"summarizerBackend":"Claude plan","claudePlanModel":"sonnet","chatGPTPlanModel":"gpt-5.5","chatGPTPlanNoticeAcknowledged":true,"openRouterDataPolicy":"accountPolicy","approvedRemoteInferenceOrigins":["claude-plan://api.anthropic.com","https://openrouter.ai"],"diarizationModel":"nemotron3"}"#,
+            r#"{"summarizerBackend":"Claude plan","claudePlanModel":"sonnet","chatGPTPlanModel":"gpt-5.5","chatGPTPlanNoticeAcknowledged":true,"openRouterDataPolicy":"accountPolicy","approvedRemoteInferenceOrigins":["claude-plan://api.anthropic.com"],"diarizationModel":"nemotron3"}"#,
         )
         .unwrap();
         let settings = Settings::load(&path);
@@ -751,47 +738,21 @@ mod tests {
 
     #[test]
     fn plan_approval_is_its_own_entry() {
-        let mut settings = Settings {
-            approved_remote_inference_origins: vec!["https://api.openai.com".into()],
-            ..Settings::default()
-        };
-        // An API-server approval for the same company never covers a plan.
+        let mut settings = Settings::default();
         assert!(!SubscriptionPlan::ChatGpt.is_approved(&settings));
         SubscriptionPlan::ChatGpt.set_approved(&mut settings, true);
         SubscriptionPlan::ChatGpt.set_approved(&mut settings, true);
         assert_eq!(
             settings.approved_remote_inference_origins,
-            vec![
-                "https://api.openai.com".to_string(),
-                "chatgpt-plan://api.openai.com".to_string()
-            ]
-        );
-        assert!(
-            crate::access::remote_block_reason(
-                "https://api.openai.com/v1",
-                &["chatgpt-plan://api.openai.com".to_string()]
-            )
-            .is_some()
-        );
-        assert_eq!(
-            SubscriptionPlan::approval_display_name("chatgpt-plan://api.openai.com"),
-            "ChatGPT plan · api.openai.com"
-        );
-        assert_eq!(
-            SubscriptionPlan::approval_display_name("https://openrouter.ai"),
-            "https://openrouter.ai"
+            vec!["chatgpt-plan://api.openai.com".to_string()]
         );
         SubscriptionPlan::ChatGpt.set_approved(&mut settings, false);
         assert_eq!(
             settings.approved_remote_inference_origins,
-            vec!["https://api.openai.com".to_string()]
+            Vec::<String>::new()
         );
         for plan in SubscriptionPlan::ALL {
             assert_eq!(SubscriptionPlan::for_backend(plan.backend()), Some(plan));
-            assert_eq!(
-                SubscriptionPlan::for_consent_key(plan.consent_key()),
-                Some(plan)
-            );
         }
     }
 

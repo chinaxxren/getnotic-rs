@@ -10,8 +10,8 @@
 use crate::i18n::h_flex;
 use getnotic_core::Settings;
 use getnotic_core::settings::{
-    GenerationBudget, RemoteTranscriptionProvider, SubscriptionPlan, SummarizerBackend,
-    TranscriptionProviderConfig,
+    GenerationBudget, ModelSource, RemoteTranscriptionProvider, SubscriptionPlan,
+    SummarizerBackend, TranscriptionProviderConfig,
 };
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -64,11 +64,83 @@ fn configured_speech_label(settings: &Settings) -> String {
 }
 
 fn set_local_speech_model(settings: &mut Settings, model: &str) {
+    if let TranscriptionProviderConfig::Remote { .. } = settings.transcription_config.default {
+        settings.remote_transcription_config = Some(settings.transcription_config.default.clone());
+    }
     settings.transcription_config.default = TranscriptionProviderConfig::Local {
         model: model.to_string(),
         use_gpu: true,
     };
     settings.transcription_model = model.to_string();
+    settings.transcription_config.per_language.clear();
+    settings.model_source = ModelSource::Local;
+}
+
+fn set_remote_speech_provider(settings: &mut Settings, provider: RemoteTranscriptionProvider) {
+    let defaults = match provider {
+        RemoteTranscriptionProvider::Deepgram => ("https://api.deepgram.com", "nova-3"),
+        RemoteTranscriptionProvider::Groq => ("https://api.groq.com/openai/v1", "whisper-large-v3"),
+        RemoteTranscriptionProvider::Generic => ("", ""),
+    };
+    let config = match settings.remote_transcription_config.as_ref() {
+        Some(TranscriptionProviderConfig::Remote {
+            provider: current,
+            model,
+            base_url,
+        }) if *current == provider => TranscriptionProviderConfig::Remote {
+            provider,
+            model: model.clone(),
+            base_url: base_url.clone(),
+        },
+        _ => TranscriptionProviderConfig::Remote {
+            provider,
+            model: defaults.1.into(),
+            base_url: defaults.0.into(),
+        },
+    };
+    settings.remote_transcription_config = Some(config.clone());
+    settings.transcription_config.default = config;
+    settings.transcription_config.per_language.clear();
+}
+
+fn is_remote_speech(settings: &Settings) -> bool {
+    matches!(
+        settings.transcription_config.default,
+        TranscriptionProviderConfig::Remote { .. }
+    )
+}
+
+fn remote_speech_config(settings: &Settings) -> TranscriptionProviderConfig {
+    settings
+        .remote_transcription_config
+        .clone()
+        .filter(|config| matches!(config, TranscriptionProviderConfig::Remote { .. }))
+        .or_else(|| {
+            matches!(
+                settings.transcription_config.default,
+                TranscriptionProviderConfig::Remote { .. }
+            )
+            .then(|| settings.transcription_config.default.clone())
+        })
+        .unwrap_or_else(|| TranscriptionProviderConfig::Remote {
+            provider: RemoteTranscriptionProvider::Deepgram,
+            model: "nova-3".into(),
+            base_url: "https://api.deepgram.com".into(),
+        })
+}
+
+fn transcription_config_url(config: &TranscriptionProviderConfig) -> &str {
+    match config {
+        TranscriptionProviderConfig::Remote { base_url, .. } => base_url,
+        TranscriptionProviderConfig::Local { .. } => "https://api.deepgram.com",
+    }
+}
+
+fn transcription_config_model(config: &TranscriptionProviderConfig) -> &str {
+    match config {
+        TranscriptionProviderConfig::Remote { model, .. } => model,
+        TranscriptionProviderConfig::Local { .. } => "nova-3",
+    }
 }
 
 /// Display name of a speech or text model id.
@@ -216,9 +288,8 @@ const BUDGETS: [GenerationBudget; 4] = [
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ModelsPage {
-    Local,
-    Remote,
     Official,
+    NonOfficial,
 }
 
 impl ModelsPage {
@@ -226,32 +297,19 @@ impl ModelsPage {
         use getnotic_core::settings::ModelSource;
         match source {
             ModelSource::Official => ModelsPage::Official,
-            ModelSource::Local => ModelsPage::Local,
-            ModelSource::Remote => ModelsPage::Remote,
+            ModelSource::Local | ModelSource::Remote => ModelsPage::NonOfficial,
         }
     }
 
-    pub fn source(self) -> getnotic_core::settings::ModelSource {
-        use getnotic_core::settings::ModelSource;
-        match self {
-            ModelsPage::Official => ModelSource::Official,
-            ModelsPage::Local => ModelSource::Local,
-            ModelsPage::Remote => ModelSource::Remote,
-        }
-    }
-
-    pub fn for_setting(id: &str) -> Self {
-        if id == "settings.summarizerBackend" {
-            ModelsPage::Remote
-        } else {
-            ModelsPage::Local
-        }
+    pub fn for_setting(_id: &str) -> Self {
+        ModelsPage::NonOfficial
     }
 }
 
 /// The Models subpage and the connection form drafts.
 pub struct ModelsState {
     pub page: ModelsPage,
+    local_other_collapsed: bool,
     /// The connection form shown: OpenAI-compatible, Ollama, or a plan.
     connection: SummarizerBackend,
     /// ChatGPT and Claude plan accounts, loaded when their form shows.
@@ -279,9 +337,17 @@ impl ModelsState {
                     .default_value(value)
             })
         };
+        let (transcription_url, transcription_model) = match &settings.transcription_config.default
+        {
+            TranscriptionProviderConfig::Remote {
+                base_url, model, ..
+            } => (base_url.as_str(), model.as_str()),
+            TranscriptionProviderConfig::Local { .. } => ("https://api.deepgram.com", "nova-3"),
+        };
         Self {
             // Opens on the source the user chose last (选择模型).
             page: ModelsPage::from_source(settings.model_source),
+            local_other_collapsed: true,
             connection: match settings.summarizer_backend {
                 SummarizerBackend::BuiltIn => SummarizerBackend::OpenAICompatible,
                 other => other,
@@ -313,13 +379,13 @@ impl ModelsState {
             ollama_model: field("Ollama model name", &settings.ollama_model, window, cx),
             transcription_url: field(
                 getnotic_i18n::tr("Live transcription server URL"),
-                "https://api.deepgram.com",
+                transcription_url,
                 window,
                 cx,
             ),
             transcription_model: field(
                 getnotic_i18n::tr("Live transcription model ID"),
-                "nova-3",
+                transcription_model,
                 window,
                 cx,
             ),
@@ -359,13 +425,39 @@ impl ModelsState {
         cx: &mut Context<SettingsPage>,
     ) {
         for (input, before, after) in [
-            (&self.openai_url, &old.openai_base_url, &new.openai_base_url),
-            (&self.openai_model, &old.openai_model, &new.openai_model),
-            (&self.ollama_url, &old.ollama_base_url, &new.ollama_base_url),
-            (&self.ollama_model, &old.ollama_model, &new.ollama_model),
+            (
+                &self.openai_url,
+                old.openai_base_url.clone(),
+                new.openai_base_url.clone(),
+            ),
+            (
+                &self.openai_model,
+                old.openai_model.clone(),
+                new.openai_model.clone(),
+            ),
+            (
+                &self.ollama_url,
+                old.ollama_base_url.clone(),
+                new.ollama_base_url.clone(),
+            ),
+            (
+                &self.ollama_model,
+                old.ollama_model.clone(),
+                new.ollama_model.clone(),
+            ),
+            (
+                &self.transcription_url,
+                transcription_config_url(&old.transcription_config.default).to_string(),
+                transcription_config_url(&new.transcription_config.default).to_string(),
+            ),
+            (
+                &self.transcription_model,
+                transcription_config_model(&old.transcription_config.default).to_string(),
+                transcription_config_model(&new.transcription_config.default).to_string(),
+            ),
         ] {
             if before != after {
-                super::sync_input(input, after, window, cx);
+                super::sync_input(input, &after, window, cx);
             }
         }
     }
@@ -404,8 +496,7 @@ impl SettingsPage {
         cx: &mut Context<Self>,
     ) -> Vec<Section> {
         match self.models.page {
-            ModelsPage::Local => self.active_models(cx),
-            ModelsPage::Remote => self.connections(window, cx),
+            ModelsPage::NonOfficial => self.combined_models(window, cx),
             ModelsPage::Official => self.getnotic(cx),
         }
     }
@@ -413,21 +504,19 @@ impl SettingsPage {
     pub(super) fn model_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
         let page = cx.entity();
         let selected = match self.models.page {
-            ModelsPage::Local => 1,
-            ModelsPage::Remote => 2,
+            ModelsPage::NonOfficial => 1,
             ModelsPage::Official => 0,
         };
         let target = page.clone();
         let labels = [
             getnotic_i18n::tr("Official"),
-            getnotic_i18n::tr("Local"),
-            getnotic_i18n::tr("Remote"),
+            getnotic_i18n::tr("Non-official"),
         ];
         let current = labels[selected];
         let tabs = Button::new("settings-model-entry")
             .outline()
             .small()
-            .w(px(70.))
+            .w(px(120.))
             .label(current)
             .icon(ui::violet_icon(Ico::ChevronDown))
             .dropdown_menu(move |mut menu, _, _| {
@@ -439,15 +528,20 @@ impl SettingsPage {
                             .on_click(move |_, _, cx| {
                                 target.update(cx, |page, cx| {
                                     let chosen = match index {
-                                        1 => ModelsPage::Local,
-                                        2 => ModelsPage::Remote,
+                                        1 => ModelsPage::NonOfficial,
                                         _ => ModelsPage::Official,
                                     };
                                     page.models.page = chosen;
                                     // Remembered: recordings follow this choice.
                                     page.data.update(cx, |data, cx| {
                                         data.update_settings(
-                                            |s| s.model_source = chosen.source(),
+                                            |s| {
+                                                if chosen == ModelsPage::Official {
+                                                    s.model_source = ModelSource::Official;
+                                                } else if s.model_source.is_official() {
+                                                    s.model_source = ModelSource::Local;
+                                                }
+                                            },
                                             cx,
                                         )
                                     });
@@ -470,6 +564,34 @@ impl SettingsPage {
             )
             .child(tabs)
             .into_any_element()
+    }
+
+    fn combined_models(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Section> {
+        let settings = self.data.read(cx).settings.clone();
+        let speech_remote = is_remote_speech(&settings);
+        let text_remote = settings.summarizer_backend != SummarizerBackend::BuiltIn;
+        let mut sections = self.active_models(cx);
+
+        // Keep each remote form beside its model selector; global local settings stay last.
+        let local_settings = sections.split_off(2);
+        let text_model = sections.remove(1);
+        let transcription = sections.remove(0);
+        let mut remote_forms = self.connections(window, cx).into_iter();
+        let mut transcription = transcription;
+        if speech_remote {
+            if let Some(form) = remote_forms.next() {
+                Self::merge_section(&mut transcription, form);
+            }
+        }
+        let mut text_model = text_model;
+        if text_remote {
+            if let Some(form) = remote_forms.next() {
+                Self::merge_section(&mut text_model, form);
+            }
+        }
+        let mut ordered = vec![transcription, text_model];
+        ordered.extend(local_settings);
+        ordered
     }
 
     fn getnotic(&self, cx: &mut Context<Self>) -> Vec<Section> {
@@ -587,138 +709,125 @@ impl SettingsPage {
                 .find_map(|id| downloads.get(id))
                 .map(|d| d.fraction())
         };
-        let mut roles = Section::new(getnotic_i18n::tr("Live transcription model"));
-        let mut text_role = Section::new(getnotic_i18n::tr("Text model"));
-        roles = roles.row(
-            "settings.transcriptionModel",
-            self.role_row(
-                RoleRow {
-                    id: "settings.transcriptionModel",
-                    model: configured_speech_label(&settings),
-                    remote: match settings
-                        .transcription_config
-                        .resolve(&settings.transcription_language)
-                    {
-                        TranscriptionProviderConfig::Remote { base_url, .. } => {
-                            Some(base_url.clone())
-                        }
-                        TranscriptionProviderConfig::Local { .. } => None,
-                    },
-                    ready: status.transcription_ready,
-                    downloading: progress(&speech_needs),
-                    needs: speech_needs.clone(),
-                    installed: status.installed.clone(),
-                },
-                RoleChoices::Speech,
-                cx,
-            ),
-        );
-        text_role = text_role.row(
-            "settings.builtInModelID",
-            self.role_row(
-                RoleRow {
-                    id: "settings.builtInModelID",
-                    model: think_name,
-                    remote: think_location
-                        .filter(|url| !getnotic_core::access::is_loopback_url(url)),
-                    ready: status.think_ready
-                        || settings.summarizer_backend != SummarizerBackend::BuiltIn,
-                    downloading: progress(&think_needs),
-                    needs: think_needs.clone(),
-                    installed: status.installed.clone(),
-                },
-                RoleChoices::Think,
-                cx,
-            ),
-        );
-        // Remote servers.
         let page = cx.entity();
-        let mut remote = Section::new(getnotic_i18n::tr("Remote Server")).row(
-            "settings.summarizerBackend",
+        let speech_remote = is_remote_speech(&settings);
+        let speech_data = self.data.clone();
+        let mut roles = Section::new(getnotic_i18n::tr("Live transcription model")).row(
+            "settings.transcriptionSource",
             settings_row::content_row(
-                "settings.summarizerBackend",
-                h_flex()
-                    .items_center()
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(8.))
-                            .items_center()
-                            .child(ui::icon(Ico::ShieldCheck, px(15.), lb.text_secondary))
-                            .child(
-                                div()
-                                    .text_size(ty::BODY)
-                                    .text_color(lb.text_secondary)
-                                    .child(
-                                        if settings.approved_remote_inference_origins.is_empty() {
-                                            getnotic_i18n::tr("No remote servers approved")
-                                        } else {
-                                            getnotic_i18n::tr("Approved remote servers")
-                                        },
-                                    ),
-                            ),
-                    )
-                    .child(settings_row::link_button(
-                        "settings-manage-connections",
-                        getnotic_i18n::tr("Manage Connections…"),
-                        move |_, cx| {
-                            page.update(cx, |page, cx| {
-                                page.models.page = ModelsPage::Remote;
-                                cx.notify();
-                            })
-                        },
-                        cx,
-                    )),
-                self.is_focused("settings.summarizerBackend"),
+                "settings.transcriptionSource",
+                settings_row::segmented(
+                    "settings-transcription-source",
+                    &[getnotic_i18n::tr("Local"), getnotic_i18n::tr("Remote")],
+                    usize::from(speech_remote),
+                    move |index, _, cx| {
+                        speech_data.update(cx, |data, cx| {
+                            data.update_settings(
+                                |s| {
+                                    if index == 0 {
+                                        let model = configured_speech_model(s)
+                                            .unwrap_or_else(|| s.transcription_model.clone());
+                                        set_local_speech_model(s, &model);
+                                    } else {
+                                        let config = remote_speech_config(s);
+                                        s.transcription_config.default = config.clone();
+                                        s.remote_transcription_config = Some(config);
+                                        s.transcription_config.per_language.clear();
+                                        s.model_source = ModelSource::Remote;
+                                    }
+                                },
+                                cx,
+                            )
+                        });
+                    },
+                    cx,
+                ),
+                false,
                 cx,
             ),
         );
-        if settings.approved_remote_inference_origins.is_empty() {
-            remote = remote.row(
-                "settings.remoteHelp",
-                settings_row::content_row(
-                    "settings.remoteHelp",
-                    settings_row::help(getnotic_i18n::tr("Local models process on this PC. Each remote server requires its own approval before context can leave this PC."), cx),
-                    false,
+        if !speech_remote {
+            roles = roles.row(
+                "settings.transcriptionModel",
+                self.role_row(
+                    RoleRow {
+                        id: "settings.transcriptionModel",
+                        model: configured_speech_label(&settings),
+                        remote: match settings
+                            .transcription_config
+                            .resolve(&settings.transcription_language)
+                        {
+                            TranscriptionProviderConfig::Remote { base_url, .. } => {
+                                Some(base_url.clone())
+                            }
+                            TranscriptionProviderConfig::Local { .. } => None,
+                        },
+                        ready: status.transcription_ready,
+                        downloading: progress(&speech_needs),
+                        needs: speech_needs.clone(),
+                        installed: status.installed.clone(),
+                    },
+                    RoleChoices::SpeechLocal,
                     cx,
                 ),
             );
         }
-        for origin in settings.approved_remote_inference_origins.clone() {
-            let data = self.data.clone();
-            let revoke = origin.clone();
-            let shown = match SubscriptionPlan::for_consent_key(&origin) {
-                Some(plan) => format!(
-                    "{} · {}",
-                    getnotic_i18n::tr(plan.title()),
-                    plan.destination_host()
+        let text_remote = settings.summarizer_backend != SummarizerBackend::BuiltIn;
+        let text_data = self.data.clone();
+        let text_page = page.clone();
+        let mut text_role = Section::new(getnotic_i18n::tr("Text model")).row(
+            "settings.textModelSource",
+            settings_row::content_row(
+                "settings.textModelSource",
+                settings_row::segmented(
+                    "settings-text-model-source",
+                    &[getnotic_i18n::tr("Local"), getnotic_i18n::tr("Remote")],
+                    usize::from(text_remote),
+                    move |index, _, cx| {
+                        let backend = if index == 0 {
+                            SummarizerBackend::BuiltIn
+                        } else {
+                            SummarizerBackend::OpenAICompatible
+                        };
+                        text_page.update(cx, |page, cx| {
+                            page.models.connection = if index == 0 {
+                                SummarizerBackend::Ollama
+                            } else {
+                                SummarizerBackend::OpenAICompatible
+                            };
+                            cx.notify();
+                        });
+                        text_data.update(cx, |data, cx| {
+                            data.update_settings(|s| s.summarizer_backend = backend, cx)
+                        });
+                    },
+                    cx,
                 ),
-                None => origin.clone(),
-            };
-            remote = remote.row(
-                "settings.remoteOrigin",
-                settings_row::content_row(
-                    SharedString::from(format!("settings-origin-{origin}")),
-                    v_flex()
-                        .gap(px(8.))
-                        .child(
-                            h_flex()
-                                .gap(px(8.))
-                                .items_center()
-                                .child(ui::icon(Ico::Network, px(15.), lb.attention_text))
-                                .child(div().flex_1().min_w_0().text_size(ty::BODY).text_color(lb.text).child(shown))
-                                .child(Button::new(SharedString::from(format!("revoke-{origin}"))).outline().small().label(getnotic_i18n::tr("Revoke…")).on_click(
-                                    move |_, window, cx| confirm_revoke(data.clone(), revoke.clone(), window, cx),
-                                )),
-                        )
-                        .child(settings_row::help(getnotic_i18n::tr("Includes scheduled daily summaries, which can send activity titles and meeting evidence to this origin without a prompt each time."), cx)),
-                    false,
+                false,
+                cx,
+            ),
+        );
+        if !text_remote {
+            text_role = text_role.row(
+                "settings.builtInModelID",
+                self.role_row(
+                    RoleRow {
+                        id: "settings.builtInModelID",
+                        model: think_name,
+                        remote: think_location
+                            .filter(|url| !getnotic_core::access::is_loopback_url(url)),
+                        ready: status.think_ready
+                            || settings.summarizer_backend != SummarizerBackend::BuiltIn,
+                        downloading: progress(&think_needs),
+                        needs: think_needs.clone(),
+                        installed: status.installed.clone(),
+                    },
+                    RoleChoices::ThinkLocal,
                     cx,
                 ),
             );
         }
-
+        // Remote servers.
         // Storage: what is downloaded, and the models the settings don't use.
         let models_dir = root.models_dir();
         let open_dir = models_dir.clone();
@@ -1040,7 +1149,36 @@ impl SettingsPage {
             ),
         );
 
-        vec![roles, text_role, runtime, storage, budget]
+        let page = cx.entity();
+        let collapsed = self.models.local_other_collapsed;
+        let toggle = Section::new(None).row(
+            "settings.local-model-settings",
+            settings_row::content_row(
+                "settings.local-model-settings",
+                Button::new("settings-local-model-settings-toggle")
+                    .ghost()
+                    .small()
+                    .icon(ui::violet_icon(if collapsed {
+                        Ico::ChevronRight
+                    } else {
+                        Ico::ChevronDown
+                    }))
+                    .label(getnotic_i18n::tr("Local model settings"))
+                    .on_click(move |_, _, cx| {
+                        page.update(cx, |page, cx| {
+                            page.models.local_other_collapsed = !page.models.local_other_collapsed;
+                            cx.notify();
+                        })
+                    }),
+                false,
+                cx,
+            ),
+        );
+        let mut sections = vec![roles, text_role, toggle];
+        if !collapsed {
+            sections.extend([runtime, storage, budget]);
+        }
+        sections
     }
 
     fn role_row(&self, row: RoleRow, choices: RoleChoices, cx: &mut Context<Self>) -> AnyElement {
@@ -1088,8 +1226,9 @@ impl SettingsPage {
                 _ => None,
             };
         let data = self.data.clone();
+        let page = cx.entity();
         let options: Vec<ModelChoice> = match choices {
-            RoleChoices::Speech => {
+            RoleChoices::SpeechLocal => {
                 let items: Vec<ModelChoice> = getnotic_speech::models::transcription_models()
                     .iter()
                     .map(|m| {
@@ -1108,8 +1247,8 @@ impl SettingsPage {
                     .collect();
                 items
             }
-            RoleChoices::Think => {
-                let mut items: Vec<ModelChoice> = getnotic_ai::catalog::think_entries()
+            RoleChoices::ThinkLocal => {
+                let items: Vec<ModelChoice> = getnotic_ai::catalog::think_entries()
                     .map(|m| {
                         let id = m.id;
                         (
@@ -1127,29 +1266,6 @@ impl SettingsPage {
                         )
                     })
                     .collect();
-                if self.models.page != ModelsPage::Local {
-                    items.push((
-                        getnotic_i18n::tr("Ollama server").into(),
-                        settings.summarizer_backend == SummarizerBackend::Ollama,
-                        Box::new(|s: &mut Settings| {
-                            s.summarizer_backend = SummarizerBackend::Ollama
-                        }),
-                    ));
-                    items.push((
-                        getnotic_i18n::tr("OpenAI-compatible server").into(),
-                        settings.summarizer_backend == SummarizerBackend::OpenAICompatible,
-                        Box::new(|s: &mut Settings| {
-                            s.summarizer_backend = SummarizerBackend::OpenAICompatible
-                        }),
-                    ));
-                    for plan in SubscriptionPlan::ALL {
-                        items.push((
-                            getnotic_i18n::tr(plan.title()).into(),
-                            settings.summarizer_backend == plan.backend(),
-                            Box::new(move |s: &mut Settings| s.summarizer_backend = plan.backend()),
-                        ));
-                    }
-                }
                 items
             }
         };
@@ -1159,13 +1275,12 @@ impl SettingsPage {
             .small()
             .label(row.model.clone())
             .dropdown_menu(move |mut menu, _, _| {
-                menu = menu.item(
-                    PopupMenuItem::new(getnotic_i18n::tr("Choose model to download"))
-                        .checked(false),
-                );
+                menu =
+                    menu.item(PopupMenuItem::new(getnotic_i18n::tr("Select model")).checked(false));
                 for (index, (label, checked, _)) in options.iter().enumerate() {
                     let data = data.clone();
                     let options = options.clone();
+                    let page = page.clone();
                     menu = menu.item(
                         PopupMenuItem::new(label.clone())
                             .checked(*checked)
@@ -1174,6 +1289,15 @@ impl SettingsPage {
                                     data.update(cx, |data, cx| {
                                         data.update_settings(|s| apply(s), cx)
                                     });
+                                    if matches!(choices, RoleChoices::ThinkLocal) {
+                                        let backend = data.read(cx).settings.summarizer_backend;
+                                        page.update(cx, |page, cx| {
+                                            if backend != SummarizerBackend::BuiltIn {
+                                                page.models.connection = backend;
+                                            }
+                                            cx.notify();
+                                        });
+                                    }
                                 }
                             }),
                     );
@@ -1194,15 +1318,17 @@ impl SettingsPage {
                         .min_w_0()
                         .gap(px(10.))
                         .items_center()
-                        .child(
-                            div()
-                                .text_size(ty::BODY)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(lb.text)
-                                .truncate()
-                                .child(row.model),
-                        )
-                        .child(location_label(location, remote.is_some(), cx))
+                        .when(remote.is_none(), |this| {
+                            this.child(
+                                div()
+                                    .text_size(ty::BODY)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(lb.text)
+                                    .truncate()
+                                    .child(row.model),
+                            )
+                            .child(location_label(location, false, cx))
+                        })
                         .when_some(status, |this, (text, color)| {
                             let cancel = row.downloading.is_some().then(|| {
                                 let data = self.data.clone();
@@ -1290,7 +1416,7 @@ impl SettingsPage {
                         .label(getnotic_i18n::tr("Models"))
                         .on_click(move |_, _, cx| {
                             back_page.update(cx, |page, cx| {
-                                page.models.page = ModelsPage::Local;
+                                page.models.page = ModelsPage::NonOfficial;
                                 cx.notify();
                             })
                         }),
@@ -1386,10 +1512,7 @@ impl SettingsPage {
         };
         let mut form = v_flex().w_full().gap(px(14.)).child(tabs).child(used_row);
         let transcription_data = self.data.clone();
-        let transcription_provider = match settings
-            .transcription_config
-            .resolve(&settings.transcription_language)
-        {
+        let transcription_provider = match &settings.transcription_config.default {
             TranscriptionProviderConfig::Remote { provider, .. } => *provider,
             _ => RemoteTranscriptionProvider::Generic,
         };
@@ -1416,22 +1539,7 @@ impl SettingsPage {
                             transcription_data.update(cx, |data, cx| {
                                 data.update_settings(
                                     |s| {
-                                        let (base_url, model) = match provider {
-                                            RemoteTranscriptionProvider::Deepgram => {
-                                                ("https://api.deepgram.com", "nova-3")
-                                            }
-                                            RemoteTranscriptionProvider::Groq => (
-                                                "https://api.groq.com/openai/v1",
-                                                "whisper-large-v3",
-                                            ),
-                                            RemoteTranscriptionProvider::Generic => ("", ""),
-                                        };
-                                        s.transcription_config.default =
-                                            TranscriptionProviderConfig::Remote {
-                                                provider,
-                                                model: model.into(),
-                                                base_url: base_url.into(),
-                                            };
+                                        set_remote_speech_provider(s, provider);
                                     },
                                     cx,
                                 )
@@ -1491,12 +1599,15 @@ impl SettingsPage {
                                         key_data.update(cx, |data, cx| {
                                             data.update_settings(
                                                 |s| {
-                                                    s.transcription_config.default =
+                                                    let config =
                                                         TranscriptionProviderConfig::Remote {
                                                             provider: transcription_provider,
                                                             model,
                                                             base_url,
-                                                        }
+                                                        };
+                                                    s.transcription_config.default = config.clone();
+                                                    s.remote_transcription_config = Some(config);
+                                                    s.transcription_config.per_language.clear();
                                                 },
                                                 cx,
                                             );
@@ -1515,11 +1626,19 @@ impl SettingsPage {
                 cx,
             ),
         );
+        let show_transcription = is_remote_speech(&settings);
+        let show_text = !matches!(
+            settings.summarizer_backend,
+            SummarizerBackend::BuiltIn | SummarizerBackend::Ollama
+        );
         if let Some(plan) = plan {
             let form = form.child(self.plan_form(plan, cx));
-            return vec![
-                transcription,
-                Section::new(getnotic_i18n::tr("Text model")).row(
+            let mut sections = Vec::new();
+            if show_transcription {
+                sections.push(transcription);
+            }
+            if show_text {
+                sections.push(Section::new(getnotic_i18n::tr("Text model")).row(
                     "settings.summarizerBackend",
                     settings_row::content_row(
                         "settings.summarizerBackend",
@@ -1527,8 +1646,9 @@ impl SettingsPage {
                         self.is_focused("settings.summarizerBackend"),
                         cx,
                     ),
-                ),
-            ];
+                ));
+            }
+            return sections;
         }
         if is_ollama {
             form = form
@@ -1605,9 +1725,12 @@ impl SettingsPage {
                 }),
         );
 
-        vec![
-            transcription,
-            Section::new(getnotic_i18n::tr("Text model")).row(
+        let mut sections = Vec::new();
+        if show_transcription {
+            sections.push(transcription);
+        }
+        if show_text {
+            sections.push(Section::new(getnotic_i18n::tr("Text model")).row(
                 "settings.summarizerBackend",
                 settings_row::content_row(
                     "settings.summarizerBackend",
@@ -1615,14 +1738,19 @@ impl SettingsPage {
                     self.is_focused("settings.summarizerBackend"),
                     cx,
                 ),
-            ),
-        ]
+            ));
+        }
+        sections
     }
 
-    /// Loopback, blocked HTTP, or a remote origin with its consent toggle.
+    fn merge_section(target: &mut Section, source: Section) {
+        target.ids.extend(source.ids);
+        target.rows.extend(source.rows);
+    }
+
+    /// Loopback or remote endpoint status. Configuring an endpoint is authorization.
     fn endpoint_disclosure(&self, raw_url: &str, cx: &mut Context<Self>) -> Div {
         let lb = cx.lb().clone();
-        let settings = self.data.read(cx).settings.clone();
         if raw_url.is_empty() || getnotic_core::access::is_loopback_url(raw_url) {
             return h_flex()
                 .gap(px(8.))
@@ -1653,16 +1781,10 @@ impl SettingsPage {
                         .child(crate::ui::text::paragraph(getnotic_i18n::tr("Blocked: remote inference must use HTTPS so transcripts and activity are encrypted in transit."))),
                 );
         }
-        let approved = settings
-            .approved_remote_inference_origins
-            .iter()
-            .any(|o| o.eq_ignore_ascii_case(&origin));
         let host = origin
             .split_once("://")
             .map(|(_, h)| h.to_string())
             .unwrap_or(origin.clone());
-        let data = self.data.clone();
-        let toggle_origin = origin.clone();
         v_flex()
             .gap(px(8.))
             .p(px(12.))
@@ -1677,27 +1799,7 @@ impl SettingsPage {
                     .child(ui::icon(Ico::Network, px(14.), lb.attention_text))
                     .child(div().text_size(ty::BODY).font_weight(FontWeight::SEMIBOLD).text_color(lb.text).child(crate::ui::text::paragraph(getnotic_i18n::format("Remote processing · {host}", &[("host", host.to_string())])))),
             )
-            .child(settings_row::help(getnotic_i18n::tr("Think may send meeting transcripts and dictation requests to this server when you use those features. Scheduled daily summaries also run here and can send meeting evidence without a prompt each time."), cx))
-            .child(
-                h_flex()
-                    .gap(px(10.))
-                    .items_center()
-                    .child(div().flex_1().min_w_0().text_size(ty::BODY).text_color(lb.text).child(crate::ui::text::paragraph(getnotic_i18n::format("Allow sending context to {origin}", &[("origin", origin.to_string())]))))
-                    .child(settings_row::switch("settings-remote-consent", approved, move |on, _, cx| {
-                        let origin = toggle_origin.clone();
-                        data.update(cx, |data, cx| {
-                            data.update_settings(
-                                |s| {
-                                    s.approved_remote_inference_origins.retain(|o| !o.eq_ignore_ascii_case(&origin));
-                                    if on {
-                                        s.approved_remote_inference_origins.push(origin);
-                                    }
-                                },
-                                cx,
-                            )
-                        })
-                    })),
-            )
+            .child(settings_row::help(getnotic_i18n::format("Remote processing is enabled for {origin} because this endpoint is configured.", &[("origin", origin.to_string())]), cx))
     }
 
     fn save_connection(&mut self, cx: &mut Context<Self>) {
@@ -1748,8 +1850,8 @@ struct RoleRow {
 
 #[derive(Clone, Copy)]
 enum RoleChoices {
-    Speech,
-    Think,
+    SpeechLocal,
+    ThinkLocal,
 }
 
 /// "On this PC · Downloaded", or a remote origin in an amber capsule.
@@ -1807,30 +1909,25 @@ fn confirm_remove(data: Entity<AppData>, id: String, window: &mut Window, cx: &m
     });
 }
 
-fn confirm_revoke(data: Entity<AppData>, origin: String, window: &mut Window, cx: &mut App) {
-    window.open_alert_dialog(cx, move |alert, _, _| {
-        let data = data.clone();
-        let origin = origin.clone();
-        alert
-            .title(getnotic_i18n::format("Revoke access to {origin}?", &[("origin", origin.to_string())]))
-            .description(getnotic_i18n::tr("This also revokes scheduled processing for this origin. Any model using it will require approval again."))
-            .confirm()
-            .ok_text(getnotic_i18n::tr("Revoke Access"))
-            .ok_variant(ButtonVariant::Danger)
-            .cancel_text(getnotic_i18n::tr("Cancel"))
-            .on_ok(move |_, _, cx| {
-                let origin = origin.clone();
-                data.update(cx, |data, cx| {
-                    data.update_settings(|s| s.approved_remote_inference_origins.retain(|o| o != &origin), cx)
-                });
-                true
-            })
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_and_remote_sources_share_the_nonofficial_page() {
+        assert!(matches!(
+            ModelsPage::from_source(ModelSource::Official),
+            ModelsPage::Official
+        ));
+        assert!(matches!(
+            ModelsPage::from_source(ModelSource::Local),
+            ModelsPage::NonOfficial
+        ));
+        assert!(matches!(
+            ModelsPage::from_source(ModelSource::Remote),
+            ModelsPage::NonOfficial
+        ));
+    }
 
     #[test]
     fn model_labels_are_stable() {

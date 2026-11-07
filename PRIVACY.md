@@ -179,8 +179,8 @@ learned again. Unreviewed suggestions are dropped after 14 days.
 
 The items are AES-GCM encrypted with the same per-install key as
 saved Ask conversations, in the library's `memory` folder. Each Ask question
-includes the relevant items in its prompt to your Think model, which may be
-an approved remote server. A question limited to some sources or days gets
+includes the relevant items in its prompt to your Think model, which may be a
+configured remote server. A question limited to some sources or days gets
 only items you stated, not learned ones.
 The answer lists the items it was given. External agents can read only items
 you mark **Share with agents**, and only while the separate personal-context
@@ -265,7 +265,7 @@ reported instead of claiming deletion.
 Speaker evidence, suggestions, vectors, and profile identity links do not enter
 search indexes, normal exports, CLI/MCP results, or inference prompts. An applied
 display name is part of the transcript and follows its existing export and
-approved remote-inference settings. Correcting a name does not automatically
+configured remote-inference destination. Correcting a name does not automatically
 send a new request to a remote model; existing summaries have a refresh action.
 
 ## Network access
@@ -307,12 +307,14 @@ The app may make these outbound connections:
   downloads, how it is stored, and how it is deleted is under
   [Email from Gmail](#email-from-gmail).
 - **Optional remote inference:** an Ollama or OpenAI-compatible URL that you
-  configure. Loopback URLs stay on your Mac. Before a non-loopback server can
-  receive meeting, workday, Personal Context, or agent context, GetNotic requires
-  approval for that exact origin. Native inference requests may redirect only within that
-  origin; Agent inference rejects redirects entirely. Configure the final
-  endpoint URL when a server redirects. The operator of that server controls
-  its privacy terms.
+  configure. Configuring a non-loopback endpoint authorizes GetNotic to send it
+  meeting, workday, Personal Context, or agent context when you use that model;
+  scheduled processing may also use the selected Think model. Loopback URLs
+  stay on your Mac. Public endpoints must use HTTPS; a private-network endpoint
+  may use HTTP, which is not encrypted in transit. Native inference requests
+  may redirect only within the configured origin; Agent inference rejects
+  redirects entirely. Configure the final endpoint URL when a server redirects.
+  The operator of that server controls its privacy terms.
   When the URL is Anthropic's API (`api.anthropic.com`), Think uses its
   Messages API and marks the system prompt and supplied context for prompt
   caching, so Anthropic keeps those prompt prefixes for about five minutes to
@@ -321,11 +323,11 @@ The app may make these outbound connections:
   selected model declines under Anthropic's safety policies may be answered by
   another Claude model that Anthropic chooses. Agent Mode reaches the same
   origin through Anthropic's OpenAI-compatible endpoint.
-  Before writing meeting notes with an approved OpenRouter origin, GetNotic
+  Before writing meeting notes with a configured OpenRouter origin, GetNotic
   also reads the selected model's published endpoint list from that origin to
   learn its context window. That request carries only the model id, with no
   API key or content, and the answer is kept in local preferences. With any
-  other OpenAI-compatible server allowed for inference, GetNotic reads that
+  other configured OpenAI-compatible server, GetNotic reads that
   server's model list for the same purpose, at most once a day (from
   Anthropic's API, only the selected model's entry); for a server
   on this Mac it may also read llama-server's settings or LM Studio's details
@@ -333,23 +335,23 @@ The app may make these outbound connections:
   which the server already receives with every inference request, and no
   content. The answer is kept in local preferences. To offer
   the reasoning levels a model accepts, GetNotic reads OpenRouter's public
-  model list from that approved origin at most once a day, or asks an allowed
+  model list from that configured origin at most once a day, or asks a configured
   Ollama server for the selected model's capabilities. These requests carry
   no API key or content; the Ollama one names only the model.
-  Meeting notes sent to an approved server can include titles of documents on
+  Meeting notes sent to a configured server can include titles of documents on
   screen during the recording when screen context is enabled.
   Follow-up drafts and pre-meeting briefs are written only by an on-device
   Think model. A tracked project's "Where it stands" note uses the Think model
   you chose: **Write Note** or **Update** sends the project's names, the lines
   of its ten most recent meetings that name it, the decisions and open actions
   that name it, and its overnight review notes.
-  The same origin approval covers scheduled daily summaries and overnight Dream
-  runs, which may send activity titles, captured screen text, meeting evidence,
+  A configured remote Think model is also used for scheduled daily summaries
+  and overnight Dream runs, which may send activity titles, captured screen text, meeting evidence,
   saved coding-agent session records, and retained Dream memory without a
   prompt each time. It also lets opening a tracked project write its note when
   the note is missing or older than its evidence. Missed runs catch up
-  for at most the last seven days. Changing or revoking the server approval
-  cancels pending scheduled work.
+  for at most the last seven days. Changing the selected Think model changes
+  which endpoint receives future scheduled requests.
 - **Optional autocomplete server:** Autocomplete runs on this Mac unless you
   choose Think's server or another OpenAI-compatible server under Settings →
   Models → Autocomplete. A server on a loopback address keeps your typing on
@@ -367,7 +369,7 @@ The app may make these outbound connections:
   excluded apps and sites are never read. A server on the internet must
   use HTTPS. A server on your own network (a private, link-local, or Tailscale
   address, or a `.local`, `.home.arpa`, `.ts.net`, or single-label name) may
-  use plain HTTP once approved, and Settings warns that GetNotic does not
+  use plain HTTP when configured, and Settings warns that GetNotic does not
   encrypt that traffic. macOS asks for Local Network access the first time
   GetNotic reaches such a server. Requests use raw text completion, or the
   server's chat endpoint for hosted chat APIs and for a server that answers
@@ -393,25 +395,24 @@ The app may make these outbound connections:
   and the aligner times their words on this Mac. Speaker
   separation, speech detection, echo cancellation, and voice profiles still run
   on this Mac. A loopback server stays on your Mac.
-  Any other origin needs its own approval to receive audio, separate from the
-  Think server approval: approving one never approves the other. Internet
+  Configuring a non-loopback transcription server authorizes it to receive
+  audio, independently of the configured Think server. Internet
   servers require HTTPS. A server on your own network (private and link-local
   addresses, including USB networking, `.local` names, and Tailscale
   `100.64.0.0/10` addresses or `.ts.net` names) may use plain HTTP, and
   Settings warns that audio then crosses that network unencrypted. Requests
-  may redirect only within the approved origin. An API key you enter is kept
+  may redirect only within the configured origin. An API key you enter is kept
   in the Keychain and sent only to that server; if you enter none and the
   server's origin matches the Think OpenAI-compatible server, Think's key is
-  used. Once approved, recordings are transcribed automatically after each
-  meeting without a prompt each time. Revoking the approval in Settings →
-  Models, or choosing an on-device model, stops audio uploads; meetings then
-  wait for transcription. The operator of that server controls its privacy
+  used. When a remote transcription server is configured, recordings are
+  transcribed automatically after each meeting without another prompt. Choosing
+  an on-device model stops audio uploads; meetings then wait for transcription.
+  The operator of that server controls its privacy
   terms and what it keeps.
 - **Optional subscription plans:** Think can run on your own ChatGPT or Claude
-  plan instead of an API key. Each plan is set up and approved where you
-  choose the Think model (Settings → Models → Think), separately from any
-  API-server approval for the same company; signing in alone sends no
-  content, and an approval takes effect only when you choose Use model. Once approved, the plan receives
+  plan instead of an API key. Each plan is set up with its own consent when you
+  choose the Think model (Settings → Models → Think); signing in alone sends no
+  content, and consent takes effect only when you choose Use model. Once enabled, the plan receives
   the same Think context described above, including scheduled daily summaries
   and Dream runs, and the provider's terms for your account apply to it.
   Requests count toward that plan's usage limits; when a limit is reached,
@@ -856,7 +857,7 @@ revoked grants and changed inference destinations invalidate pending composition
 source and permission checks also guard delivery. The transcript remains available
 when a composition is rejected. Context is held in memory and this path does not
 save pixels or OCR. The configured local Compose model keeps this context on the
-Mac; if an approved remote Think endpoint is selected, it receives the spoken
+Mac; if a remote Think endpoint is configured, it receives the spoken
 request and any enabled screen context or saved facts included in the prompt.
 Dictation displays that disclosure. Text already inserted into another app is
 not removed by later source deletion.
@@ -899,8 +900,8 @@ selection and the instruction to the Think model. Actions marked “with my
 memory”, and typed instructions unless you turn that off in the panel, also
 search your meetings the way Ask does and add the matching excerpts and
 Overnight review's work memory to the prompt; the panel lists the meetings
-used. The configured local Think model keeps all of this on the Mac; an
-approved remote Think endpoint receives the prompt. Replacing the selection
+used. The configured local Think model keeps all of this on the Mac; a
+configured remote Think endpoint receives the prompt. Replacing the selection
 or inserting at the cursor first checks that the same field still has focus
 with the same selection, never pastes into a secure field, and otherwise
 copies the result to the clipboard instead.
@@ -969,8 +970,8 @@ platform differences:
     to your OpenRouter account, API key, workspace and guardrail settings.
     Reading OpenRouter's endpoint list for the model's context window sends
     only the model id, with no API key and no content.
-  - The ChatGPT and Claude plans each need their own approval, separate from
-    any API-server approval for the same company. Agent Mode can use the
+  - The ChatGPT and Claude plans each need their own consent, independent of
+    configuring an API endpoint for the same company. Agent Mode can use the
     ChatGPT plan through the same per-task relay on `127.0.0.1` as on macOS,
     so the agent runtime never holds the plan's tokens; it can't use the
     Claude plan. ChatGPT sign-in returns to a listener on `127.0.0.1` (port

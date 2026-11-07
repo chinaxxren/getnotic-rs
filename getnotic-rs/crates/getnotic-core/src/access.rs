@@ -2,8 +2,8 @@
 //!
 //! External agents get read access only through marker files under
 //! `<root>/control/`, exactly as on macOS (`AgentAccessGate.swift`,
-//! `ScreenMemoryAccessGate.swift`). Remote model servers need an approved
-//! origin (`RemoteInferenceGate.swift`).
+//! `ScreenMemoryAccessGate.swift`). Configured remote model endpoints may
+//! receive inference context and must use HTTPS outside the local network.
 
 use std::net::IpAddr;
 use std::path::Path;
@@ -295,8 +295,8 @@ pub fn is_private_network_url(url: &str) -> bool {
     }
 }
 
-/// Why a server cannot receive context yet, or `None` if it may.
-pub fn remote_block_reason(url: &str, approved: &[String]) -> Option<String> {
+/// Why a configured remote endpoint cannot receive context, or `None` if it may.
+pub fn remote_endpoint_block_reason(url: &str) -> Option<String> {
     if is_loopback_url(url) {
         return None;
     }
@@ -309,13 +309,7 @@ pub fn remote_block_reason(url: &str, approved: &[String]) -> Option<String> {
             "{origin} must use HTTPS before GetNotic can send it context."
         ));
     }
-    if approved.iter().any(|a| a.eq_ignore_ascii_case(&origin)) {
-        None
-    } else {
-        Some(format!(
-            "Allow sending context to {origin} in Settings → Models first."
-        ))
-    }
+    None
 }
 
 #[cfg(test)]
@@ -334,19 +328,24 @@ mod tests {
     }
 
     #[test]
-    fn remote_servers_need_https_and_approval() {
-        assert_eq!(remote_block_reason("http://localhost:1234/v1", &[]), None);
+    fn configured_remote_servers_need_https() {
+        assert_eq!(
+            remote_endpoint_block_reason("http://localhost:1234/v1"),
+            None
+        );
         assert!(
-            remote_block_reason("http://example.com/v1", &[])
+            remote_endpoint_block_reason("http://example.com/v1")
                 .unwrap()
                 .contains("HTTPS")
         );
-        let approved = vec!["https://openrouter.ai".to_string()];
         assert_eq!(
-            remote_block_reason("https://openrouter.ai/api/v1", &approved),
+            remote_endpoint_block_reason("https://openrouter.ai/api/v1"),
             None
         );
-        assert!(remote_block_reason("https://api.openai.com/v1", &approved).is_some());
+        assert_eq!(
+            remote_endpoint_block_reason("https://api.openai.com/v1"),
+            None
+        );
     }
 
     #[test]

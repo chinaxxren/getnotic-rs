@@ -29,6 +29,15 @@ use parking_lot::{Mutex, RwLock};
 use getnotic_core::{Library, Settings};
 use recording::RecordingStart;
 
+fn uses_local_realtime(settings: &Settings) -> bool {
+    matches!(
+        settings
+            .transcription_config
+            .resolve(&settings.transcription_language),
+        getnotic_core::settings::TranscriptionProviderConfig::Local { .. }
+    )
+}
+
 pub use events::*;
 pub use recording::recover_unfinished_recordings;
 
@@ -204,13 +213,14 @@ fn dispatch(shared: Arc<Shared>, receiver: Receiver<Command>) {
                     audio_source,
                 });
                 if !recording.uses_official_realtime()
+                    && uses_local_realtime(&shared.settings())
                     && let Some(folder) = recording.active_folder()
                 {
                     live.prepare(folder);
                 }
             }
             Command::StopRecording => {
-                if !recording.uses_official_realtime() {
+                if !recording.uses_official_realtime() && uses_local_realtime(&shared.settings()) {
                     live.stop();
                 }
                 recording.stop();

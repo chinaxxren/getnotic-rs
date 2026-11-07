@@ -1,6 +1,6 @@
 //! Think on a ChatGPT or Claude plan (`SubscriptionPlanSetupView.swift`):
 //! the account, the model and the plan's own consent, shown under Settings →
-//! Models → Connections. Signing in, approval and the model are separate
+//! Models. Signing in, approval and the model are separate
 //! steps: a sign-in alone never lets context leave this PC.
 //!
 //! Also the OpenRouter provider data policy and the Anthropic API note shown

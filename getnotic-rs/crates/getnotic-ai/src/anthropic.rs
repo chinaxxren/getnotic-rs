@@ -799,7 +799,6 @@ mod tests {
             "https://api.anthropic.com/v1",
             "claude-sonnet-5-5",
             Some("key".into()),
-            &["https://api.anthropic.com".into()],
         )
         .unwrap();
         assert_eq!(

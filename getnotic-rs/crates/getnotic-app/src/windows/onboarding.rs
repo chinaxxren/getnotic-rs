@@ -555,7 +555,7 @@ impl Onboarding {
                 ),
             )
             .child(text(
-                getnotic_i18n::tr("You can browse, search and edit your existing local library immediately. Setup does not delete any content or change existing remote-server approvals."),
+                getnotic_i18n::tr("You can browse, search and edit your existing local library immediately. Setup does not delete any content."),
                 lb.text_secondary,
             ))
     }

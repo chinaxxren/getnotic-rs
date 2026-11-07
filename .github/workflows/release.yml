@@ -1,0 +1,161 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  linux-windows:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/linux-windows-release.yml
+    with:
+      tag: ${{ github.ref_name }}
+    secrets: inherit
+
+  macos:
+    strategy:
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check the tag matches the app version
+        working-directory: getnotic-rs
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [[ "${TAG#v}" != "$version" ]]; then
+            echo "::error::Tag $TAG does not match getnotic-rs/Cargo.toml $version" >&2
+            exit 1
+          fi
+
+      - name: Import the Developer ID certificate
+        id: signing
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$MACOS_CERTIFICATE_P12_BASE64" ]]; then
+            echo "::error::Missing MACOS_CERTIFICATE_P12_BASE64 repository secret" >&2
+            exit 1
+          fi
+          keychain="$RUNNER_TEMP/getnotic-signing.keychain-db"
+          certificate="$RUNNER_TEMP/getnotic-signing.p12"
+          keychain_password=$(openssl rand -hex 24)
+          printf '%s' "$MACOS_CERTIFICATE_P12_BASE64" | base64 -D > "$certificate"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$certificate" -k "$keychain" \
+            -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security list-keychains -d user -s "$keychain"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$keychain_password" "$keychain"
+          identity=$(security find-identity -v -p codesigning "$keychain" \
+            | sed -nE 's/^.*"([^"]+)".*$/\1/p' \
+            | grep '^Developer ID Application:' | head -1 || true)
+          if [[ -z "$identity" ]]; then
+            echo "::error::The certificate must be a Developer ID Application identity" >&2
+            exit 1
+          fi
+          printf 'identity=%s\n' "$identity" >> "$GITHUB_OUTPUT"
+
+      - name: Build and sign the macOS app
+        working-directory: getnotic-rs
+        env:
+          CODESIGN_IDENTITY: ${{ steps.signing.outputs.identity }}
+        run: scripts/package-macos.sh dist
+
+      - name: Notarize and staple the app
+        working-directory: getnotic-rs
+        env:
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$APPLE_API_ISSUER" || -z "$APPLE_API_KEY_ID" || -z "$APPLE_API_PRIVATE_KEY" ]]; then
+            echo "::error::Missing an Apple notarization API secret" >&2
+            exit 1
+          fi
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          profile=getnotic-notarization
+          key="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
+          original_zip="dist/GetNotic-$version-macos.zip"
+          arch="${{ matrix.arch }}"
+          asset="GetNotic-$version-macos-$arch.zip"
+          umask 077
+          printf '%s' "$APPLE_API_PRIVATE_KEY" > "$key"
+          xcrun notarytool store-credentials "$profile" \
+            --key "$key" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER"
+          codesign --verify --deep --strict --verbose=2 dist/GetNotic.app
+          xcrun notarytool submit "$original_zip" \
+            --keychain-profile "$profile" --wait
+          xcrun stapler staple dist/GetNotic.app
+          xcrun stapler validate dist/GetNotic.app
+          spctl --assess --type execute --verbose=2 dist/GetNotic.app
+          rm -f "$original_zip" "$original_zip.sha256"
+          ditto -c -k --keepParent dist/GetNotic.app "$original_zip"
+          mv "$original_zip" "dist/$asset"
+          (cd dist && shasum -a 256 "$asset" > "$asset.sha256")
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v4.6.2
+        with:
+          name: release-macos
+          path: getnotic-rs/dist/GetNotic-*-macos-*.zip*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [linux-windows, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v4.3.0
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
+      - name: Generate checksums
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          assets=(dist/*)
+          ((${#assets[@]} > 0)) || { echo "No release artifacts were downloaded" >&2; exit 1; }
+          for asset in "${assets[@]}"; do
+            [[ "$asset" == *.sha256 ]] || sha256sum "$asset"
+          done > dist/checksums.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          assets=(dist/*)
+          args=(--verify-tag --generate-notes --title "GetNotic $TAG")
+          [[ "$TAG" != *-* ]] || args+=(--prerelease)
+          gh release create "$TAG" "${assets[@]}" "${args[@]}"

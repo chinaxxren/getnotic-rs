@@ -7,72 +7,11 @@ use gpui_kit::component::button::Button;
 use gpui_kit::{Context, SharedString};
 
 use super::{Section, SettingsPage};
+use crate::i18n;
 use crate::state::SettingsCategory;
 use crate::ui::settings_row;
 
-/// Soniox-supported summary language codes and display names.
-pub const SUMMARY_LANGUAGES: [(&str, &str); 60] = [
-    ("en", "English"),
-    ("es", "Spanish"),
-    ("zh", "Chinese"),
-    ("ja", "Japanese"),
-    ("ko", "Korean"),
-    ("fr", "French"),
-    ("de", "German"),
-    ("ar", "Arabic"),
-    ("ms", "Malay"),
-    ("id", "Indonesian"),
-    ("vi", "Vietnamese"),
-    ("ru", "Russian"),
-    ("hi", "Hindi"),
-    ("af", "Afrikaans"),
-    ("sq", "Albanian"),
-    ("az", "Azerbaijani"),
-    ("eu", "Basque"),
-    ("be", "Belarusian"),
-    ("bn", "Bengali"),
-    ("bs", "Bosnian"),
-    ("bg", "Bulgarian"),
-    ("ca", "Catalan"),
-    ("hr", "Croatian"),
-    ("cs", "Czech"),
-    ("da", "Danish"),
-    ("nl", "Dutch"),
-    ("et", "Estonian"),
-    ("fi", "Finnish"),
-    ("gl", "Galician"),
-    ("el", "Greek"),
-    ("gu", "Gujarati"),
-    ("he", "Hebrew"),
-    ("hu", "Hungarian"),
-    ("it", "Italian"),
-    ("kn", "Kannada"),
-    ("kk", "Kazakh"),
-    ("lv", "Latvian"),
-    ("lt", "Lithuanian"),
-    ("mk", "Macedonian"),
-    ("ml", "Malayalam"),
-    ("mr", "Marathi"),
-    ("no", "Norwegian"),
-    ("fa", "Persian"),
-    ("pl", "Polish"),
-    ("pt", "Portuguese"),
-    ("pa", "Punjabi"),
-    ("ro", "Romanian"),
-    ("sr", "Serbian"),
-    ("sk", "Slovak"),
-    ("sl", "Slovenian"),
-    ("sw", "Swahili"),
-    ("sv", "Swedish"),
-    ("tl", "Tagalog"),
-    ("ta", "Tamil"),
-    ("te", "Telugu"),
-    ("th", "Thai"),
-    ("tr", "Turkish"),
-    ("uk", "Ukrainian"),
-    ("ur", "Urdu"),
-    ("cy", "Welsh"),
-];
+pub use crate::i18n::CONTENT_LANGUAGES as SUMMARY_LANGUAGES;
 
 pub fn summary_language_label(value: &str) -> String {
     if value == "match" || value.is_empty() {
@@ -85,11 +24,11 @@ pub fn summary_language_label(value: &str) -> String {
             name.to_string()
         };
     }
-    SUMMARY_LANGUAGES
-        .iter()
-        .find(|(code, _)| *code == value)
-        .map(|(_, name)| getnotic_i18n::tr(name).to_string())
-        .unwrap_or_else(|| value.to_string())
+    if SUMMARY_LANGUAGES.iter().any(|(code, _)| *code == value) {
+        i18n::content_language_label(value).to_string()
+    } else {
+        value.to_string()
+    }
 }
 
 fn template_description(template: NoteTemplate) -> &'static str {

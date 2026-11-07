@@ -28,6 +28,7 @@ pub enum GetNoticRealtimeEvent {
     Interim(Transcription),
     Final(Transcription),
     Started,
+    SessionUuidReceived,
     Resumed,
     /// The server's meeting id, from `started` (or `stopped`).
     ServerMeeting(String),
@@ -349,13 +350,15 @@ fn drain_events(
             }
             ServerEvent::Transcription { data } => events(GetNoticRealtimeEvent::Interim(data)),
             ServerEvent::Started { data } => {
+                let session_uuid = getnotic_ai::getnotic_realtime::session_uuid(&data);
                 log::info!(
                     "realtime transcriber: server event started session_uuid_present={} meeting_id_present={}",
                     getnotic_ai::getnotic_realtime::session_uuid(&data).is_some(),
                     getnotic_ai::getnotic_realtime::server_meeting_id(&data).is_some()
                 );
                 events(GetNoticRealtimeEvent::Started);
-                if let Some(value) = getnotic_ai::getnotic_realtime::session_uuid(&data) {
+                if let Some(value) = session_uuid {
+                    events(GetNoticRealtimeEvent::SessionUuidReceived);
                     uuid = Some(value.clone());
                 }
                 if let Some(id) = getnotic_ai::getnotic_realtime::server_meeting_id(&data) {

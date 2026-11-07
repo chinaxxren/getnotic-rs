@@ -21,14 +21,18 @@ use gpui_kit::component::{Icon, v_flex};
 use gpui_kit::{
     App, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px,
+    Styled as _, Window, div, px, rgb,
 };
 
 use crate::theme::{LbThemeExt as _, metric, ty};
 
-/// A Lucide icon at `size`, tinted `color`.
-pub fn icon(name: Ico, size: Pixels, color: Hsla) -> Icon {
-    Icon::new(name).size(size).text_color(color)
+/// A Lucide icon using the app's unified violet accent.
+pub fn icon(name: Ico, size: Pixels, _color: Hsla) -> Icon {
+    Icon::new(name).size(size).text_color(rgb(0x9947EE))
+}
+
+pub fn violet_icon(name: Ico) -> Icon {
+    Icon::new(name).text_color(rgb(0x9947EE))
 }
 /// The rounded well behind Recap, Action Items, Decisions and settings groups.
 pub fn grouped_surface(cx: &App) -> Div {
@@ -78,7 +82,8 @@ pub fn status_dot(color: Hsla, size: Pixels) -> Div {
 }
 
 /// Rounded square with a tinted fill and a centered symbol (`IconTile`).
-pub fn icon_tile(name: Ico, tint: Hsla, size: Pixels) -> Div {
+pub fn icon_tile(name: Ico, _tint: Hsla, size: Pixels) -> Div {
+    let tint: Hsla = rgb(0x9947EE).into();
     div()
         .size(size)
         .flex_none()

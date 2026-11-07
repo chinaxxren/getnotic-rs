@@ -9,7 +9,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, v_flex,
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -39,7 +39,6 @@ impl MeetingsPage {
             .items_center()
             .child(
                 Input::new(&self.search)
-                    .small()
                     .w(px(192.))
                     .prefix(ui::icon(Ico::Search, px(14.), e.muted))
                     .cleanable(true),
@@ -121,13 +120,27 @@ impl MeetingsPage {
             )
         };
 
-        let rows: Vec<AnyElement> = meetings
+        let mut rows: Vec<AnyElement> = meetings
             .iter()
             .skip((page - 1) * PAGE_SIZE)
             .take(PAGE_SIZE)
             .enumerate()
             .map(|(ix, meeting)| self.render_history_row(ix, meeting, &e, mono.clone(), cx))
             .collect();
+        let row_count = rows.len();
+        if row_count > 0 {
+            rows.extend((row_count..PAGE_SIZE).map(|ix| {
+                h_flex()
+                    .id(("history-row-empty", ix))
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .when(ix > 0, |this| {
+                        this.border_t_1().border_color(e.border.opacity(0.6))
+                    })
+                    .into_any_element()
+            }));
+        }
 
         let column = |width: f32, label: &'static str| {
             h_flex()
@@ -356,15 +369,12 @@ impl MeetingsPage {
         let id = meeting.id;
         let title = history_title(meeting);
         let date = self.history_date(meeting);
-        let stage = self.data.read(cx).processing.get(&id).cloned();
         let hover = echo::hex(if cx.lb().dark { 0x242428 } else { 0xF5F7FA });
         let accent = e.accent;
         let group = SharedString::from(format!("history-row-{ix}"));
         let data = self.data.clone();
         let page = cx.entity();
         let menu_meeting = meeting.clone();
-        let badge = stage.map(|stage| super::list::stage_badge(&stage, id, self.data.clone(), cx));
-
         h_flex()
             .id(("history-row", ix))
             .group(group.clone())
@@ -415,14 +425,13 @@ impl MeetingsPage {
                     .justify_end()
                     .gap(px(8.))
                     .items_center()
-                    // The menu and badge act on their own, not as a row click.
+                    // The menu acts on its own, not as a row click.
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .children(badge)
                     .child(
                         Button::new(("history-more", ix))
                             .ghost()
                             .xsmall()
-                            .icon(Icon::new(Ico::Ellipsis))
+                            .icon(ui::violet_icon(Ico::Ellipsis))
                             .tooltip(getnotic_i18n::tr("More actions"))
                             .dropdown_menu(move |menu, _, _| {
                                 let rename_data = data.clone();
@@ -433,7 +442,7 @@ impl MeetingsPage {
                                 let delete_meeting = menu_meeting.clone();
                                 menu.item(
                                     PopupMenuItem::new(getnotic_i18n::tr("Rename"))
-                                        .icon(Icon::new(Ico::Pencil))
+                                        .icon(ui::violet_icon(Ico::Pencil))
                                         .on_click(move |_, window, cx| {
                                             open_rename(
                                                 rename_page.clone(),
@@ -447,7 +456,7 @@ impl MeetingsPage {
                                 .separator()
                                 .item(
                                     PopupMenuItem::new(getnotic_i18n::tr("Delete"))
-                                        .icon(Icon::new(Ico::Trash))
+                                        .icon(ui::violet_icon(Ico::Trash))
                                         .on_click(move |_, window, cx| {
                                             open_delete(
                                                 delete_page.clone(),

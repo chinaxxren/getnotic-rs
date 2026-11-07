@@ -35,7 +35,7 @@ impl MeetingsPage {
                 transcript_tab_content(&turns, mode)
             }
             4 => match &self.official.summary {
-                Load::Loading | Load::Empty | Load::Failed(_) => None,
+                Load::Loading | Load::Generating | Load::Empty | Load::Failed(_) => None,
                 Load::Ready(markdown) => Some(summary_content(markdown)),
                 Load::Off => local_summary_content(doc),
             },
@@ -72,7 +72,7 @@ impl MeetingsPage {
                     .into_iter()
                     .map(|(line, _, _, _)| line)
                     .collect(),
-                Load::Loading | Load::Empty | Load::Failed(_) => Vec::new(),
+                Load::Loading | Load::Generating | Load::Empty | Load::Failed(_) => Vec::new(),
                 Load::Off => local_summary_search_segments(doc),
             },
             3 => match &self.official.manual_notes {
@@ -279,7 +279,8 @@ impl MeetingsPage {
         // 手动总结 opens from the ⋯ menu (`open_template_dialog`).
         let official = match &self.official.summary {
             Load::Off => None,
-            Load::Loading => Some(notice(getnotic_i18n::tr("Generating summary\u{2026}"), cx)),
+            Load::Loading => Some(notice(getnotic_i18n::tr("Loading summary\u{2026}"), cx)),
+            Load::Generating => Some(notice(getnotic_i18n::tr("Generating summary\u{2026}"), cx)),
             Load::Empty => Some(self.summary_empty_state(cx)),
             Load::Failed(message) => Some(notice_owned(
                 getnotic_i18n::format(
@@ -416,7 +417,9 @@ impl MeetingsPage {
     /// generated after its summary (`MeetingRightMindmapTab.tsx`).
     pub(super) fn render_echo_mindmap(&self, cx: &mut Context<Self>) -> AnyElement {
         match &self.official.mindmap {
-            Load::Loading => notice(getnotic_i18n::tr("Generating mind map\u{2026}"), cx),
+            Load::Loading | Load::Generating => {
+                notice(getnotic_i18n::tr("Generating mind map\u{2026}"), cx)
+            }
             Load::Failed(message) => notice_owned(
                 getnotic_i18n::format(
                     "Could not generate mind map: {message}",

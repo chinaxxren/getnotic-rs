@@ -3,7 +3,7 @@
 use crate::i18n::h_flex;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _};
+use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{Context, IntoElement, ParentElement as _, Styled as _, div, px};
 
@@ -73,7 +73,7 @@ impl MeetingsPage {
                         Button::new("find-previous")
                             .ghost()
                             .small()
-                            .icon(Icon::new(Ico::ChevronUp))
+                            .icon(ui::violet_icon(Ico::ChevronUp))
                             .tooltip(getnotic_i18n::tr("Previous match"))
                             .disabled(!has_matches)
                             .on_click(
@@ -84,7 +84,7 @@ impl MeetingsPage {
                         Button::new("find-next")
                             .ghost()
                             .small()
-                            .icon(Icon::new(Ico::ChevronDown))
+                            .icon(ui::violet_icon(Ico::ChevronDown))
                             .tooltip(getnotic_i18n::tr("Next match"))
                             .disabled(!has_matches)
                             .on_click(
@@ -96,7 +96,7 @@ impl MeetingsPage {
                             Button::new("find-close")
                                 .ghost()
                                 .small()
-                                .icon(Icon::new(Ico::X))
+                                .icon(ui::violet_icon(Ico::X))
                                 .tooltip(getnotic_i18n::tr("Close search"))
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.close_find(window, cx)),

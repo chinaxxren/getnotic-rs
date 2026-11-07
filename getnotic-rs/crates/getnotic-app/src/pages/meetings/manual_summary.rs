@@ -14,7 +14,7 @@ use getnotic_ai::getnotic_summary::{
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _, v_flex};
+use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
@@ -24,72 +24,8 @@ use gpui_kit::{
 
 use super::MeetingsPage;
 use super::official::Load;
-use crate::i18n::h_flex;
+use crate::i18n::{self, h_flex};
 use crate::ui::{Ico, echo};
-
-/// Summary content languages supported by the transcription service.
-const LANGUAGES: [(&str, &str); 60] = [
-    ("en", "English"),
-    ("es", "Spanish"),
-    ("zh", "Chinese"),
-    ("ja", "Japanese"),
-    ("ko", "Korean"),
-    ("fr", "French"),
-    ("de", "German"),
-    ("ar", "Arabic"),
-    ("ms", "Malay"),
-    ("id", "Indonesian"),
-    ("vi", "Vietnamese"),
-    ("ru", "Russian"),
-    ("hi", "Hindi"),
-    ("af", "Afrikaans"),
-    ("sq", "Albanian"),
-    ("az", "Azerbaijani"),
-    ("eu", "Basque"),
-    ("be", "Belarusian"),
-    ("bn", "Bengali"),
-    ("bs", "Bosnian"),
-    ("bg", "Bulgarian"),
-    ("ca", "Catalan"),
-    ("hr", "Croatian"),
-    ("cs", "Czech"),
-    ("da", "Danish"),
-    ("nl", "Dutch"),
-    ("et", "Estonian"),
-    ("fi", "Finnish"),
-    ("gl", "Galician"),
-    ("el", "Greek"),
-    ("gu", "Gujarati"),
-    ("he", "Hebrew"),
-    ("hu", "Hungarian"),
-    ("it", "Italian"),
-    ("kn", "Kannada"),
-    ("kk", "Kazakh"),
-    ("lv", "Latvian"),
-    ("lt", "Lithuanian"),
-    ("mk", "Macedonian"),
-    ("ml", "Malayalam"),
-    ("mr", "Marathi"),
-    ("no", "Norwegian"),
-    ("fa", "Persian"),
-    ("pl", "Polish"),
-    ("pt", "Portuguese"),
-    ("pa", "Punjabi"),
-    ("ro", "Romanian"),
-    ("sr", "Serbian"),
-    ("sk", "Slovak"),
-    ("sl", "Slovenian"),
-    ("sw", "Swahili"),
-    ("sv", "Swedish"),
-    ("tl", "Tagalog"),
-    ("ta", "Tamil"),
-    ("te", "Telugu"),
-    ("th", "Thai"),
-    ("tr", "Turkish"),
-    ("uk", "Ukrainian"),
-    ("ur", "Urdu"),
-    ("cy", "Welsh"),
-];
 
 #[derive(Default)]
 pub(crate) struct Manual {
@@ -160,14 +96,6 @@ fn client() -> Option<SummaryClient> {
         &getnotic_core::config::Config::global().base_url(),
         &token,
     ))
-}
-
-fn language_label(code: &str) -> &'static str {
-    LANGUAGES
-        .iter()
-        .find(|(c, _)| *c == code)
-        .map(|(_, label)| getnotic_i18n::tr(label))
-        .unwrap_or_else(|| getnotic_i18n::tr(LANGUAGES[0].1))
 }
 
 impl MeetingsPage {
@@ -342,7 +270,7 @@ impl MeetingsPage {
             cx.notify();
             return false;
         };
-        if matches!(self.official.summary, Load::Loading) {
+        if matches!(self.official.summary, Load::Generating) {
             self.manual.error = Some(
                 getnotic_i18n::tr("The automatic summary is still generating. Please wait.").into(),
             );
@@ -361,7 +289,7 @@ impl MeetingsPage {
         );
         self.manual.submitting = true;
         self.manual.error = None;
-        self.official.summary = Load::Loading;
+        self.official.summary = Load::Generating;
         self.official.mindmap = Load::Loading;
         self.official.mindmap_graph = None;
         self.update_find_matches();
@@ -447,7 +375,7 @@ impl MeetingsPage {
     pub(super) fn can_open_summary_dialog(&self) -> bool {
         self.manual.meeting.is_some()
             && !self.manual.submitting
-            && !matches!(self.official.summary, Load::Loading)
+            && !matches!(self.official.summary, Load::Generating)
     }
 
     /// ⋯ menu label: 重新生成总结 once the meeting has a summary.
@@ -709,14 +637,14 @@ fn open_template_dialog(page: Entity<MeetingsPage>, window: &mut Window, cx: &mu
         let language_button = Button::new("summary-language")
             .outline()
             .small()
-            .label(language_label(&language).to_string())
-            .icon(Icon::new(Ico::Languages))
+            .label(i18n::content_language_label(&language).to_string())
+            .icon(crate::ui::violet_icon(Ico::Languages))
             .disabled(busy)
             .dropdown_menu(move |mut menu, _, _| {
-                for (code, label) in LANGUAGES {
+                for (code, label) in i18n::CONTENT_LANGUAGES {
                     let page = language_page.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(label)
+                        PopupMenuItem::new(getnotic_i18n::tr(label))
                             .checked(code == current_language)
                             .on_click(move |_, _, cx| {
                                 page.update(cx, |this, cx| {
@@ -732,7 +660,7 @@ fn open_template_dialog(page: Entity<MeetingsPage>, window: &mut Window, cx: &mu
         let submit_page = page.clone();
         let submit = Button::new("summary-submit")
             .primary()
-            .icon(Icon::new(Ico::Sparkles))
+            .icon(crate::ui::violet_icon(Ico::Sparkles))
             .label(if busy {
                 getnotic_i18n::tr("Generating, about 1\u{2013}2 minutes")
             } else if has_summary {

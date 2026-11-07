@@ -12,7 +12,7 @@ use getnotic_core::settings::SummarizerBackend;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, TitleBar, v_flex};
+use gpui_kit::component::{Disableable as _, Sizable as _, TitleBar, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, AppContext as _, Bounds, Context, Div, Entity,
@@ -485,7 +485,7 @@ impl Onboarding {
                     .child(
                         Button::new("onboarding-prepare")
                             .outline()
-                            .icon(Icon::new(Ico::CircleArrowDown))
+                            .icon(ui::violet_icon(Ico::CircleArrowDown))
                             .label(if preparing { getnotic_i18n::tr("Preparing…") } else { getnotic_i18n::tr("Prepare Selected Models") })
                             .disabled(preparing || download == 0)
                             .on_click(move |_, _, cx| page.update(cx, |this, cx| this.prepare_models(cx))),

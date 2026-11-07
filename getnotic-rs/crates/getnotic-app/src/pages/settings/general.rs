@@ -35,7 +35,7 @@ impl SettingsPage {
             .position(|t| *t == settings.text_size)
             .unwrap_or(1);
 
-        let general = Section::new(getnotic_i18n::tr("General"))
+        let mut general = Section::new(getnotic_i18n::tr("GetNotic"))
             .row(
                 "settings.launchAtLogin",
                 self.toggle(
@@ -198,7 +198,7 @@ impl SettingsPage {
         } else {
             getnotic_i18n::tr("Controls automatic summaries for official meetings.").into()
         };
-        let account = Section::new(getnotic_i18n::tr("GetNotic account"))
+        general = general
             .row(
                 "settings.officialAutoSummary",
                 settings_row::row(
@@ -226,6 +226,7 @@ impl SettingsPage {
                     Button::new("settings-getnotic-logout")
                         .outline()
                         .small()
+                        .text_color(cx.lb().accent_text)
                         .label(getnotic_i18n::tr("Sign out"))
                         .disabled(recording)
                         .on_click(move |_, _, cx| {
@@ -237,7 +238,9 @@ impl SettingsPage {
                 ),
             );
 
-        vec![general, appearance, updates, account]
+        general.ids.extend(updates.ids);
+        general.rows.extend(updates.rows);
+        vec![general, appearance]
     }
 
     /// Mirrors macOS Settings → General → Updates: the automatic-check

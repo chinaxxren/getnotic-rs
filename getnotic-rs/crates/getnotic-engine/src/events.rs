@@ -150,6 +150,7 @@ pub enum RecordingUpdate {
     },
     Stopped {
         meeting_id: Uuid,
+        session_uuid_received: bool,
         warnings: Vec<String>,
     },
     Failed {

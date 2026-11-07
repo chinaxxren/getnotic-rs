@@ -1,5 +1,4 @@
 use getnotic_ai::getnotic_api::GetNoticApi;
-use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::InputEvent;
@@ -261,7 +260,7 @@ impl Panel {
                                     Button::new(format!("ask-ai-copy-{}", message_index))
                                         .ghost()
                                         .small()
-                                        .icon(Icon::new(
+                                        .icon(ui::violet_icon(
                                             if self.copied_answer == Some(message_index) {
                                                 Ico::Check
                                             } else {
@@ -460,7 +459,7 @@ impl Panel {
                             .outline()
                             .h(px(52.))
                             .min_w(px(112.))
-                            .icon(Icon::new(if self.loading {
+                            .icon(ui::violet_icon(if self.loading {
                                 Ico::CircleStop
                             } else {
                                 Ico::CircleArrowUp

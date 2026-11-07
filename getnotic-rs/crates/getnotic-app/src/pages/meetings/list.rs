@@ -2,7 +2,6 @@
 
 use crate::i18n::h_flex;
 use getnotic_core::Meeting;
-use gpui_kit::component::Icon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
@@ -330,7 +329,7 @@ impl MeetingsPage {
                             Button::new("meetings-prev")
                                 .small()
                                 .ghost()
-                                .icon(Icon::new(Ico::ChevronLeft))
+                                .icon(ui::violet_icon(Ico::ChevronLeft))
                                 .tooltip(getnotic_i18n::tr("Previous page"))
                                 .on_click(cx.listener(|this, _, _, _| {
                                     this.list_state.scroll_to_reveal_item(0);
@@ -341,7 +340,7 @@ impl MeetingsPage {
                             Button::new("meetings-next")
                                 .small()
                                 .ghost()
-                                .icon(Icon::new(Ico::ChevronRight))
+                                .icon(ui::violet_icon(Ico::ChevronRight))
                                 .tooltip(getnotic_i18n::tr("Next page"))
                                 .on_click(cx.listener(|this, _, _, _| {
                                     this.list_state.scroll_to_reveal_item(
@@ -531,7 +530,7 @@ impl MeetingsPage {
                         Button::new("meeting-more")
                             .small()
                             .ghost()
-                            .icon(Icon::new(Ico::Ellipsis))
+                            .icon(ui::violet_icon(Ico::Ellipsis))
                             .tooltip(getnotic_i18n::tr("Meeting actions")),
                     )
                     .when_some(stage.filter(|_| !live), |this, stage| {
@@ -1209,7 +1208,7 @@ impl Render for ImportSheet {
                 .rounded_full()
                 .border_color(lb.separator)
                 .text_color(lb.text_secondary)
-                .icon(Icon::new(icon))
+                .icon(ui::violet_icon(icon))
                 .label(getnotic_i18n::tr(label))
                 .disabled(self.busy)
                 .on_click(move |_, _, cx| {
@@ -1307,7 +1306,7 @@ impl Render for ImportSheet {
                                     .rounded_full()
                                     .border_color(lb.separator)
                                     .text_color(lb.text_secondary)
-                                    .icon(Icon::new(Ico::Link))
+                                    .icon(ui::violet_icon(Ico::Link))
                                     .label(getnotic_i18n::tr("Paste link"))
                                     .on_click(move |_, window, cx| {
                                         cx.stop_propagation();
@@ -1368,7 +1367,7 @@ impl Render for ImportSheet {
                 this.child(
                     h_flex().w_full().items_center().justify_between()
                         .child(div().flex_1().min_w_0().text_size(ty::SECONDARY).text_color(lb.attention_text).child(error))
-                        .when(task.is_some(), |row| row.child(Button::new("import-retry-task").small().ghost().icon(Icon::new(Ico::Undo2)).label(getnotic_i18n::tr(if failed { "Retry" } else { "Check again" })).on_click(cx.listener(|this, _, window, cx| this.retry_task(window, cx))))),
+                        .when(task.is_some(), |row| row.child(Button::new("import-retry-task").small().ghost().icon(ui::violet_icon(Ico::Undo2)).label(getnotic_i18n::tr(if failed { "Retry" } else { "Check again" })).on_click(cx.listener(|this, _, window, cx| this.retry_task(window, cx))))),
                 )
             })
             .into_any_element()
@@ -1464,7 +1463,7 @@ impl ImportSheet {
                         Button::new("import-link-back")
                             .ghost()
                             .small()
-                            .icon(Icon::new(Ico::ArrowLeft))
+                            .icon(ui::violet_icon(Ico::ArrowLeft))
                             .on_click(move |_, window, cx| {
                                 sheet.update(cx, |this, cx| {
                                     this.link_mode = false;

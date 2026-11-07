@@ -34,6 +34,7 @@ pub(crate) enum Load<T> {
     #[default]
     Off,
     Loading,
+    Generating,
     Ready(T),
     /// The server has none.
     Empty,
@@ -142,7 +143,11 @@ impl MeetingsPage {
         self.official = Official {
             meeting: Some(local),
             transcript: Load::Loading,
-            summary: Load::Loading,
+            summary: if wait_for_auto_summary {
+                Load::Generating
+            } else {
+                Load::Loading
+            },
             mindmap: Load::Loading,
             manual_notes: Load::Loading,
             mindmap_graph: None,

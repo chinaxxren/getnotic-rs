@@ -6,7 +6,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, v_flex};
+use gpui_kit::component::{Disableable as _, Sizable as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -490,7 +490,7 @@ impl MeetingsPage {
                                         Button::new(("speaker-listen", ix))
                                             .outline()
                                             .small()
-                                            .icon(Icon::new(Ico::Play))
+                                            .icon(ui::violet_icon(Ico::Play))
                                             .label(getnotic_i18n::tr("Listen"))
                                             .disabled(self.player.is_none())
                                             .on_click({

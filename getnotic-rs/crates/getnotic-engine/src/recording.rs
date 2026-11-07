@@ -34,6 +34,7 @@ struct Active {
     realtime_segments: Arc<Mutex<Vec<getnotic_ai::getnotic_realtime::Transcription>>>,
     realtime_turns: Arc<Mutex<Vec<crate::live_segments::LiveSegment>>>,
     realtime_server_meeting: Arc<Mutex<Option<String>>>,
+    realtime_session_uuid_received: Arc<AtomicBool>,
     realtime_paused: Arc<AtomicBool>,
     realtime_preview: Arc<Mutex<LivePreview>>,
 }
@@ -87,6 +88,7 @@ impl Recording {
         let realtime_turns = Arc::new(Mutex::new(Vec::<crate::live_segments::LiveSegment>::new()));
         // The server's meeting id, so the detail page can load its transcript.
         let realtime_server_meeting = Arc::new(Mutex::new(None::<String>));
+        let realtime_session_uuid_received = Arc::new(AtomicBool::new(false));
         let realtime_paused = Arc::new(AtomicBool::new(false));
         // 选择模型 → 官方 streams to the GetNotic server; 本地 / 远程 never do.
         // Without a network (the system says so), skip the server and say why.
@@ -103,6 +105,7 @@ impl Recording {
             let segments = realtime_segments.clone();
             let turns = realtime_turns.clone();
             let server_meeting = realtime_server_meeting.clone();
+            let session_uuid_received_event = realtime_session_uuid_received.clone();
             let paused = realtime_paused.clone();
             let event_sink = self.shared.clone();
             let config = getnotic_ai::getnotic_realtime::GetNoticConfig {
@@ -154,6 +157,10 @@ impl Recording {
                         let mut state = preview.lock();
                         state.server_meeting_id = Some(id);
                         event_sink.emit(EngineEvent::LivePreview(state.clone()));
+                        return;
+                    }
+                    GetNoticRealtimeEvent::SessionUuidReceived => {
+                        session_uuid_received_event.store(true, Ordering::Release);
                         return;
                     }
                     GetNoticRealtimeEvent::Error(message) => {
@@ -210,7 +217,7 @@ impl Recording {
                             })
                             .collect();
                     }
-                    GetNoticRealtimeEvent::Started | GetNoticRealtimeEvent::Resumed | GetNoticRealtimeEvent::ServerMeeting(_) | GetNoticRealtimeEvent::Error(_) => unreachable!(),
+                    GetNoticRealtimeEvent::Started | GetNoticRealtimeEvent::Resumed | GetNoticRealtimeEvent::ServerMeeting(_) | GetNoticRealtimeEvent::SessionUuidReceived | GetNoticRealtimeEvent::Error(_) => unreachable!(),
                 }
                 state.lines.truncate(400);
                 event_sink.emit(EngineEvent::LivePreview(state.clone()));
@@ -278,6 +285,7 @@ impl Recording {
             realtime_segments,
             realtime_turns,
             realtime_server_meeting,
+            realtime_session_uuid_received,
             realtime_paused,
             realtime_preview,
         });
@@ -431,6 +439,9 @@ impl Recording {
         self.shared
             .emit(EngineEvent::Recording(RecordingUpdate::Stopped {
                 meeting_id: meeting.id,
+                session_uuid_received: active
+                    .realtime_session_uuid_received
+                    .load(Ordering::Acquire),
                 warnings,
             }));
         self.shared.emit(EngineEvent::LibraryChanged);

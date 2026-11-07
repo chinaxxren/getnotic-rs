@@ -16,7 +16,7 @@ use getnotic_core::settings::{
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _, v_flex};
+use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FontWeight, InteractiveElement as _,
@@ -429,7 +429,7 @@ impl SettingsPage {
             .small()
             .w(px(70.))
             .label(current)
-            .icon(Icon::new(Ico::ChevronDown))
+            .icon(ui::violet_icon(Ico::ChevronDown))
             .dropdown_menu(move |mut menu, _, _| {
                 for (index, label) in labels.iter().enumerate() {
                     let target = target.clone();
@@ -1286,7 +1286,7 @@ impl SettingsPage {
                     Button::new("settings-models-back")
                         .ghost()
                         .small()
-                        .icon(Icon::new(Ico::ChevronLeft))
+                        .icon(ui::violet_icon(Ico::ChevronLeft))
                         .label(getnotic_i18n::tr("Models"))
                         .on_click(move |_, _, cx| {
                             back_page.update(cx, |page, cx| {

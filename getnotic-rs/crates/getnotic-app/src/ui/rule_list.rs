@@ -4,7 +4,7 @@
 use crate::i18n::h_flex;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, v_flex};
+use gpui_kit::component::{Disableable as _, Sizable as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _,
@@ -230,7 +230,7 @@ impl Render for RuleList {
                         Button::new("rule-add")
                             .outline()
                             .xsmall()
-                            .icon(Icon::new(Ico::Plus))
+                            .icon(super::violet_icon(Ico::Plus))
                             .tooltip(getnotic_i18n::tr("Add Exclusion…"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.adding = true;
@@ -243,7 +243,7 @@ impl Render for RuleList {
                         Button::new("rule-remove")
                             .outline()
                             .xsmall()
-                            .icon(Icon::new(Ico::Minus))
+                            .icon(super::violet_icon(Ico::Minus))
                             .tooltip(getnotic_i18n::tr("Remove Selected Exclusion"))
                             .disabled(self.selected.is_none())
                             .on_click(cx.listener(|this, _, _, cx| this.remove_selected(cx))),

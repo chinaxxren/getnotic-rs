@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 use uuid::Uuid;
 
-use crate::i18n::h_flex;
+use crate::i18n::{self, h_flex};
 use crate::pages::Page;
 use crate::state::{AppData, AppEvent, RecordingState};
 use crate::theme::ty;
@@ -28,76 +28,6 @@ use crate::ui::{self, Ico};
 
 /// Bar heights of EchoMind's level meter, on an 18 px scale.
 const WAVE: [f32; 7] = [6., 12., 18., 10., 16., 8., 14.];
-const LIVE_LANGUAGES: [(&str, &str); 60] = [
-    ("en", "English"),
-    ("es", "Spanish"),
-    ("zh", "Chinese"),
-    ("ja", "Japanese"),
-    ("ko", "Korean"),
-    ("fr", "French"),
-    ("de", "German"),
-    ("ar", "Arabic"),
-    ("ms", "Malay"),
-    ("id", "Indonesian"),
-    ("vi", "Vietnamese"),
-    ("ru", "Russian"),
-    ("hi", "Hindi"),
-    ("af", "Afrikaans"),
-    ("sq", "Albanian"),
-    ("az", "Azerbaijani"),
-    ("eu", "Basque"),
-    ("be", "Belarusian"),
-    ("bn", "Bengali"),
-    ("bs", "Bosnian"),
-    ("bg", "Bulgarian"),
-    ("ca", "Catalan"),
-    ("hr", "Croatian"),
-    ("cs", "Czech"),
-    ("da", "Danish"),
-    ("nl", "Dutch"),
-    ("et", "Estonian"),
-    ("fi", "Finnish"),
-    ("gl", "Galician"),
-    ("el", "Greek"),
-    ("gu", "Gujarati"),
-    ("he", "Hebrew"),
-    ("hu", "Hungarian"),
-    ("it", "Italian"),
-    ("kn", "Kannada"),
-    ("kk", "Kazakh"),
-    ("lv", "Latvian"),
-    ("lt", "Lithuanian"),
-    ("mk", "Macedonian"),
-    ("ml", "Malayalam"),
-    ("mr", "Marathi"),
-    ("no", "Norwegian"),
-    ("fa", "Persian"),
-    ("pl", "Polish"),
-    ("pt", "Portuguese"),
-    ("pa", "Punjabi"),
-    ("ro", "Romanian"),
-    ("sr", "Serbian"),
-    ("sk", "Slovak"),
-    ("sl", "Slovenian"),
-    ("sw", "Swahili"),
-    ("sv", "Swedish"),
-    ("tl", "Tagalog"),
-    ("ta", "Tamil"),
-    ("te", "Telugu"),
-    ("th", "Thai"),
-    ("tr", "Turkish"),
-    ("uk", "Ukrainian"),
-    ("ur", "Urdu"),
-    ("cy", "Welsh"),
-];
-
-fn language_label(code: &str) -> &'static str {
-    LIVE_LANGUAGES
-        .iter()
-        .find(|(value, _)| *value == code)
-        .map(|(_, label)| getnotic_i18n::tr(label))
-        .unwrap_or(getnotic_i18n::tr("Chinese"))
-}
 pub struct LiveTranscriptionPage {
     data: Entity<AppData>,
     notes: Entity<TextareaState>,
@@ -287,7 +217,7 @@ impl LiveTranscriptionPage {
         };
         let stop = pill("live-stop", e.primary, e.primary_text)
             .hover(move |style| style.bg(e.primary_hover))
-            .child(div().size(px(8.)).rounded_full().bg(e.primary_text))
+            .child(div().size(px(8.)).rounded_full().bg(e.accent))
             .child(getnotic_i18n::tr("Stop"))
             .on_click(cx.listener(|this, _, _, cx| {
                 if this.data.read(cx).recording.is_active() {
@@ -458,36 +388,46 @@ impl LiveTranscriptionPage {
         let source_menu = Button::new("live-source-language")
             .outline()
             .disabled(recording_active)
-            .label(language_label(&source))
+            .label(i18n::content_language_label(&source))
             .dropdown_menu(move |mut menu, _, _| {
-                for (code, label) in LIVE_LANGUAGES {
+                for (code, label) in i18n::CONTENT_LANGUAGES {
                     let data = data_source.clone();
                     let current = source_current.clone();
-                    menu = menu.item(PopupMenuItem::new(label).checked(code == current).on_click(
-                        move |_, _, cx| {
-                            data.update(cx, |data, cx| {
-                                data.update_settings(|s| s.live_source_language = code.into(), cx)
-                            });
-                        },
-                    ));
+                    menu = menu.item(
+                        PopupMenuItem::new(getnotic_i18n::tr(label))
+                            .checked(code == current)
+                            .on_click(move |_, _, cx| {
+                                data.update(cx, |data, cx| {
+                                    data.update_settings(
+                                        |s| s.live_source_language = code.into(),
+                                        cx,
+                                    )
+                                });
+                            }),
+                    );
                 }
                 menu.max_h(px(360.)).scrollable(true)
             });
         let target_menu = Button::new("live-target-language")
             .outline()
             .disabled(recording_active)
-            .label(language_label(&target))
+            .label(i18n::content_language_label(&target))
             .dropdown_menu(move |mut menu, _, _| {
-                for (code, label) in LIVE_LANGUAGES {
+                for (code, label) in i18n::CONTENT_LANGUAGES {
                     let data = data_target.clone();
                     let current = target_current.clone();
-                    menu = menu.item(PopupMenuItem::new(label).checked(code == current).on_click(
-                        move |_, _, cx| {
-                            data.update(cx, |data, cx| {
-                                data.update_settings(|s| s.live_target_language = code.into(), cx)
-                            });
-                        },
-                    ));
+                    menu = menu.item(
+                        PopupMenuItem::new(getnotic_i18n::tr(label))
+                            .checked(code == current)
+                            .on_click(move |_, _, cx| {
+                                data.update(cx, |data, cx| {
+                                    data.update_settings(
+                                        |s| s.live_target_language = code.into(),
+                                        cx,
+                                    )
+                                });
+                            }),
+                    );
                 }
                 menu.max_h(px(360.)).scrollable(true)
             });
@@ -652,6 +592,7 @@ impl Render for LiveTranscriptionPage {
                             .child(
                                 Button::new("live-audio-source")
                                     .outline()
+                                    .text_color(e.accent)
                                     .disabled(recording)
                                     .label(match self.data.read(cx).recording_audio_source {
                                         AudioSource::Microphone => {

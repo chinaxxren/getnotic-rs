@@ -5,6 +5,100 @@ use getnotic_i18n::tr;
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::{App, Context, Div, Global, SharedString, Styled as _, TextAlign, Window};
 
+/// The single language list used by live translation and summary generation.
+/// The second field is the English localization key; `tr` resolves it to
+/// English or Simplified Chinese with the active interface locale.
+pub const CONTENT_LANGUAGES: [(&str, &str); 60] = [
+    ("en", "English"),
+    ("es", "Spanish"),
+    ("zh", "Chinese"),
+    ("ja", "Japanese"),
+    ("ko", "Korean"),
+    ("fr", "French"),
+    ("de", "German"),
+    ("ar", "Arabic"),
+    ("ms", "Malay"),
+    ("id", "Indonesian"),
+    ("vi", "Vietnamese"),
+    ("ru", "Russian"),
+    ("hi", "Hindi"),
+    ("af", "Afrikaans"),
+    ("sq", "Albanian"),
+    ("az", "Azerbaijani"),
+    ("eu", "Basque"),
+    ("be", "Belarusian"),
+    ("bn", "Bengali"),
+    ("bs", "Bosnian"),
+    ("bg", "Bulgarian"),
+    ("ca", "Catalan"),
+    ("hr", "Croatian"),
+    ("cs", "Czech"),
+    ("da", "Danish"),
+    ("nl", "Dutch"),
+    ("et", "Estonian"),
+    ("fi", "Finnish"),
+    ("gl", "Galician"),
+    ("el", "Greek"),
+    ("gu", "Gujarati"),
+    ("he", "Hebrew"),
+    ("hu", "Hungarian"),
+    ("it", "Italian"),
+    ("kn", "Kannada"),
+    ("kk", "Kazakh"),
+    ("lv", "Latvian"),
+    ("lt", "Lithuanian"),
+    ("mk", "Macedonian"),
+    ("ml", "Malayalam"),
+    ("mr", "Marathi"),
+    ("no", "Norwegian"),
+    ("fa", "Persian"),
+    ("pl", "Polish"),
+    ("pt", "Portuguese"),
+    ("pa", "Punjabi"),
+    ("ro", "Romanian"),
+    ("sr", "Serbian"),
+    ("sk", "Slovak"),
+    ("sl", "Slovenian"),
+    ("sw", "Swahili"),
+    ("sv", "Swedish"),
+    ("tl", "Tagalog"),
+    ("ta", "Tamil"),
+    ("te", "Telugu"),
+    ("th", "Thai"),
+    ("tr", "Turkish"),
+    ("uk", "Ukrainian"),
+    ("ur", "Urdu"),
+    ("cy", "Welsh"),
+];
+
+pub fn content_language_label(code: &str) -> &'static str {
+    CONTENT_LANGUAGES
+        .iter()
+        .find(|(value, _)| *value == code)
+        .map(|(_, label)| tr(label))
+        .unwrap_or_else(|| tr("Chinese"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_language_labels_follow_interface_locale() {
+        getnotic_i18n::set_language("zh-Hans");
+        assert_eq!(getnotic_i18n::translate("zh-Hans", "German"), "德语");
+        assert_eq!(
+            content_language_label("de"),
+            "德语",
+            "locale={}",
+            getnotic_i18n::current().code
+        );
+        getnotic_i18n::set_language("en");
+        assert_eq!(content_language_label("de"), "German");
+        getnotic_i18n::set_language("zh-Hans");
+    }
+}
+
 pub struct InterfaceLocale;
 impl Global for InterfaceLocale {}
 

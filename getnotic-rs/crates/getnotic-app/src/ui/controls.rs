@@ -3,7 +3,6 @@
 
 use gpui_kit::ElementId;
 use gpui_kit::SharedString;
-use gpui_kit::component::Icon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 
 use super::Ico;
@@ -21,6 +20,6 @@ pub fn bordered_icon(
 ) -> Button {
     Button::new(id)
         .secondary()
-        .icon(Icon::new(icon))
+        .icon(super::violet_icon(icon))
         .label(label)
 }

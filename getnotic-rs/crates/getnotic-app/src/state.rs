@@ -16,7 +16,6 @@ use uuid::Uuid;
 pub enum Section {
     Meetings,
     LiveTranscription,
-    Ask,
     Settings,
 }
 
@@ -114,15 +113,6 @@ pub struct Toast {
     pub is_error: bool,
 }
 
-/// A question to put into Ask when navigating there.
-#[derive(Clone, Debug, PartialEq)]
-pub struct AskRequest {
-    pub question: String,
-    /// Limit sources to these meetings.
-    pub meeting_ids: Vec<Uuid>,
-    pub submit: bool,
-}
-
 /// A request to show a meeting, optionally at a moment of its transcript.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeetingFocus {
@@ -147,7 +137,6 @@ pub struct AppData {
     pub meeting_focus: Option<MeetingFocus>,
     /// Set by the sidebar's 会议记录: Meetings returns to its list.
     pub meeting_list_requested: bool,
-    pub ask_request: Option<AskRequest>,
     pub recording: RecordingState,
     pub recording_audio_source: getnotic_engine::AudioSource,
     pub processing: HashMap<Uuid, ProcessingStage>,
@@ -161,9 +150,6 @@ pub struct AppData {
     pub toast: Option<Toast>,
     pub inference_label: SharedString,
     pub remote_hosts: Vec<SharedString>,
-    /// The answer being written right now, if any. The engine appends text
-    /// as it streams and saves the finished turn into the conversation file.
-    pub ask_stream: Option<AskStream>,
     /// Model downloads by catalog id.
     pub downloads: HashMap<String, DownloadProgress>,
     /// Which models are present and which runtime the Think role uses.
@@ -174,27 +160,12 @@ pub struct AppData {
     pub audio_inputs: Vec<SharedString>,
     /// Settings is recording a new shortcut: global shortcuts should pause
     /// so the keystroke reaches the recorder.
-    pub shortcut_recording: bool,
     /// "Mic · Receiving audio" / "System · Not attached" while recording.
     pub recording_statuses: Option<(SharedString, SharedString)>,
     /// The opt-in live transcript preview of the meeting being recorded.
     pub live_preview: getnotic_engine::LivePreview,
     /// Screen context capture, as the engine reports it.
     pub screen: getnotic_engine::ScreenStatus,
-}
-
-/// Progress of an answer in Ask.
-#[derive(Clone, Debug, PartialEq)]
-pub struct AskStream {
-    pub conversation_id: Uuid,
-    pub question: String,
-    /// Assistant text so far, with `[meeting:…]` citations inline.
-    pub text: String,
-    /// Steps shown as "worked: searched meetings · read “Design review”".
-    pub activity: Vec<String>,
-    /// "Preparing Qwen3.5 4B" while the model loads.
-    pub status: Option<SharedString>,
-    pub error: Option<SharedString>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -229,18 +200,6 @@ pub struct ModelStatus {
     /// CUDA is downloaded, but its setup GPU check has not passed.
     pub runtime_needs_check: bool,
     pub runtime_storage: Vec<getnotic_ai::runtime::RuntimeStorage>,
-}
-
-/// Sources and date range for a question in Ask.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct AskScope {
-    /// Empty means every meeting.
-    pub meeting_ids: Vec<Uuid>,
-    pub include_meetings: bool,
-    pub include_activity: bool,
-    pub include_screen: bool,
-    pub since: Option<DateTime<Utc>>,
-    pub until: Option<DateTime<Utc>>,
 }
 
 pub struct AppHandle(pub Entity<AppData>);
@@ -290,7 +249,6 @@ impl AppData {
             settings_category: SettingsCategory::General,
             meeting_focus: None,
             meeting_list_requested: false,
-            ask_request: None,
             recording: RecordingState::Idle,
             recording_audio_source: getnotic_engine::AudioSource::Microphone,
             processing: HashMap::new(),
@@ -301,14 +259,12 @@ impl AppData {
             toast: None,
             inference_label,
             remote_hosts,
-            ask_stream: None,
             downloads: HashMap::new(),
             models: ModelStatus::default(),
             digest_running: None,
             recording_statuses: None,
             live_preview: Default::default(),
             audio_inputs: Vec::new(),
-            shortcut_recording: false,
             screen: Default::default(),
             importing: Vec::new(),
         }
@@ -349,12 +305,6 @@ impl AppData {
         cx.notify();
     }
 
-    pub fn ask(&mut self, request: AskRequest, cx: &mut Context<Self>) {
-        self.ask_request = Some(request);
-        self.section = Section::Ask;
-        cx.notify();
-    }
-
     // --------------------------------------------------------------- library
 
     /// Reloads the meeting list on a background thread.
@@ -377,6 +327,34 @@ impl AppData {
                 }
                 this.meetings_loaded = true;
                 this.revision += 1;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn reload_and_open_meeting(&mut self, meeting_id: Uuid, cx: &mut Context<Self>) {
+        let library = self.library.clone();
+        cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_spawn(async move { library.list_meetings() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match loaded {
+                    Ok(meetings) => {
+                        this.meetings = meetings;
+                        this.meetings_loaded = true;
+                        this.revision += 1;
+                        this.open_meeting(meeting_id, MeetingTab::Summary, None, cx);
+                    }
+                    Err(err) => this.show_error(
+                        getnotic_i18n::format(
+                            "Could not read the library: {err}",
+                            &[("err", format!("{:#}", err))],
+                        ),
+                        cx,
+                    ),
+                }
                 cx.notify();
             });
         })
@@ -710,12 +688,6 @@ pub enum AppEvent {
     },
     /// Write or rewrite the day digest.
     /// Ask a question in a conversation (a new id starts a new conversation).
-    AskQuestion {
-        conversation_id: Uuid,
-        question: String,
-        scope: AskScope,
-    },
-    StopAnswer,
     /// Download a model by catalog id (Think, embeddings or speech).
     DownloadModel(String),
     CancelDownload(String),

@@ -20,8 +20,6 @@ pub const PERSONAL_PROJECTION: &str = "personal-context.json";
 /// Environment variable carrying an Agent Mode capability token.
 pub const CAPABILITY_ENV: &str = "GETNOTIC_AGENT_CAPABILITY";
 const CAPABILITY_DIR: &str = "agent-capabilities";
-const WAKE_FILE: &str = "agent-wake";
-const WAKE_ERROR_FILE: &str = "agent-wake-error";
 
 pub const MEETINGS_DISABLED_MESSAGE: &str = "External agent access is off. Enable it in GetNotic → Settings → Privacy & Data → \"Allow external agents to read your meeting library\".";
 pub const SCREEN_DISABLED_MESSAGE: &str = "External screen-memory access is off. Enable it separately in GetNotic → Settings → Privacy & Data → \"Allow external agents to read screen memory\".";
@@ -158,40 +156,6 @@ fn validate_capability(paths: &LibraryPaths, token: &str) -> bool {
     };
     record.expires_at > chrono::Utc::now()
         && record.digest == hex::encode(sha2::Sha256::digest(secret.as_bytes()))
-}
-
-/// Asks the app to start its model server (`ask_library` wake protocol).
-pub fn touch_wake(paths: &LibraryPaths) -> std::io::Result<()> {
-    std::fs::create_dir_all(paths.control_dir())?;
-    std::fs::write(paths.control_dir().join(WAKE_FILE), b"")
-}
-
-/// True once when a wake request is pending; removes it.
-pub fn consume_wake(paths: &LibraryPaths) -> bool {
-    let path = paths.control_dir().join(WAKE_FILE);
-    path.exists() && std::fs::remove_file(path).is_ok()
-}
-
-pub fn wake_pending(paths: &LibraryPaths) -> bool {
-    paths.control_dir().join(WAKE_FILE).exists()
-}
-
-pub fn write_wake_error(paths: &LibraryPaths, message: &str) -> std::io::Result<()> {
-    std::fs::create_dir_all(paths.control_dir())?;
-    std::fs::write(
-        paths.control_dir().join(WAKE_ERROR_FILE),
-        message.as_bytes(),
-    )
-}
-
-pub fn read_wake_error(paths: &LibraryPaths) -> Option<String> {
-    let text = std::fs::read_to_string(paths.control_dir().join(WAKE_ERROR_FILE)).ok()?;
-    let trimmed = text.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
-}
-
-pub fn clear_wake_error(paths: &LibraryPaths) {
-    let _ = remove_if_exists(&paths.control_dir().join(WAKE_ERROR_FILE));
 }
 
 /// Whether the personal-context grant is on.

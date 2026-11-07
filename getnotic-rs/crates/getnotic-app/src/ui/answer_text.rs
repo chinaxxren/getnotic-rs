@@ -83,12 +83,6 @@ pub struct Answer {
     pub links: Vec<String>,
 }
 
-impl Answer {
-    pub fn is_empty(&self) -> bool {
-        self.blocks.is_empty()
-    }
-}
-
 /// Parses Markdown with GetNotic citation markers.
 pub fn parse(text: &str) -> Answer {
     let (pieces, citations) = citations::split(text);

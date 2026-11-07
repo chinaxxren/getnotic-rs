@@ -531,7 +531,19 @@ impl LiveTranscriptionPage {
                     )
                     .child(target_menu),
             )
-            .child(echo::utilities(&self.data, true, cx))
+            .child(
+                div()
+                    .id("show-live-hud")
+                    .px(px(8.))
+                    .py(px(4.))
+                    .cursor_pointer()
+                    .text_color(e.body)
+                    .child("小屏幕")
+                    .on_click(move |_, window, cx| {
+                        crate::hud::set_visible(true, cx);
+                        window.remove_window();
+                    }),
+            )
             .into_any_element()
     }
 }

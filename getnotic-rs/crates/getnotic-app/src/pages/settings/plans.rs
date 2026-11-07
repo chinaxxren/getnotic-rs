@@ -753,7 +753,7 @@ fn plan_consent(data: Entity<AppData>, plan: SubscriptionPlan, cx: &App) -> Div 
         )
         .child(settings_row::help(
             getnotic_i18n::format(
-                "Think may send meeting transcripts, Ask questions with their sources, and dictation requests to {provider} when you use those features. Scheduled daily summaries also run there without a prompt each time. {provider}'s terms for your account apply, and requests count toward your plan's usage limits.",
+                "Think may send meeting transcripts and dictation requests to {provider} when you use those features. Scheduled daily summaries also run there without a prompt each time. {provider}'s terms for your account apply, and requests count toward your plan's usage limits.",
                 &[("provider", provider)],
             ),
             cx,

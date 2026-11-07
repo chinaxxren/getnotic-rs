@@ -8,16 +8,11 @@
 //! from a Mac carries them, so the text says that instead of pointing at
 //! settings this app lacks.
 
-use std::collections::{BTreeSet, HashMap};
-
 use chrono::{DateTime, Local, Utc};
 use getnotic_core::Meeting;
-use getnotic_core::access::{ScreenScope, screen_access_scope};
 use serde::Deserialize;
 
 use crate::personal;
-use crate::reports::{ActionFilter, OwnerFilter, action_entries};
-use crate::screen::{AgentSession, ScreenReader};
 use crate::session::{Session, day_key};
 
 pub const TOOL_NAME: &str = "get_briefing";
@@ -31,7 +26,7 @@ pub enum Vocabulary {
     Cli,
 }
 pub const MAXIMUM_CHARACTERS: usize = 12_000;
-pub const DESCRIPTION: &str = "Call this first in every session. Returns what GetNotic knows that this session may use: which sources are available and the user's open action items. A library that came from a Mac also carries what the user shared about themselves, current projects and goals, and recent coding-agent work. Check it, and search GetNotic, before asking the user about past work or decisions.";
+pub const DESCRIPTION: &str = "Call this first in every session. Returns what GetNotic knows that this session may use: meeting access and shared personal context. Check it, and search GetNotic, before asking the user about past work or decisions.";
 
 fn clean(text: &str, limit: usize) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -41,10 +36,6 @@ fn clean(text: &str, limit: usize) -> String {
     format!("{}…", flat.chars().take(limit - 1).collect::<String>())
 }
 
-fn short_day(at: DateTime<Utc>) -> String {
-    at.with_timezone(&Local).format("%a %b %-d").to_string()
-}
-
 pub fn render(
     session: &Session,
     meeting_access: bool,
@@ -52,13 +43,6 @@ pub fn render(
     vocabulary: Vocabulary,
 ) -> String {
     let cli = vocabulary == Vocabulary::Cli;
-    let scope = screen_access_scope(&session.paths);
-    let cutoff = scope.and_then(|s| match s {
-        ScreenScope::Today => Some(crate::session::today_start()),
-        ScreenScope::RecentWeek => Some(now - chrono::Duration::days(7)),
-        ScreenScope::RetainedHistory => None,
-    });
-    let cutoff_day = cutoff.map(day_key);
     let revocation_pending = session
         .paths
         .root()
@@ -91,33 +75,15 @@ pub fn render(
                 clean(&newest.title, 80),
                 day_key(newest.started_at),
                 if cli {
-                    "Commands: search, get, list, and actions."
+                    "Commands: search, get, and list."
                 } else {
-                    "Tools: search_meetings, get_meeting, list_meetings, get_action_items, and ask_library while the app runs."
+                    "Tools: search_meetings, get_meeting, and list_meetings."
                 }
             )),
             None => lines.push("- Meetings: on, none recorded yet.".into()),
         }
     } else {
         lines.push("- Meetings: off. The user can turn on Settings → Privacy & Data → \"Allow external agents to read your meeting library\".".into());
-    }
-    match scope {
-        Some(scope) => {
-            let window = match scope {
-                ScreenScope::Today => "today only",
-                ScreenScope::RecentWeek => "the last 7 days",
-                ScreenScope::RetainedHistory => "all retained history",
-            };
-            lines.push(format!(
-                "- Screen memory: on, {window}. {}",
-                if cli {
-                    "No getnotic-cli command searches it."
-                } else {
-                    "Tools: search_screen, get_timeline, get_recent_activity, get_app_usage, get_screenshot_detail."
-                }
-            ));
-        }
-        None => lines.push("- Screen memory: off. The user can turn on Settings → Privacy & Data → \"Allow external agents to read screen memory\".".into()),
     }
     if personal_on {
         match &projection {
@@ -164,52 +130,15 @@ pub fn render(
         sections.push(lines.join("\n"));
     }
 
-    if meeting_access {
-        let filter = ActionFilter {
-            owner: OwnerFilter::Me,
-            limit: 8,
-            ..ActionFilter::default()
-        };
-        let entries = action_entries(session, &meetings, &filter, now);
-        if !entries.is_empty() {
-            let mut lines = vec!["## The user's open action items".to_string()];
-            for entry in entries {
-                let mut line = format!("- {}", clean(&entry.text, 200));
-                if let Some(due) = entry.due_date.as_ref().or(entry.due.as_ref()) {
-                    line.push_str(&format!(
-                        " (due {}{})",
-                        clean(due, 40),
-                        if entry.overdue { ", overdue" } else { "" }
-                    ));
-                }
-                if let Some(meeting) = entry.meetings.first() {
-                    line.push_str(&format!(" · from \"{}\"", clean(&meeting.title, 60)));
-                }
-                lines.push(line);
-            }
-            sections.push(lines.join("\n"));
-        }
-    }
-
     if revocation_pending {
         sections.push("GetNotic is still removing deleted material, so work memory and the timeline are withheld until it finishes.".into());
-    } else if let Some(work) = work_memory(
-        session,
-        meeting_access,
-        scope.is_some(),
-        cutoff_day.as_deref(),
-    ) {
+    } else if let Some(work) = work_memory(session, meeting_access, false, None) {
         sections.push(work);
     }
-    if scope.is_some()
-        && let Some(agents) = agent_work(session, cutoff, now)
-    {
-        sections.push(agents);
-    }
     sections.push(if cli {
-        "For more, run getnotic-cli: search and get for what was said, list --include summary for several meetings' summaries at once, actions for commitments, personal-context --task for what the user shared about themselves. Cite meetings by title and date from command results, not from this briefing.".into()
+        "For more, run getnotic-cli: search and get for what was said, list --include summary for several meetings' summaries at once, personal-context --task for what the user shared about themselves. Cite meetings by title and date from command results, not from this briefing.".into()
     } else {
-        "For more: search_meetings and get_meeting for what was said, list_meetings with include \"summary\" for several meetings' summaries at once, get_action_items for commitments, search_screen and get_timeline for what was on screen, get_personal_context for what the user shared about themselves. Cite meetings by title and date from tool results, not from this briefing.".into()
+        "For more: search_meetings and get_meeting for what was said, list_meetings with include \"summary\" for several meetings' summaries at once, and get_personal_context for what the user shared about themselves. Cite meetings by title and date from tool results, not from this briefing.".into()
     });
     let text = sections.join("\n\n");
     if text.chars().count() <= MAXIMUM_CHARACTERS {
@@ -320,86 +249,6 @@ fn work_memory(
             clean(&goal.text, 160),
             clean(&goal.horizon, 40)
         ));
-    }
-    Some(lines.join("\n"))
-}
-
-fn agent_work(
-    session: &Session,
-    cutoff: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
-) -> Option<String> {
-    let week_ago = now - chrono::Duration::days(7);
-    let start = cutoff.unwrap_or(week_ago).max(week_ago);
-    let mut sessions = ScreenReader::new(session.paths.root())
-        .agent_sessions(start, now, 600)
-        .ok()?;
-    if sessions.is_empty() {
-        return None;
-    }
-    sessions.sort_by_key(|s| std::cmp::Reverse(s.start));
-    let mut order: Vec<String> = Vec::new();
-    let mut by_project: HashMap<String, Vec<&AgentSession>> = HashMap::new();
-    for item in &sessions {
-        let key = if item.project.is_empty() {
-            "(no project)".to_string()
-        } else {
-            item.project.clone()
-        };
-        if !by_project.contains_key(&key) {
-            order.push(key.clone());
-        }
-        by_project.entry(key).or_default().push(item);
-    }
-    let mut lines = vec!["## Recent coding-agent work (last 7 days)".to_string()];
-    for project in order.iter().take(8) {
-        let group = &by_project[project];
-        let Some(latest) = group.first() else {
-            continue;
-        };
-        let agents: BTreeSet<&str> = group.iter().map(|s| s.agent.as_str()).collect();
-        let keys: BTreeSet<String> = group
-            .iter()
-            .map(|s| {
-                if s.session_id.is_empty() {
-                    s.start.to_rfc3339()
-                } else {
-                    format!("{}|{}", s.agent, s.session_id)
-                }
-            })
-            .collect();
-        let pull_requests: BTreeSet<&String> =
-            group.iter().flat_map(|s| s.pull_requests.iter()).collect();
-        let mut line = format!(
-            "- {} ({}, {} {}, latest {})",
-            clean(project, 60),
-            agents.into_iter().collect::<Vec<_>>().join(", "),
-            keys.len(),
-            if keys.len() == 1 {
-                "session"
-            } else {
-                "sessions"
-            },
-            short_day(latest.start)
-        );
-        if let Some(titled) = group
-            .iter()
-            .find(|s| !s.title.is_empty() && !s.title.starts_with('<'))
-        {
-            line.push_str(&format!(": {}", clean(&titled.title, 140)));
-        }
-        if !pull_requests.is_empty() {
-            line.push_str(&format!(
-                " · {} pull {}",
-                pull_requests.len(),
-                if pull_requests.len() == 1 {
-                    "request"
-                } else {
-                    "requests"
-                }
-            ));
-        }
-        lines.push(line);
     }
     Some(lines.join("\n"))
 }

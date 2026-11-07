@@ -1,4 +1,4 @@
-//! General: startup, appearance, the Ask shortcut, updates and about.
+//! General: startup, appearance, updates and about.
 
 use crate::i18n::h_flex;
 use crate::updates;
@@ -6,7 +6,7 @@ use getnotic_core::settings::{AppTheme, TextSize};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{Context, IntoElement as _, ParentElement as _, SharedString, Styled as _, div, px};
+use gpui_kit::{Context, IntoElement as _, ParentElement as _, Styled as _, div, px};
 
 use super::{Section, SettingsPage, catalog};
 use crate::theme::{LbThemeExt as _, ty};
@@ -133,41 +133,6 @@ impl SettingsPage {
                 ),
             );
 
-        let shortcut_help: SharedString = getnotic_i18n::format("Press {0} in any app to search your work memory or ask a question. GetNotic registers only this shortcut and never reads other keystrokes.", &[("0", settings.quick_recall_shortcut.to_string())])
-        .into();
-        let shortcut_data = data.clone();
-        let shortcut = Section::new(getnotic_i18n::tr("Shortcut"))
-            .row(
-                "settings.quickRecallEnabled",
-                settings_row::row(
-                    "settings.quickRecallEnabled",
-                    getnotic_i18n::tr("Enable the system-wide Ask shortcut"),
-                    Some(shortcut_help),
-                    settings_row::switch(
-                        "settings.quickRecallEnabled",
-                        settings.quick_recall_enabled,
-                        move |on, _, cx| {
-                            shortcut_data.update(cx, |data, cx| {
-                                data.update_settings(|s| s.quick_recall_enabled = on, cx)
-                            })
-                        },
-                    ),
-                    self.is_focused("settings.quickRecallEnabled"),
-                    cx,
-                ),
-            )
-            .row(
-                "settings.quickRecallShortcut",
-                settings_row::row(
-                    "settings.quickRecallShortcut",
-                    getnotic_i18n::tr("Ask shortcut"),
-                    None,
-                    self.quick_recall_shortcut.clone(),
-                    self.is_focused("settings.quickRecallShortcut"),
-                    cx,
-                ),
-            );
-
         let updates = self.updates_section(&settings, cx);
         // GetNotic account: signing out removes the saved token and user id
         // and returns to QR login. Not while a recording is running, which
@@ -199,7 +164,7 @@ impl SettingsPage {
             ),
         );
 
-        vec![general, appearance, shortcut, updates, account]
+        vec![general, appearance, updates, account]
     }
 
     /// Mirrors macOS Settings → General → Updates: the automatic-check

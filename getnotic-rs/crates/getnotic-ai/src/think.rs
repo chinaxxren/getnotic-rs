@@ -191,7 +191,7 @@ struct Inner {
     runtime: Option<RuntimeManager>,
 }
 
-/// The Think model: summaries, digests, Ask. Cheap to clone; `Send + Sync`.
+/// The Think model: summaries and digests. Cheap to clone; `Send + Sync`.
 #[derive(Clone)]
 pub struct ThinkClient {
     inner: Arc<Inner>,

@@ -115,15 +115,6 @@ fn list_get_search_and_actions() {
             .contains("photo studio")
     }));
 
-    let actions: serde_json::Value = serde_json::from_str(&stdout(&cli(
-        &root,
-        &["actions", "--owner", "me", "--days", "30"],
-    )))
-    .unwrap();
-    let first = &actions.as_array().unwrap()[0];
-    assert_eq!(first["overdue"], true);
-    assert_eq!(first["owner"], "Me");
-
     let bad = cli(&root, &["get", "latest", "--include", "audio"]);
     assert_eq!(bad.status.code(), Some(64));
     assert!(String::from_utf8_lossy(&bad.stderr).contains("Unknown --include value(s): audio."));
@@ -142,7 +133,6 @@ fn brief_names_cli_commands_where_get_briefing_names_tools() {
     let (_dir, root) = seeded();
     let paths = LibraryPaths::new(&root);
     access::set_meetings_access(&paths, true).unwrap();
-    access::set_screen_access(&paths, Some(access::ScreenScope::RecentWeek)).unwrap();
     let brief = stdout(&cli(&root, &["brief"]));
     let tools = getnotic_cli::mcp::Provider {
         session: getnotic_cli::session::Session::open(paths).unwrap(),
@@ -151,27 +141,19 @@ fn brief_names_cli_commands_where_get_briefing_names_tools() {
     .briefing();
 
     assert!(
-        brief.contains(". Commands: search, get, list, and actions.\n"),
+        brief.contains(". Commands: search, get, and list.\n"),
         "{brief}"
-    );
-    assert!(
-        brief
-            .contains("- Screen memory: on, the last 7 days. No getnotic-cli command searches it.")
     );
     assert!(brief.contains("For more, run getnotic-cli: search and get for what was said, list --include summary for several meetings' summaries at once,"));
     for tool in [
         "search_meetings",
         "get_meeting",
         "list_meetings",
-        "get_action_items",
-        "ask_library",
-        "search_screen",
-        "get_timeline",
         "get_personal_context",
     ] {
         assert!(!brief.contains(tool), "{tool} in {brief}");
     }
-    assert!(tools.contains(". Tools: search_meetings, get_meeting, list_meetings,"));
+    assert!(tools.contains(". Tools: search_meetings, get_meeting, and list_meetings."));
     assert!(tools.contains(
         "list_meetings with include \"summary\" for several meetings' summaries at once"
     ));
@@ -187,10 +169,9 @@ fn brief_names_cli_commands_where_get_briefing_names_tools() {
         .filter(|(a, b)| a != b)
         .map(|(a, _)| *a)
         .collect();
-    assert_eq!(differing.len(), 3, "{differing:#?}");
+    assert_eq!(differing.len(), 2, "{differing:#?}");
     assert!(differing[0].starts_with("- Meetings: on."));
-    assert!(differing[1].starts_with("- Screen memory: on,"));
-    assert!(differing[2].starts_with("For more"));
+    assert!(differing[1].starts_with("For more"));
 }
 
 #[test]
@@ -297,7 +278,6 @@ fn mcp_round_trip() {
         r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
         r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search_meetings","arguments":{"query":"captioned","limit":3}}}"#,
-        r#"{"jsonrpc":"2.0","id":"x","method":"tools/call","params":{"name":"get_timeline","arguments":{}}}"#,
         r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"list_meetings","arguments":{"limit":0}}}"#,
         "",
         r#"{"jsonrpc":"2.0","id":6,"method":"ping"}"#,
@@ -315,37 +295,29 @@ fn mcp_round_trip() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(lines.len(), 8, "notifications and blank lines get no reply");
+    assert_eq!(lines.len(), 7, "notifications and blank lines get no reply");
     assert_eq!(lines[0]["result"]["protocolVersion"], "2025-06-18");
     assert_eq!(lines[0]["result"]["serverInfo"]["name"], "getnotic");
     let tools = lines[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 12);
+    assert_eq!(tools.len(), 5);
     assert_eq!(tools[0]["name"], "get_briefing");
-    assert_eq!(tools[11]["name"], "get_personal_context");
+    assert_eq!(tools[4]["name"], "get_personal_context");
     assert_eq!(lines[2]["result"]["isError"], false);
     let hits: serde_json::Value =
         serde_json::from_str(lines[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert!(!hits.as_array().unwrap().is_empty());
-    assert_eq!(lines[3]["id"], "x");
-    assert_eq!(lines[3]["result"]["isError"], true);
-    assert!(
-        lines[3]["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("[screen_access_disabled] ")
-    );
     assert_eq!(
-        lines[4]["result"]["content"][0]["text"],
+        lines[3]["result"]["content"][0]["text"],
         "[invalid_arguments] \"limit\" must be an integer between 1 and 1000."
     );
-    assert_eq!(lines[5]["result"], serde_json::json!({}));
+    assert_eq!(lines[4]["result"], serde_json::json!({}));
     let listed: serde_json::Value =
-        serde_json::from_str(lines[6]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        serde_json::from_str(lines[5]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     let listed = listed.as_array().unwrap();
     assert_eq!(listed.len(), 2);
     assert!(listed[0]["summary"].as_str().unwrap().contains("## TL;DR"));
     assert_eq!(
-        lines[7]["result"]["content"][0]["text"],
+        lines[6]["result"]["content"][0]["text"],
         "[invalid_arguments] list_meetings doesn't include transcripts. Read one meeting's with get_meeting."
     );
     assert!(String::from_utf8_lossy(&output.stderr).contains("getnotic-cli mcp: serving on stdio"));

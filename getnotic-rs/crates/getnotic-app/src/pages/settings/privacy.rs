@@ -192,7 +192,7 @@ impl SettingsPage {
                 "settings.retentionNote",
                 settings_row::content_row(
                     "settings.retentionNote",
-                    settings_row::help(getnotic_i18n::tr("Retention doesn't change day digests, saved Ask conversations, or files you export. Delete conversations in Ask, and remove exported files from their folders."), cx),
+                    settings_row::help(getnotic_i18n::tr("Retention doesn't change day digests or files you export. Remove exported files from their folders."), cx),
                     false,
                     cx,
                 ),

@@ -122,8 +122,6 @@ pub struct Settings {
     /// Interface only; compatible with macOS's appLanguage preference.
     pub app_language: String,
     pub text_size: TextSize,
-    pub quick_recall_enabled: bool,
-    pub quick_recall_shortcut: String,
     pub check_for_updates: bool,
     pub onboarding_completed: bool,
     pub getting_started_dismissed: bool,
@@ -224,8 +222,6 @@ impl Default for Settings {
             app_theme: AppTheme::System,
             app_language: "zh-Hans".into(),
             text_size: TextSize::Standard,
-            quick_recall_enabled: false,
-            quick_recall_shortcut: "Ctrl+Shift+Space".into(),
             check_for_updates: true,
             onboarding_completed: false,
             getting_started_dismissed: false,
@@ -821,7 +817,7 @@ mod tests {
         // The same preference key is used by the macOS app. Changing the
         // interface must not change the language of generated meeting notes,
         // shortcuts or any capture/consent choice.
-        std::fs::write(&path, r#"{"appLanguage":"sr-Latn","summaryLanguage":"de","trackingEnabled":false,"recordSystemAudio":false,"quickRecallShortcut":"Ctrl+Shift+Space"}"#).unwrap();
+        std::fs::write(&path, r#"{"appLanguage":"sr-Latn","summaryLanguage":"de","trackingEnabled":false,"recordSystemAudio":false}"#).unwrap();
         let settings = Settings::load(&path);
         settings.save(&path).unwrap();
         let saved: serde_json::Value =
@@ -830,7 +826,6 @@ mod tests {
         assert_eq!(saved["summaryLanguage"], "de");
         assert_eq!(saved["trackingEnabled"], false);
         assert_eq!(saved["recordSystemAudio"], false);
-        assert_eq!(saved["quickRecallShortcut"], "Ctrl+Shift+Space");
 
         std::fs::write(&path, r#"{"summaryLanguage":"ja","trackingEnabled":false}"#).unwrap();
         let older = Settings::load(&path);

@@ -21,7 +21,6 @@ use gpui_kit::{
     WindowOptions, div, img, px, relative, size,
 };
 
-use crate::pages::ask::composer_inference;
 use crate::pages::settings::models::{model_bytes, model_name, models_in_use, size_label};
 use crate::state::{AppData, AppEvent};
 use crate::theme::{FONT_FAMILY, LbThemeExt as _, metric, ty};
@@ -453,7 +452,7 @@ impl Onboarding {
                 lb.text_secondary,
             ))
             .child(model_row(getnotic_i18n::tr("Speech recognition"), with_size(&speech_id), speech, downloads.get(&speech_id).map(|d| d.fraction()), cx))
-            .child(model_row(getnotic_i18n::tr("Summaries and Ask"), think_name, think, downloads.get(&settings.built_in_model_id).map(|d| d.fraction()), cx))
+            .child(model_row(getnotic_i18n::tr("Summaries"), think_name, think, downloads.get(&settings.built_in_model_id).map(|d| d.fraction()), cx))
             .when_some(search, |this, search| {
                 this.child(model_row(getnotic_i18n::tr("Search by meaning"), with_size(embedding_id), search, downloads.get(embedding_id).map(|d| d.fraction()), cx))
             })
@@ -551,7 +550,6 @@ impl Onboarding {
                         .gap(px(12.))
                         .child(row(getnotic_i18n::tr("Day memory"), day_memory))
                         .child(ui::divider(cx))
-                        .child(row(getnotic_i18n::tr("Think model"), composer_inference(cx).label))
                         .child(ui::divider(cx))
                         .child(row(getnotic_i18n::tr("Meeting models"), meeting_models.into())),
                 ),

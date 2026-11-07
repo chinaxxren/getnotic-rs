@@ -1,7 +1,7 @@
 //! A fictional demo library for screenshots, UI development and tests
 //! (`Scripts/seed_demo_library.py --profile studio`, adapted to Linux and
 //! Windows apps): a small video studio's meetings, actions, day memory,
-//! digest and Ask conversations, placed relative to `now`.
+//! digest content, placed relative to `now`.
 
 use std::fs;
 
@@ -1263,7 +1263,6 @@ pub fn seed(paths: &LibraryPaths, now: DateTime<Utc>) -> Result<()> {
         seeded.push(write_meeting(&library, &clock, demo)?);
     }
     let shot_ids = seed_activity(&library, &clock)?;
-    seed_chats(&library, &clock, &shot_ids)?;
     seed_journals(&library, &clock, &seeded, &shot_ids)?;
     Ok(())
 }
@@ -1502,155 +1501,6 @@ fn seed_activity(library: &Library, clock: &Clock) -> Result<Vec<i64>> {
     Ok(ids)
 }
 
-fn seed_chats(library: &Library, clock: &Clock, shot_ids: &[i64]) -> Result<()> {
-    let message =
-        |id: u128, role: ChatRole, text: String, activity: Vec<ChatActivity>, at: DateTime<Utc>| {
-            ChatMessage {
-                id: Uuid::from_u128(id),
-                role,
-                text,
-                activity,
-                created_at: Some(whole_seconds(at)),
-            }
-        };
-    let tool = |id: u128, tool: &str, icon: &str, text: &str| ChatActivity {
-        id: Uuid::from_u128(id),
-        tool: tool.into(),
-        icon: icon.into(),
-        text: text.into(),
-        done: true,
-    };
-    let shoot = crate::ids::uuid_upper(&STUDIO_SHOOT);
-    let northwind = crate::ids::uuid_upper(&mid(24));
-    let laptops = crate::ids::uuid_upper(&mid(21));
-    let budget_shot = shot_ids.get(2).copied().unwrap_or(3);
-    let now = clock.anchor;
-    let conversations = [
-        Conversation {
-            id: Uuid::from_u128(0xbbbbbbb1_0000_4000_8000_000000000001),
-            title: "Holiday shoot plan".into(),
-            created_at: whole_seconds(now - Duration::minutes(9)),
-            updated_at: whole_seconds(now - Duration::minutes(2)),
-            messages: vec![
-                message(
-                    0xbbbbbbb1_0000_4000_8000_000000000101,
-                    ChatRole::User,
-                    "What did we decide for the holiday shoot?".into(),
-                    vec![],
-                    now - Duration::minutes(9),
-                ),
-                message(
-                    0xbbbbbbb1_0000_4000_8000_000000000102,
-                    ChatRole::Assistant,
-                    format!(
-                        "Everything is shot on phones, stills and video, for one consistent look [meeting:{shoot}@0:12]. \
-                         Footage moves over the shared drive for selects and on the external SSD for full shoot days [meeting:{shoot}@1:22].\n\n\
-                         You're booking the photo studio for Thursday morning [meeting:{shoot}@0:26], \
-                         and Maya is sending the Figma shot list to the crew tonight [meeting:{shoot}@0:38]."
-                    ),
-                    vec![
-                        tool(
-                            0xbbbbbbb1_0000_4000_8000_000000000201,
-                            "search_meetings",
-                            "search",
-                            "searched meetings for “holiday shoot”",
-                        ),
-                        tool(
-                            0xbbbbbbb1_0000_4000_8000_000000000202,
-                            "get_meeting",
-                            "file-text",
-                            "read “Holiday shoot planning”",
-                        ),
-                    ],
-                    now - Duration::minutes(8),
-                ),
-            ],
-        },
-        Conversation {
-            id: Uuid::from_u128(0xbbbbbbb2_0000_4000_8000_000000000002),
-            title: "Northwind captions".into(),
-            created_at: whole_seconds(now - Duration::hours(26)),
-            updated_at: whole_seconds(now - Duration::hours(26)),
-            messages: vec![
-                message(
-                    0xbbbbbbb2_0000_4000_8000_000000000101,
-                    ChatRole::User,
-                    "What does Northwind need before the cut goes live?".into(),
-                    vec![],
-                    now - Duration::hours(26),
-                ),
-                message(
-                    0xbbbbbbb2_0000_4000_8000_000000000102,
-                    ChatRole::Assistant,
-                    format!(
-                        "Captions. Their legal team won't put the cut on the site without them [meeting:{northwind}@0:00]. \
-                         You promised the captioned cut this week [meeting:{northwind}@0:15], and they asked for a quote on three social cut-downs \
-                         [meeting:{northwind}@0:30]."
-                    ),
-                    vec![
-                        tool(
-                            0xbbbbbbb2_0000_4000_8000_000000000201,
-                            "search_meetings",
-                            "search",
-                            "searched meetings for “Northwind”",
-                        ),
-                        tool(
-                            0xbbbbbbb2_0000_4000_8000_000000000202,
-                            "get_meeting",
-                            "file-text",
-                            "read “Client call – Northwind”",
-                        ),
-                    ],
-                    now - Duration::hours(26),
-                ),
-            ],
-        },
-        Conversation {
-            id: Uuid::from_u128(0xbbbbbbb3_0000_4000_8000_000000000003),
-            title: "Laptop refresh budget".into(),
-            created_at: whole_seconds(now - Duration::minutes(40)),
-            updated_at: whole_seconds(now - Duration::minutes(38)),
-            messages: vec![
-                message(
-                    0xbbbbbbb3_0000_4000_8000_000000000101,
-                    ChatRole::User,
-                    "Which laptops are we buying, and is it in the budget?".into(),
-                    vec![],
-                    now - Duration::minutes(40),
-                ),
-                message(
-                    0xbbbbbbb3_0000_4000_8000_000000000102,
-                    ChatRole::Assistant,
-                    format!(
-                        "Workstation laptops for both editors and light laptops for sales [meeting:{laptops}@0:12]. \
-                         The studio budget sheet already lists two workstation laptops, three light laptops and an extended warranty on all [screen:{budget_shot}]. \
-                         The order waits for the vendor's business quote, which you're requesting by Thursday [meeting:{laptops}@0:26]."
-                    ),
-                    vec![
-                        tool(
-                            0xbbbbbbb3_0000_4000_8000_000000000201,
-                            "search_meetings",
-                            "search",
-                            "searched meetings for “laptop”",
-                        ),
-                        tool(
-                            0xbbbbbbb3_0000_4000_8000_000000000202,
-                            "search_screen",
-                            "monitor",
-                            "searched your screen for “budget”",
-                        ),
-                    ],
-                    now - Duration::minutes(39),
-                ),
-            ],
-        },
-    ];
-    for conversation in &conversations {
-        library.save_conversation(conversation)?;
-    }
-    Ok(())
-}
-
 fn seed_journals(
     library: &Library,
     clock: &Clock,
@@ -1871,7 +1721,6 @@ mod tests {
         seed(&paths, Utc::now()).unwrap();
         let library = Library::open(paths).unwrap();
         assert_eq!(library.list_meetings().unwrap().len(), 17);
-        assert_eq!(library.conversations().unwrap().len(), 3);
     }
 
     #[test]

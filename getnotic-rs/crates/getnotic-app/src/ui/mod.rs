@@ -11,11 +11,8 @@ pub mod citations;
 pub mod controls;
 pub mod echo;
 pub mod flow;
-pub mod glyphs;
-pub mod result_row;
 pub mod rule_list;
 pub mod settings_row;
-pub mod shortcut_field;
 pub mod text;
 pub mod waveform;
 

@@ -1651,7 +1651,7 @@ impl SettingsPage {
                     .child(ui::icon(Ico::Network, px(14.), lb.attention_text))
                     .child(div().text_size(ty::BODY).font_weight(FontWeight::SEMIBOLD).text_color(lb.text).child(crate::ui::text::paragraph(getnotic_i18n::format("Remote processing · {host}", &[("host", host.to_string())])))),
             )
-            .child(settings_row::help(getnotic_i18n::tr("Think may send meeting transcripts, Ask questions with their sources, and dictation requests to this server when you use those features. Scheduled daily summaries also run here and can send activity titles and meeting evidence without a prompt each time."), cx))
+            .child(settings_row::help(getnotic_i18n::tr("Think may send meeting transcripts and dictation requests to this server when you use those features. Scheduled daily summaries also run here and can send meeting evidence without a prompt each time."), cx))
             .child(
                 h_flex()
                     .gap(px(10.))

@@ -80,9 +80,6 @@ def rust_string(value):
 
 
 def generate():
-    # shortcut: generated catalogs are the source of truth after macOS source removal, until a cross-platform catalog generator replaces this check
-    if OUTPUT.exists():
-        return OUTPUT.read_text()
     source = (ROOT / "getnotic-rs/crates/getnotic-i18n/src/catalogs.rs").read_text()
     metadata = re.findall(r'Language \{ code: "([^"]+)", name: "([^"]+)", english_name: "([^"]+)", rtl: (true|false) \}', source)
     cases = {code: code for code, _, _, _ in metadata}

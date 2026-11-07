@@ -179,7 +179,7 @@ const STATUS_DLL_NOT_FOUND: i32 = 0xC000_0135_u32 as i32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Role {
-    /// Think: summaries, digests, Ask.
+    /// Think: summaries and digests.
     Main,
     Embedder,
 }

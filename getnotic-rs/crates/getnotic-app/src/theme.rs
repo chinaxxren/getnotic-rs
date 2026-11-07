@@ -6,7 +6,7 @@
 //! same palette in [`apply`], so both layers agree.
 
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{App, Global, Hsla, Window, WindowAppearance, hsla, px, rgb, rgba};
+use gpui_kit::{App, Global, Hsla, Window, WindowAppearance, px, rgb, rgba};
 
 use getnotic_core::settings::AppTheme;
 
@@ -19,7 +19,7 @@ pub struct Palette {
     pub sidebar: Hsla,
     pub sidebar_selection: Hsla,
     pub title_bar: Hsla,
-    /// Elevated surfaces: popovers, the Quick Recall panel, the composer.
+    /// Elevated surfaces: popovers and the composer.
     pub elevated: Hsla,
     pub text: Hsla,
     pub text_secondary: Hsla,
@@ -133,15 +133,6 @@ impl Palette {
         self.speakers[index % self.speakers.len()]
     }
 
-    /// A stable color per app name: djb2 hue, saturation 0.55, brightness 0.78.
-    pub fn app_color(&self, app: &str) -> Hsla {
-        let mut hash: u32 = 5381;
-        for byte in app.bytes() {
-            hash = hash.wrapping_mul(33).wrapping_add(u32::from(byte));
-        }
-        hsv(f32::from((hash % 360) as u16) / 360.0, 0.55, 0.78)
-    }
-
     /// Status surfaces: the tint at 10% with a 28% stroke.
     pub fn status_fill(&self, tint: Hsla) -> Hsla {
         tint.opacity(0.10)
@@ -150,16 +141,6 @@ impl Palette {
     pub fn status_stroke(&self, tint: Hsla) -> Hsla {
         tint.opacity(0.28)
     }
-}
-
-fn hsv(h: f32, s: f32, v: f32) -> Hsla {
-    let l = v * (1.0 - s / 2.0);
-    let sl = if l == 0.0 || l == 1.0 {
-        0.0
-    } else {
-        (v - l) / l.min(1.0 - l)
-    };
-    hsla(h, sl, l, 1.0)
 }
 
 /// The active palette, stored as a GPUI global.
@@ -214,7 +195,6 @@ pub mod metric {
     /// Comfortable hit area for toolbar icon buttons.
     pub const ICON_CONTROL_SIZE: Pixels = px(36.);
     pub const READING_MAX_WIDTH: Pixels = px(720.);
-    pub const COMPOSER_RADIUS: Pixels = px(18.);
 }
 
 pub const FONT_FAMILY: &str = "Inter";

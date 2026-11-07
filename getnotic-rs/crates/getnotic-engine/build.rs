@@ -20,12 +20,15 @@ fn main() {
         .parent()
         .and_then(|bin| bin.parent())
         .expect("swift executable has no toolchain usr directory");
+    let toolchain = swift_usr
+        .parent()
+        .expect("swift executable has no toolchain directory");
 
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
     for runtime in [
-        swift_usr.join("lib/swift/macosx"),
-        swift_usr.join("lib/swift-5.5/macosx"),
+        toolchain.join("usr/lib/swift/macosx"),
+        toolchain.join("usr/lib/swift-5.5/macosx"),
     ] {
         if runtime.is_dir() {
             println!("cargo:rustc-link-arg=-Wl,-rpath,{}", runtime.display());

@@ -56,10 +56,6 @@ fn x11_shortcuts_report_press_and_release() {
     assert_eq!(shortcuts.backend_name(), "x11");
     let chord = Shortcut::parse("Ctrl+Alt+K").unwrap();
     shortcuts.register("dictation", &chord).unwrap();
-    assert!(matches!(
-        shortcuts.register("ask", &chord),
-        Err(ShortcutError::InUse)
-    ));
 
     Command::new("xdotool")
         .args(["keydown", "ctrl+alt+k"])

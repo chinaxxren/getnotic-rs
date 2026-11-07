@@ -22,7 +22,6 @@
 		0A93F0EACE9F4F10671B0550 /* build.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = build.rs; sourceTree = "<group>"; };
 		11543A2F24EA47C403BA7DFB /* sample.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = sample.rs; sourceTree = "<group>"; };
 		1186E74B81082C0BD6917D11 /* project_status.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = project_status.rs; sourceTree = "<group>"; };
-		13699B6250EBA8338A8FE38C /* action_row.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = action_row.rs; sourceTree = "<group>"; };
 		14D8BEAF7C98DB0696DF3758 /* process.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = process.rs; sourceTree = "<group>"; };
 		14F3518B5DB438186B3E791E /* getnotic-update-feed.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = "getnotic-update-feed.rs"; sourceTree = "<group>"; };
 		15051777E218BFFF2324A309 /* mod.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = mod.rs; sourceTree = "<group>"; };
@@ -58,7 +57,6 @@
 		38A8F13DCCD14F8910D6A39D /* CACHEDIR.TAG */ = {isa = PBXFileReference; lastKnownFileType = text; path = CACHEDIR.TAG; sourceTree = "<group>"; };
 		3B37DB9BCA8B71F943867FE8 /* Cargo.toml */ = {isa = PBXFileReference; lastKnownFileType = text; path = Cargo.toml; sourceTree = "<group>"; };
 		3D77B52E0C0F600943405DA4 /* moment.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = moment.rs; sourceTree = "<group>"; };
-		444981174E2B88036068FAB7 /* ask.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = ask.rs; sourceTree = "<group>"; };
 		454336B9C6FBB5ACBACF942C /* import.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = import.rs; sourceTree = "<group>"; };
 		46894085D1D40A18E3F72A7C /* digest.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = digest.rs; sourceTree = "<group>"; };
 		484389D17BEA59ACF42E99C9 /* win32.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = win32.rs; sourceTree = "<group>"; };
@@ -67,7 +65,6 @@
 		4B7DD5F50F1C66F3159E2AD3 /* Cargo.toml */ = {isa = PBXFileReference; lastKnownFileType = text; path = Cargo.toml; sourceTree = "<group>"; };
 		4BBC9017B9E819E2DD4DC357 /* Cargo.toml */ = {isa = PBXFileReference; lastKnownFileType = text; path = Cargo.toml; sourceTree = "<group>"; };
 		4DA15266D6B74BD825DFB00C /* glyphs.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = glyphs.rs; sourceTree = "<group>"; };
-		4FFAD7F2036BDA02FE3E45C8 /* conversation.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = conversation.rs; sourceTree = "<group>"; };
 		508A98D08A2DED663E53F23D /* privacy.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = privacy.rs; sourceTree = "<group>"; };
 		5159E8770A2FD272E2FF106C /* dictation.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = dictation.rs; sourceTree = "<group>"; };
 		51DE21589E6075769AAE583D /* settings_row.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = settings_row.rs; sourceTree = "<group>"; };
@@ -102,7 +99,6 @@
 		664E7A9ACC47FFF454F82D9C /* jobs.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = jobs.rs; sourceTree = "<group>"; };
 		66ABC28E08534E4A47413D99 /* com.getnotic.desktopapp.desktop */ = {isa = PBXFileReference; lastKnownFileType = text; path = com.getnotic.desktopapp.desktop; sourceTree = "<group>"; };
 		66E6838C88A5BA43DA195E07 /* privacy.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = privacy.rs; sourceTree = "<group>"; };
-		672F67F7AEAD3607B93A260D /* ask_agent.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = ask_agent.rs; sourceTree = "<group>"; };
 		673704DB0F2C119F19589F3F /* embeddings.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = embeddings.rs; sourceTree = "<group>"; };
 		678DE318AC535CB4CC53474B /* markdown_view.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = markdown_view.rs; sourceTree = "<group>"; };
 		6B58DF92913105A84BF915D7 /* dictation.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = dictation.rs; sourceTree = "<group>"; };
@@ -309,7 +305,6 @@
 		169AD97443D03F1595FBB12D /* ui */ = {
 			isa = PBXGroup;
 			children = (
-				13699B6250EBA8338A8FE38C /* action_row.rs */,
 				AB639E1431813CF42FEE78F3 /* answer_text.rs */,
 				196649DC594C7834832A7E3D /* citations.rs */,
 				62A7B8C2BD443750ABA90AD2 /* controls.rs */,
@@ -347,8 +342,6 @@
 			isa = PBXGroup;
 			children = (
 				92749D8FEB4A66744C26D8F3 /* anthropic.rs */,
-				672F67F7AEAD3607B93A260D /* ask_agent.rs */,
-				444981174E2B88036068FAB7 /* ask.rs */,
 				D8EAED239E982A80A5D839F0 /* catalog.rs */,
 				5159E8770A2FD272E2FF106C /* dictation.rs */,
 				64B336B1CA039EF81297549B /* digest.rs */,
@@ -382,7 +375,6 @@
 			children = (
 				1CB6CC1449F3477A1BE03305 /* approval.rs */,
 				20D6E66CEF68ED01850EF78F /* composer.rs */,
-				4FFAD7F2036BDA02FE3E45C8 /* conversation.rs */,
 				9E3C8CCB0B2EDF7F988F7DB5 /* dialogs.rs */,
 				90EAC424A35DDBF8FAFB8235 /* mod.rs */,
 				378F958F0E4C8F4C0EEB7DCE /* model.rs */,

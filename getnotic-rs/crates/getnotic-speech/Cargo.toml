@@ -1,5 +1,6 @@
 [package]
 name = "getnotic-speech"
+build = "build.rs"
 description = "On-device transcription, voice activity detection and speaker separation (sherpa-onnx)."
 version.workspace = true
 edition.workspace = true

@@ -643,8 +643,3 @@ pub(crate) fn confirm_undo_merge(
             )
     });
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-}

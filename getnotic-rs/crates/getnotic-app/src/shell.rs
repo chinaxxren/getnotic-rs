@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 
 use crate::auth::LoginPage;
-use crate::pages::{Page, ask::AskPage, meetings::MeetingsPage, settings::SettingsPage};
+use crate::pages::{Page, meetings::MeetingsPage, settings::SettingsPage};
 use crate::state::{AppData, BackgroundKind, RecordingState, Section};
 use crate::theme::{LbThemeExt as _, metric, ty};
 use crate::ui::{self, Ico, echo};
@@ -21,7 +21,6 @@ use crate::ui::{self, Ico, echo};
 pub struct Workspace {
     data: Entity<AppData>,
     meetings: Entity<MeetingsPage>,
-    ask: Entity<AskPage>,
     settings: Entity<SettingsPage>,
     live_transcription: Entity<crate::pages::live_transcription::LiveTranscriptionPage>,
     login: Entity<LoginPage>,
@@ -34,7 +33,6 @@ impl Workspace {
         let subscriptions = vec![cx.observe(&data, |_, _, cx| cx.notify())];
         Self {
             meetings: cx.new(|cx| MeetingsPage::new(window, cx)),
-            ask: cx.new(|cx| AskPage::new(window, cx)),
             settings: cx.new(|cx| SettingsPage::new(window, cx)),
             live_transcription: cx.new(|cx| {
                 crate::pages::live_transcription::LiveTranscriptionPage::new(
@@ -84,7 +82,6 @@ impl Workspace {
         match section {
             Section::Meetings => parts(&self.meetings, window, cx),
             Section::LiveTranscription => parts(&self.live_transcription, window, cx),
-            Section::Ask => parts(&self.ask, window, cx),
             Section::Settings => parts(&self.settings, window, cx),
         }
     }

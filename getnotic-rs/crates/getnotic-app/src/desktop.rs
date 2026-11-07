@@ -10,7 +10,7 @@ use gpui_kit::{AnyWindowHandle, App, Entity, Global, SharedString};
 use parking_lot::Mutex;
 
 use getnotic_engine::Command;
-use getnotic_platform::shortcuts::{GlobalShortcuts, Shortcut, ShortcutEvent};
+use getnotic_platform::shortcuts::{GlobalShortcuts, ShortcutEvent};
 use getnotic_platform::tray::{
     self, Tray, TrayEvent, TrayMenuState, TrayUpdate, TrayUpdateAction, item_ids,
 };
@@ -18,7 +18,6 @@ use getnotic_platform::{IpcCommand, IpcServer};
 
 use crate::state::{AppData, MeetingTab, RecordingState, SettingsCategory};
 
-const QUICK_RECALL_ID: &str = "quick-recall";
 enum DesktopEvent {
     Tray(TrayEvent),
     Shortcut(ShortcutEvent),
@@ -115,9 +114,6 @@ pub fn start(data: &Entity<AppData>, root: &Path, cx: &mut App) {
             }
         });
     }
-    // Register once the manager exists, and again whenever settings change.
-    sync_shortcuts_later(cx);
-
     let data = data.clone();
     cx.spawn(async move |cx| {
         while let Ok(event) = receiver.recv().await {
@@ -212,40 +208,6 @@ fn refresh_tray(data: &Entity<AppData>, cx: &mut App) {
 }
 
 /// Re-registers global shortcuts from the current settings, off the UI thread.
-pub fn sync_shortcuts_later(cx: &mut App) {
-    let Some(desktop) = desktop(cx) else { return };
-    let data = AppData::global(cx);
-    let data = data.read(cx);
-    let paused = data.shortcut_recording;
-    let quick_recall = (data.settings.quick_recall_enabled && !paused)
-        .then(|| Shortcut::parse(&data.settings.quick_recall_shortcut).ok())
-        .flatten();
-    let shortcuts = desktop.shortcuts.clone();
-    std::thread::spawn(move || {
-        // The manager may still be starting (Wayland asks the user first).
-        for _ in 0..50 {
-            if shortcuts.lock().is_some() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(200));
-        }
-        let mut guard = shortcuts.lock();
-        let Some(manager) = guard.as_mut() else {
-            return;
-        };
-        for (id, shortcut) in [(QUICK_RECALL_ID, quick_recall)] {
-            let _ = manager.unregister(id);
-            if let Some(shortcut) = shortcut
-                && let Err(err) = manager.register(id, &shortcut)
-            {
-                log::warn!(
-                    "could not register the {id} shortcut {}: {err}",
-                    shortcut.label()
-                );
-            }
-        }
-    });
-}
 
 fn handle(data: &Entity<AppData>, event: DesktopEvent, cx: &mut App) {
     match event {
@@ -260,7 +222,6 @@ fn handle(data: &Entity<AppData>, event: DesktopEvent, cx: &mut App) {
                 cx,
             ),
             item_ids::STOP_RECORDING => crate::bridge::send(Command::StopRecording, cx),
-            item_ids::ASK => crate::windows::quick_recall::open(cx),
             item_ids::OPEN => show_main_window(cx),
             item_ids::SETTINGS => {
                 show_main_window(cx);
@@ -284,12 +245,10 @@ fn handle(data: &Entity<AppData>, event: DesktopEvent, cx: &mut App) {
             other => log::debug!("unknown tray item {other}"),
         },
         DesktopEvent::Shortcut(event) => match event.id.as_str() {
-            QUICK_RECALL_ID if event.pressed => crate::windows::quick_recall::open(cx),
             _ => {}
         },
         DesktopEvent::Ipc(command) => match command {
             IpcCommand::Show => show_main_window(cx),
-            IpcCommand::QuickRecall => crate::windows::quick_recall::open(cx),
             IpcCommand::ToggleRecording => data.update(cx, |data, cx| data.toggle_recording(cx)),
             IpcCommand::InstallUpdate => {
                 if let Some(updates) = crate::updates::global(cx) {

@@ -2922,6 +2922,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smol",
+ "tempfile",
  "typst-as-lib",
  "typst-layout",
  "typst-pdf",

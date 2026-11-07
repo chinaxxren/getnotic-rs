@@ -1,37 +1,31 @@
 //! Runs one recording through the real pipeline without the UI: transcription,
-//! speaker attribution, notes and actions, indexing, and optionally Ask.
+//! speaker attribution, notes and actions, and indexing.
 //!
-//! `cargo run -p getnotic-engine --example process_meeting -- <library> <mic.wav> [system.wav] [--prepare] [--ask "question"]`
+//! `cargo run -p getnotic-engine --example process_meeting -- <library> <mic.wav> [system.wav] [--prepare]`
 //!
 //! `--prepare` first downloads the models `settings.json` selects, the way
 //! Settings → Models does; without it the library must already hold them.
-//! `--ask` then asks a question across the library and prints the answer.
 
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 use crossbeam_channel::Receiver;
 use getnotic_core::{Library, LibraryPaths, Settings};
-use getnotic_engine::{AskScope, AskUpdate, Command, Engine, EngineEvent, Stage};
-use uuid::Uuid;
+use getnotic_engine::{Command, Engine, EngineEvent, Stage};
 
 fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let mut positional = Vec::new();
     let mut prepare = false;
-    let mut question = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--prepare" => prepare = true,
-            "--ask" => question = args.next(),
             _ => positional.push(arg),
         }
     }
     let (Some(root), Some(mic)) = (positional.first(), positional.get(1)) else {
-        bail!(
-            "usage: process_meeting <library> <mic.wav> [system.wav] [--prepare] [--ask \"question\"]"
-        );
+        bail!("usage: process_meeting <library> <mic.wav> [system.wav] [--prepare]");
     };
     let system = positional.get(2);
     let paths = LibraryPaths::new(root);
@@ -103,9 +97,6 @@ fn main() -> Result<()> {
         outcomes.open_questions.len()
     );
 
-    if let Some(question) = question {
-        ask(&engine, &receiver, &library, &clock, &question)?;
-    }
     drop(engine);
     Ok(())
 }
@@ -168,56 +159,4 @@ fn prepare_models(
             _ => {}
         }
     }
-}
-
-/// Asks across the whole library and prints the saved answer.
-fn ask(
-    engine: &Engine,
-    receiver: &Receiver<EngineEvent>,
-    library: &Library,
-    clock: &Instant,
-    question: &str,
-) -> Result<()> {
-    let conversation_id = Uuid::new_v4();
-    let asked = Instant::now();
-    engine.send(Command::Ask {
-        conversation_id,
-        question: question.to_string(),
-        scope: AskScope {
-            include_meetings: true,
-            ..Default::default()
-        },
-    });
-    let mut first_text = None;
-    loop {
-        match next(receiver, clock)? {
-            EngineEvent::Ask(AskUpdate::Progress { text, .. }) => {
-                if first_text.is_none() && !text.is_empty() {
-                    first_text = Some(asked.elapsed());
-                }
-            }
-            EngineEvent::Ask(AskUpdate::Finished { .. }) => break,
-            EngineEvent::Ask(AskUpdate::Failed { message, .. }) => bail!("ask failed: {message}"),
-            _ => {}
-        }
-    }
-    let conversation = library
-        .conversations()?
-        .into_iter()
-        .find(|c| c.id == conversation_id)
-        .context("the conversation was not saved")?;
-    let answer = conversation.messages.last().context("no answer saved")?;
-    println!(
-        "=== ask: {question}\n(first text after {:.1}s, done after {:.1}s)\n{}\n\nsteps: {}",
-        first_text.unwrap_or_default().as_secs_f64(),
-        asked.elapsed().as_secs_f64(),
-        answer.text,
-        answer
-            .activity
-            .iter()
-            .map(|a| a.text.as_str())
-            .collect::<Vec<_>>()
-            .join(" · ")
-    );
-    Ok(())
 }

@@ -1,7 +1,7 @@
 //! One GetNotic per library, and the local socket other processes use to
 //! reach it.
 //!
-//! `getnotic quick-recall`, `getnotic toggle-recording` and
+//! `getnotic toggle-recording` and
 //! `getnotic dictate --toggle` forward to the running app through [`send`];
 //! that is also how Wayland users bind compositor shortcuts. The socket is a
 //! Unix socket in the user's runtime directory (mode 0700) or a named pipe on
@@ -29,8 +29,6 @@ use sha2::{Digest, Sha256};
 pub enum IpcCommand {
     /// Bring the main window forward.
     Show,
-    /// Open the Ask panel (`quick-recall` window).
-    QuickRecall,
     ToggleRecording,
     /// Show a meeting by id.
     OpenMeeting(String),
@@ -42,7 +40,6 @@ impl IpcCommand {
     fn encode(&self) -> String {
         match self {
             Self::Show => "show".into(),
-            Self::QuickRecall => "quick-recall".into(),
             Self::ToggleRecording => "toggle-recording".into(),
             Self::OpenMeeting(id) => format!("open-meeting {id}"),
             Self::InstallUpdate => "install-update".into(),
@@ -56,7 +53,6 @@ impl IpcCommand {
         };
         Some(match (verb, argument) {
             ("show", None) => Self::Show,
-            ("quick-recall", None) => Self::QuickRecall,
             ("toggle-recording", None) => Self::ToggleRecording,
             ("open-meeting", Some(id)) if !id.is_empty() => Self::OpenMeeting(id.to_string()),
             ("install-update", None) => Self::InstallUpdate,
@@ -387,7 +383,6 @@ mod tests {
     fn commands_round_trip() {
         let all = [
             IpcCommand::Show,
-            IpcCommand::QuickRecall,
             IpcCommand::ToggleRecording,
             IpcCommand::OpenMeeting("4F1A-22".into()),
             IpcCommand::InstallUpdate,
@@ -434,12 +429,7 @@ mod tests {
             let _ = tx.send(command);
         })
         .unwrap();
-        send(dir.path(), IpcCommand::QuickRecall).unwrap();
         send(dir.path(), IpcCommand::OpenMeeting("abc".into())).unwrap();
-        assert_eq!(
-            rx.recv_timeout(IO_TIMEOUT).unwrap(),
-            IpcCommand::QuickRecall
-        );
         assert_eq!(
             rx.recv_timeout(IO_TIMEOUT).unwrap(),
             IpcCommand::OpenMeeting("abc".into())

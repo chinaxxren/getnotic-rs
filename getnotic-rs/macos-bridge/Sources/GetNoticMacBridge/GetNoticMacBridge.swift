@@ -75,7 +75,7 @@ private final class AudioStreamOutput: NSObject, SCStreamOutput, SCStreamDelegat
             }
         }
         let ring = Unmanaged<AudioRing>.fromOpaque(ring).takeUnretainedValue()
-        ring.lock.lock(); ring.samples.append(contentsOf: samples); ring.lock.unlock()
+        samples.withUnsafeBufferPointer { ring.append($0) }
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
@@ -378,10 +378,67 @@ public func getnotic_macos_stop_audio_stream() {
 }
 import UserNotifications
 
-private final class AudioRing {
-    let lock = NSLock()
-    var samples: [Float] = []
-    let capacity = 480_000
+final class AudioRing {
+    private let lock = NSLock()
+    private var samples: [Float]
+    private let capacity: Int
+    private var readIndex = 0
+    private var writeIndex = 0
+    private var count = 0
+
+    init(capacity: Int = 480_000) {
+        self.capacity = max(capacity, 1)
+        samples = Array(repeating: 0, count: self.capacity)
+    }
+
+    func append(_ incoming: UnsafeBufferPointer<Float>) {
+        guard let source = incoming.baseAddress, !incoming.isEmpty else { return }
+        lock.lock(); defer { lock.unlock() }
+
+        var sourceOffset = 0
+        if incoming.count >= capacity {
+            sourceOffset = incoming.count - capacity
+            readIndex = 0
+            writeIndex = 0
+            count = 0
+        }
+        let length = incoming.count - sourceOffset
+        let dropped = max(0, count + length - capacity)
+        readIndex = (readIndex + dropped) % capacity
+        count -= dropped
+
+        let first = min(length, capacity - writeIndex)
+        samples.withUnsafeMutableBufferPointer { destination in
+            destination.baseAddress!.advanced(by: writeIndex)
+                .update(from: source.advanced(by: sourceOffset), count: first)
+            if first < length {
+                destination.baseAddress!.update(
+                    from: source.advanced(by: sourceOffset + first),
+                    count: length - first
+                )
+            }
+        }
+        writeIndex = (writeIndex + length) % capacity
+        count += length
+    }
+
+    func read(into output: UnsafeMutablePointer<Float>, capacity maximum: Int) -> Int {
+        guard maximum > 0 else { return 0 }
+        lock.lock(); defer { lock.unlock() }
+        let length = min(maximum, count)
+        guard length > 0 else { return 0 }
+
+        let first = min(length, capacity - readIndex)
+        samples.withUnsafeBufferPointer { source in
+            output.update(from: source.baseAddress!.advanced(by: readIndex), count: first)
+            if first < length {
+                output.advanced(by: first).update(from: source.baseAddress!, count: length - first)
+            }
+        }
+        readIndex = (readIndex + length) % capacity
+        count -= length
+        return length
+    }
 }
 
 @_cdecl("getnotic_macos_audio_ring_create")
@@ -403,11 +460,7 @@ public func getnotic_macos_audio_ring_push(
 ) {
     guard let handle, let samples, count > 0 else { return }
     let ring = Unmanaged<AudioRing>.fromOpaque(handle).takeUnretainedValue()
-    ring.lock.lock(); defer { ring.lock.unlock() }
-    ring.samples.append(contentsOf: UnsafeBufferPointer(start: samples, count: count))
-    if ring.samples.count > ring.capacity {
-        ring.samples.removeFirst(ring.samples.count - ring.capacity)
-    }
+    ring.append(UnsafeBufferPointer(start: samples, count: count))
 }
 
 @_cdecl("getnotic_macos_audio_ring_read")
@@ -418,13 +471,7 @@ public func getnotic_macos_audio_ring_read(
 ) -> Int {
     guard let handle, let output, capacity > 0 else { return 0 }
     let ring = Unmanaged<AudioRing>.fromOpaque(handle).takeUnretainedValue()
-    ring.lock.lock(); defer { ring.lock.unlock() }
-    let count = min(capacity, ring.samples.count)
-    ring.samples.withUnsafeBufferPointer { source in
-        output.initialize(from: source.baseAddress!, count: count)
-    }
-    ring.samples.removeFirst(count)
-    return count
+    return ring.read(into: output, capacity: capacity)
 }
 
 /// Small C ABI surface for the Rust app. Ownership of returned strings stays

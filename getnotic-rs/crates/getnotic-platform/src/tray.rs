@@ -78,7 +78,6 @@ pub enum TrayUpdateAction {
 pub mod item_ids {
     pub const RECORD: &str = "record";
     pub const STOP_RECORDING: &str = "stop-recording";
-    pub const ASK: &str = "ask";
     pub const OPEN: &str = "open";
     pub const SETTINGS: &str = "settings";
     pub const CAPTURE_SCREEN: &str = "capture-screen";
@@ -89,7 +88,7 @@ pub mod item_ids {
 }
 
 /// The macOS menu bar extra as a menu: Show Main Window,
-/// Record Now / Stop Recording, Ask, Settings, Capture Screen Now while
+/// Record Now / Stop Recording, Settings, Capture Screen Now while
 /// screen context is on, the update on offer, Quit.
 pub fn standard_items(state: &TrayMenuState) -> Vec<TrayItem> {
     use getnotic_i18n::tr;
@@ -105,7 +104,6 @@ pub fn standard_items(state: &TrayMenuState) -> Vec<TrayItem> {
         TrayItem::action(RECORD, tr("Record Now"))
     });
     items.push(TrayItem::Separator);
-    items.push(TrayItem::action(ASK, tr("Ask")));
     items.push(TrayItem::action(SETTINGS, tr("Settings")));
     if state.screen_capture {
         items.push(TrayItem::action(CAPTURE_SCREEN, tr("Capture Screen Now")));
@@ -712,7 +710,6 @@ mod tests {
                 getnotic_i18n::tr("Show Main Window"),
                 "Manual recording only",
                 getnotic_i18n::tr("Record Now"),
-                getnotic_i18n::tr("Ask"),
                 getnotic_i18n::tr("Settings"),
                 getnotic_i18n::tr("Quit")
             ]
@@ -764,7 +761,10 @@ mod tests {
             items[count - 2],
             TrayItem::action(
                 item_ids::INSTALL_UPDATE,
-                "Install GetNotic 0.10.11 and Relaunch"
+                &getnotic_i18n::format(
+                    "Install GetNotic {version} and Relaunch",
+                    &[("version", "0.10.11".into())],
+                )
             )
         );
         assert_eq!(
@@ -774,20 +774,29 @@ mod tests {
         assert!(
             update(TrayUpdateAction::Download, false).contains(&TrayItem::action(
                 item_ids::DOWNLOAD_UPDATE,
-                "Download GetNotic 0.10.11…"
+                &getnotic_i18n::format(
+                    "Download GetNotic {version}…",
+                    &[("version", "0.10.11".into())],
+                )
             ))
         );
         // A package manager's copy: Settings says how to update it.
         assert!(
             update(TrayUpdateAction::Show, false).contains(&TrayItem::action(
                 item_ids::SHOW_UPDATE,
-                "GetNotic 0.10.11 is available"
+                &getnotic_i18n::format(
+                    "GetNotic {version} is available",
+                    &[("version", "0.10.11".into())],
+                )
             ))
         );
         assert!(
             update(TrayUpdateAction::Install, true).contains(&TrayItem::Action {
                 id: item_ids::INSTALL_UPDATE.into(),
-                label: "Installing GetNotic 0.10.11…".into(),
+                label: getnotic_i18n::format(
+                    "Installing GetNotic {version}…",
+                    &[("version", "0.10.11".into())],
+                ),
                 enabled: false,
             })
         );

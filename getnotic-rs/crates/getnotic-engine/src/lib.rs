@@ -3,7 +3,6 @@
 //! The app sends [`Command`]s; the engine does the work on its own threads and
 //! reports back through [`EngineEvent`]s. Nothing here touches the UI.
 
-mod ask;
 pub mod cloud_transcription;
 pub mod events;
 mod getnotic_realtime;
@@ -186,7 +185,6 @@ fn dispatch(shared: Arc<Shared>, receiver: Receiver<Command>) {
     let models = models::Models::new(shared.clone());
     let pipeline = pipeline::Pipeline::start(shared.clone(), models.clone());
     let recording = recording::Recording::new(shared.clone(), pipeline.clone());
-    let ask = ask::AskWorker::new(shared.clone(), models.clone());
     let live = live::LiveTranscriber::new(shared.clone(), models.clone());
     models.publish_status();
     indexing::start(shared.clone(), models.clone());
@@ -224,12 +222,6 @@ fn dispatch(shared: Arc<Shared>, receiver: Receiver<Command>) {
             } => pipeline.enqueue(meeting_id, transcribe, summarize, true),
             // Legacy work-memory command retained for protocol compatibility.
             Command::RegenerateDigest(_) => shared.message("Daily digest is disabled."),
-            Command::Ask {
-                conversation_id,
-                question,
-                scope,
-            } => ask.ask(conversation_id, question, scope),
-            Command::StopAnswer => ask.stop(),
             Command::DownloadModel(id) => models.download(&id),
             Command::CancelDownload(id) => models.cancel(&id),
             Command::DeleteModel(id) => models.delete(&id),

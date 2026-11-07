@@ -12,8 +12,6 @@
 //! inside it (`err.downcast_ref::<AiError>()`).
 
 pub mod anthropic;
-pub mod ask;
-pub mod ask_agent;
 pub mod catalog;
 pub mod digest;
 pub mod download;

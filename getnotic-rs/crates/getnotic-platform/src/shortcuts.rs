@@ -1,13 +1,13 @@
-//! System-wide shortcuts for dictation and Ask.
+//! System-wide shortcuts for dictation.
 //!
 //! [`Shortcut`] parses the strings stored in settings ("Ctrl+Shift+Space",
 //! "Alt+Space") and validates them with the macOS rules
-//! (`DictationShortcut.problem`, `QuickRecallHotKeyController.problem`).
+//! (`DictationShortcut.problem`).
 //! [`GlobalShortcuts`] registers them: `global-hotkey` on Windows and X11
 //! (press and release, for push to talk), and the XDG `GlobalShortcuts`
 //! portal on Wayland. Desktops without the portal (Sway, GNOME before 48)
 //! get a clear error; users there bind a desktop shortcut to the
-//! `getnotic dictate --toggle` / `getnotic quick-recall` commands, which reach
+//! `getnotic dictate --toggle` commands, which reach
 //! the app through [`crate::instance`].
 //!
 //! Threading: create and use [`GlobalShortcuts`] from any one thread (the GPUI
@@ -195,14 +195,6 @@ pub enum ShortcutParseError {
 }
 
 impl Shortcut {
-    /// Ctrl+Shift+Space opens Ask (`quickRecallShortcut`).
-    pub const QUICK_RECALL_DEFAULT: Shortcut = Shortcut {
-        ctrl: true,
-        alt: false,
-        shift: true,
-        logo: false,
-        key: Some(Key::Space),
-    };
     /// Alt+Space starts dictation (`dictationShortcut`).
     pub const DICTATION_DEFAULT: Shortcut = Shortcut {
         ctrl: false,
@@ -288,29 +280,10 @@ impl Shortcut {
         parts.join("+")
     }
 
-    /// Why this cannot be the dictation shortcut, or `None`
-    /// (`DictationShortcut.problem`). `ask` is the Ask shortcut, if enabled.
-    pub fn dictation_problem(&self, ask: Option<&Shortcut>) -> Option<ShortcutProblem> {
+    /// Why this cannot be the dictation shortcut, or `None`.
+    pub fn dictation_problem(&self) -> Option<ShortcutProblem> {
         if let Some(problem) = self.typing_problem() {
             return Some(problem);
-        }
-        if ask.is_some_and(|ask| ask == self) {
-            return Some(ShortcutProblem::UsedByAsk);
-        }
-        self.system_problem()
-    }
-
-    /// Why this cannot open Ask, or `None`
-    /// (`QuickRecallHotKeyController.problem`). Ask always needs a key.
-    pub fn quick_recall_problem(&self, dictation: Option<&Shortcut>) -> Option<ShortcutProblem> {
-        if self.is_modifier_only() {
-            return Some(ShortcutProblem::NeedsKey);
-        }
-        if let Some(problem) = self.typing_problem() {
-            return Some(problem);
-        }
-        if dictation.is_some_and(|dictation| dictation == self) {
-            return Some(ShortcutProblem::UsedByDictation);
         }
         self.system_problem()
     }
@@ -436,8 +409,6 @@ pub enum ShortcutProblem {
     /// Windows builds do not install.
     ModifierOnlyUnsupported,
     NeedsKey,
-    UsedByDictation,
-    UsedByAsk,
     UsedBySystem,
     Unavailable,
 }
@@ -460,8 +431,6 @@ impl ShortcutProblem {
                     .into()
             }
             Self::NeedsKey => "Hold the modifiers and press a key, like Ctrl+Shift+Space.".into(),
-            Self::UsedByDictation => "Dictation already uses this shortcut. Choose another.".into(),
-            Self::UsedByAsk => "Ask already uses this shortcut. Choose another.".into(),
             Self::UsedBySystem => {
                 if cfg!(windows) {
                     "Windows already uses this shortcut. Choose another.".into()
@@ -480,14 +449,6 @@ impl fmt::Display for ShortcutProblem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.message())
     }
-}
-
-/// Shown when Ask's shortcut fails to register (`QuickRecallHotKeyController`).
-pub fn ask_registration_failed_message(shortcut: &Shortcut) -> String {
-    format!(
-        "The Ask shortcut could not register {}. Another app may already use it.",
-        shortcut.label()
-    )
 }
 
 impl fmt::Display for Shortcut {
@@ -526,7 +487,7 @@ pub enum ShortcutError {
 }
 
 /// Suggested when a desktop has no way to register shortcuts for apps.
-pub const BIND_COMMAND_HINT: &str = "Add a shortcut in your desktop's keyboard settings that runs “getnotic dictate --toggle” for dictation or “getnotic quick-recall” for Ask.";
+pub const BIND_COMMAND_HINT: &str = "Add a shortcut in your desktop's keyboard settings that runs “getnotic dictate --toggle” for dictation.";
 
 type Handler = Arc<dyn Fn(ShortcutEvent) + Send + Sync>;
 
@@ -602,7 +563,7 @@ impl GlobalShortcuts {
         if shortcut.is_modifier_only() {
             return Err(ShortcutError::Invalid(
                 shortcut
-                    .dictation_problem(None)
+                    .dictation_problem()
                     .unwrap_or(ShortcutProblem::NeedsKey),
             ));
         }
@@ -1089,7 +1050,6 @@ mod portal {
     fn description(id: &str) -> String {
         match id {
             "dictation" => "Start or stop dictation".into(),
-            "quick-recall" | "ask" => "Open Ask".into(),
             other => other.replace(['-', '_'], " "),
         }
     }
@@ -1253,10 +1213,8 @@ mod tests {
 
     #[test]
     fn parses_settings_strings_and_symbols() {
-        assert_eq!(s("Ctrl+Shift+Space"), Shortcut::QUICK_RECALL_DEFAULT);
         assert_eq!(s("alt+space"), Shortcut::DICTATION_DEFAULT);
         assert_eq!(s("⌥ Space"), Shortcut::DICTATION_DEFAULT);
-        assert_eq!(s("⌃⇧ Space"), Shortcut::QUICK_RECALL_DEFAULT);
         assert_eq!(s("F5").key, Some(Key::Function(5)));
         assert_eq!(s("Super+d").key, Some(Key::Char('D')));
         assert!(s("Win+D").logo);
@@ -1294,47 +1252,23 @@ mod tests {
     #[test]
     fn dictation_rules() {
         use ShortcutProblem::*;
-        assert_eq!(s("Alt+Space").dictation_problem(None), None);
-        assert_eq!(s("F8").dictation_problem(None), None);
+        assert_eq!(s("Alt+Space").dictation_problem(), None);
+        assert_eq!(s("F8").dictation_problem(), None);
         assert_eq!(
-            s("Ctrl+Alt+Esc").dictation_problem(None),
+            s("Ctrl+Alt+Esc").dictation_problem(),
             Some(ReservedForCancel)
         );
-        assert_eq!(s("Shift+A").dictation_problem(None), Some(NeedsModifier));
-        assert_eq!(s("Space").dictation_problem(None), Some(NeedsModifier));
-        assert_eq!(s("Ctrl+S").dictation_problem(None), Some(CtrlOnly));
-        assert_eq!(s("Ctrl+Space").dictation_problem(None), None);
-        assert_eq!(s("Ctrl+Shift+S").dictation_problem(None), None);
-        assert_eq!(s("Ctrl").dictation_problem(None), Some(NeedsTwoModifiers));
+        assert_eq!(s("Shift+A").dictation_problem(), Some(NeedsModifier));
+        assert_eq!(s("Space").dictation_problem(), Some(NeedsModifier));
+        assert_eq!(s("Ctrl+S").dictation_problem(), Some(CtrlOnly));
+        assert_eq!(s("Ctrl+Space").dictation_problem(), None);
+        assert_eq!(s("Ctrl+Shift+S").dictation_problem(), None);
+        assert_eq!(s("Ctrl").dictation_problem(), Some(NeedsTwoModifiers));
         assert_eq!(
-            s("Ctrl+Alt").dictation_problem(None),
+            s("Ctrl+Alt").dictation_problem(),
             Some(ModifierOnlyUnsupported)
         );
-        assert_eq!(
-            s("Ctrl+Shift+Space").dictation_problem(Some(&Shortcut::QUICK_RECALL_DEFAULT)),
-            Some(UsedByAsk)
-        );
-        assert_eq!(s("Alt+Tab").dictation_problem(None), Some(UsedBySystem));
-    }
-
-    #[test]
-    fn ask_rules() {
-        use ShortcutProblem::*;
-        let dictation = Shortcut::DICTATION_DEFAULT;
-        assert_eq!(
-            Shortcut::QUICK_RECALL_DEFAULT.quick_recall_problem(Some(&dictation)),
-            None
-        );
-        assert_eq!(s("Ctrl+Alt").quick_recall_problem(None), Some(NeedsKey));
-        assert_eq!(
-            s("Alt+Space").quick_recall_problem(Some(&dictation)),
-            Some(UsedByDictation)
-        );
-        assert_eq!(s("Alt+F4").quick_recall_problem(None), Some(UsedBySystem));
-        assert_eq!(
-            ask_registration_failed_message(&Shortcut::QUICK_RECALL_DEFAULT),
-            "The Ask shortcut could not register Ctrl+Shift+Space. Another app may already use it."
-        );
+        assert_eq!(s("Alt+Tab").dictation_problem(), Some(UsedBySystem));
     }
 
     #[test]

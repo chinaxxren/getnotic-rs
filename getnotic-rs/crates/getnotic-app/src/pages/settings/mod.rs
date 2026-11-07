@@ -25,7 +25,6 @@ use crate::pages::Page;
 use crate::state::{AppData, SettingsCategory};
 use crate::theme::{LbThemeExt as _, metric, ty};
 use crate::ui::rule_list::{RuleKind, RuleList, RuleListEvent};
-use crate::ui::shortcut_field::{ShortcutEvent, ShortcutField};
 use crate::ui::{self, Ico, settings_row};
 
 pub const CATEGORIES: [SettingsCategory; 4] = [
@@ -46,9 +45,7 @@ fn category_icon(category: SettingsCategory) -> Ico {
 
 fn category_subtitle(category: SettingsCategory) -> &'static str {
     match category {
-        SettingsCategory::General => {
-            getnotic_i18n::tr("Startup, appearance, the Ask shortcut, and updates.")
-        }
+        SettingsCategory::General => getnotic_i18n::tr("Startup, appearance, and updates."),
         SettingsCategory::Meetings => {
             getnotic_i18n::tr("Meeting capture, detection, processing, and summaries.")
         }
@@ -90,7 +87,6 @@ pub struct SettingsPage {
     focused: Option<&'static str>,
     pending_scroll: Option<&'static str>,
     scroll: ScrollHandle,
-    quick_recall_shortcut: Entity<ShortcutField>,
     digest_prompt: Entity<TextareaState>,
     excluded_apps: Entity<RuleList>,
     excluded_sites: Entity<RuleList>,
@@ -115,15 +111,6 @@ impl SettingsPage {
                 window,
                 cx,
             ))
-        });
-        let quick_recall_shortcut = cx.new(|cx| {
-            ShortcutField::new(
-                settings.quick_recall_shortcut.clone(),
-                "Ctrl+Shift+Space",
-                |_candidate, _cx| None,
-                window,
-                cx,
-            )
         });
         let digest_prompt = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -176,23 +163,6 @@ impl SettingsPage {
                     cx.notify();
                 }
             }),
-            cx.subscribe_in(
-                &quick_recall_shortcut,
-                window,
-                |this, _, event: &ShortcutEvent, _, cx| match event {
-                    ShortcutEvent::Changed(value) => {
-                        let value = value.clone();
-                        this.update_settings(move |s| s.quick_recall_shortcut = value, cx);
-                    }
-                    ShortcutEvent::Recording(recording) => {
-                        let recording = *recording;
-                        this.data.update(cx, |data, cx| {
-                            data.shortcut_recording = recording;
-                            cx.notify();
-                        });
-                    }
-                },
-            ),
             cx.subscribe_in(
                 &digest_prompt,
                 window,
@@ -255,7 +225,6 @@ impl SettingsPage {
             focused: None,
             pending_scroll: None,
             scroll: ScrollHandle::new(),
-            quick_recall_shortcut,
             digest_prompt,
             excluded_apps,
             excluded_sites,
@@ -290,11 +259,6 @@ impl SettingsPage {
             return;
         }
         let old = std::mem::replace(&mut self.last_settings, settings.clone());
-        if old.quick_recall_shortcut != settings.quick_recall_shortcut {
-            self.quick_recall_shortcut.update(cx, |field, cx| {
-                field.set_value(&settings.quick_recall_shortcut, cx)
-            });
-        }
         sync_text(
             &self.digest_prompt,
             &settings.day_digest_custom_prompt,

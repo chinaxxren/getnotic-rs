@@ -1,7 +1,6 @@
 //! One module per sidebar destination. Each page is a GPUI view that also
 //! supplies its toolbar title and items to the window shell.
 
-pub mod ask;
 pub mod live_transcription;
 pub mod meetings;
 pub mod settings;

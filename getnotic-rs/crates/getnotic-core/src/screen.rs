@@ -426,28 +426,6 @@ fn similarity_group(db: &rusqlite::Connection, id: i64, ts: f64, hash: u64) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::LibraryPaths;
-    use crate::settings::Settings;
-
-    fn library() -> (tempfile::TempDir, Library) {
-        let dir = tempfile::tempdir().unwrap();
-        let library = Library::open(LibraryPaths::new(dir.path())).unwrap();
-        (dir, library)
-    }
-
-    fn capture(ts: DateTime<Utc>, text: &str, hash: Option<u64>) -> ScreenCapture {
-        ScreenCapture {
-            ts,
-            app: "Text Editor".into(),
-            window_title: "notes.txt".into(),
-            trigger: "app_switch".into(),
-            text: text.into(),
-            text_source: "ocr".into(),
-            perceptual_hash: hash,
-            ..Default::default()
-        }
-    }
-
     #[test]
     fn sealed_images_open_only_with_their_key() {
         let key = new_image_key();

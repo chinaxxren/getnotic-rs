@@ -278,16 +278,6 @@ pub const CONNECTIVITY_TEST_SYSTEM: &str =
     "You are a connectivity test. Reply with one short sentence.";
 pub const CONNECTIVITY_TEST_PROMPT: &str = "Say hello and name the model you are.";
 
-/// `AskLibraryEngine` (CLI/MCP `ask_library`). `today` is
-/// `EEEE, yyyy-MM-dd`, `zone` the time zone identifier.
-pub fn ask_library_system(today: &str, zone: &str) -> String {
-    format!(
-        "You are GetNotic's meeting-library assistant. Answer the user's question using ONLY the meeting context provided. Cite the meetings you used by title and date. If the context does not contain the answer, reply exactly: I couldn't find that in your meetings. Today is {today} ({zone}); meeting dates in the context are days in that time zone."
-    )
-}
-
-pub const ASK_NOT_FOUND: &str = "I couldn't find that in your meetings.";
-
 #[cfg(test)]
 mod tests {
     use super::*;

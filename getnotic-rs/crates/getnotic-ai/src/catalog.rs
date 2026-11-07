@@ -32,7 +32,7 @@ pub struct ModelEntry {
     pub sha256: &'static str,
     pub blurb: &'static str,
     pub kind: ModelKind,
-    /// Offered for Think (summaries, Ask, digests).
+    /// Offered for Think (summaries and digests).
     pub think: bool,
     pub license: Option<&'static str>,
     /// Sampling the vendor requires, merged last into built-in chat requests
@@ -107,7 +107,7 @@ const fn text(
     }
 }
 
-static CATALOG: [ModelEntry; 15] = [
+static CATALOG: [ModelEntry; 14] = [
     text(
         COMPACT_FALLBACK_ID,
         "Qwen3.5 0.8B",
@@ -221,18 +221,6 @@ static CATALOG: [ModelEntry; 15] = [
             true,
         )
     },
-    text(
-        "gemma4-e4b",
-        "Gemma 4 E4B (Legacy)",
-        "unsloth/gemma-4-E4B-it-GGUF",
-        "0720adb23527c2cd5ea01d1db067cd960327fdac",
-        "gemma-4-E4B-it-Q4_K_M.gguf",
-        "Q4_K_M",
-        4_977_169_568,
-        "519b9793ed6ce0ff530f1b7c96e848e08e49e7af4d57bb97f76215963a54146d",
-        "Legacy edge-optimized option. 16 GB RAM.",
-        true,
-    ),
     text(
         "gemma4-e4b-q5-xl",
         "Gemma 4 · E4B",

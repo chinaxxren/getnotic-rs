@@ -38,8 +38,7 @@ More screenshots of both apps are in [docs/screenshots](docs/screenshots).
 | Meetings: record mic + system audio | ✓ (PulseAudio/PipeWire monitor) | ✓ (WASAPI loopback) | No bot joins the call. Tracks are 16 kHz WAV files; meetings recorded on macOS (AAC `.m4a`) play and transcribe too. A recording cut short by a crash or power loss is closed at its last audio when GetNotic starts again, then processed as usual. |
 | On-device transcription | ✓ | ✓ | sherpa-onnx: Qwen3-ASR 0.6B by default; Parakeet v3, SenseVoice and Whisper turbo optional. Speakers are separated with pyannote segmentation and TitaNet embeddings. |
 | Notes, actions, decisions, day digest, project notes, follow-up drafts | ✓ | ✓ | The macOS prompts, run by the built-in llama.cpp server (Vulkan, experimental CUDA or CPU), Ollama, an OpenAI-compatible server you approve, or your own ChatGPT or Claude plan (see [Think providers](#think-providers)). Follow-ups are written only by a model on your computer, and GetNotic never sends them. |
-| Ask with citations | ✓ | ✓ | As on macOS, the model looks things up with tools (search, list and read meetings, action items, screen text, app activity) and answers once it has enough; each citation must match a source a tool returned. A Think model running on the CPU, or one with a context window under 16K tokens, instead gets the relevant meetings found first (keyword and meaning search) and answers in one turn. |
-| Keyword and meaning search, Quick Recall | ✓ | ✓ | SQLite FTS5 plus EmbeddingGemma vectors, kept up to date in the background. |
+| Keyword and meaning search | ✓ | ✓ | SQLite FTS5 plus EmbeddingGemma vectors, kept up to date in the background. |
 | Manual meeting recording | ✓ | ✓ | Recording starts only when you choose Record. |
 | System tray, launch at login | ✓ (StatusNotifierItem; GNOME needs the AppIndicator extension) | ✓ | |
 | `getnotic-cli` + MCP for coding agents | ✓ | ✓ | Read-only, off until you allow it in Settings → Privacy & Data. |
@@ -120,7 +119,7 @@ Hardware validation details are maintained with the release notes.
 
 ### Other Think providers
 
-Think (notes, digests, Ask, Compose) runs on the built-in model by default. On a PC without a
+Think (notes, digests and Compose) runs on the built-in model by default. On a PC without a
 supported GPU, local models are slow, so Settings → Models → Connections also offers:
 
 - **OpenAI-compatible server**: any `/v1` URL, such as OpenRouter, OpenAI, Cerebras, LM Studio or
@@ -184,15 +183,13 @@ same commands again. An AUR package, `getnotic-bin`, is on its way. Once it is p
 from the `.tar.gz` (see above), which installs into `~/.local/bin` and lets GetNotic update itself.
 
 Either way, GetNotic is in the app launcher and its tray icon appears in Omarchy's bar. The welcome window, the
-dictation pill and Quick Recall float above your windows instead of being tiled.
+the dictation pill floats above your windows instead of being tiled.
 
 Hyprland has no settings screen for other apps' shortcuts, so bind GetNotic's commands in
 `~/.config/hypr/bindings.lua` (these keys are free in Omarchy's defaults):
 
 ```lua
 -- Press to start dictating, press again to insert the text where you are typing.
--- Search your memory and ask about it (Quick Recall).
-o.bind("SUPER + ALT + A", "Ask GetNotic", "getnotic quick-recall")
 ```
 
 After `./install.sh`, write `~/.local/bin/getnotic` instead of `getnotic`, because Hyprland may not have
@@ -262,11 +259,11 @@ the same `cargo` commands. Note that the repository's macOS test fixtures contai
 cannot create; check out only `getnotic-rs/` there (see `.github/workflows/linux-windows.yml`).
 
 To check the whole pipeline without the UI (downloads the default models, transcribes, writes notes,
-then answers a question with citations):
+then writes the transcript and notes):
 
 ```bash
 cargo run -p getnotic-engine --example process_meeting -- <library> mic.wav system.wav \
-  --prepare --ask "What did we decide?"
+  --prepare
 ```
 
 `cargo run -p getnotic-app -- --seed-demo --getnotic-storage-root <empty dir>` writes the fictional demo
@@ -316,7 +313,7 @@ crates/
 ├── getnotic-core      Meeting library format, SQLite search, settings and transcript storage
 ├── getnotic-audio     Microphone + system audio capture, playback, waveforms
 ├── getnotic-speech    sherpa-onnx transcription, voice activity detection, speaker separation
-├── getnotic-engine    Background work: recording, real-time transcript, processing queue and Ask,
+├── getnotic-engine    Background work: recording, real-time transcript and processing queue,
 ├── getnotic-cli       Read-only CLI and stdio MCP server
 └── getnotic-app       The GPUI app
 ```

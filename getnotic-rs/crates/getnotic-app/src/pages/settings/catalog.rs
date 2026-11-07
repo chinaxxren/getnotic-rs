@@ -81,20 +81,6 @@ pub const ENTRIES: &[Entry] = &[
         value: |s| text_size_label(s.text_size).into(),
     },
     Entry {
-        id: "settings.quickRecallEnabled",
-        title: "Enable the system-wide Ask shortcut",
-        category: General,
-        aliases: "quick recall hotkey global search",
-        value: |s| on_off(s.quick_recall_enabled),
-    },
-    Entry {
-        id: "settings.quickRecallShortcut",
-        title: "Ask shortcut",
-        category: General,
-        aliases: "quick recall hotkey keyboard",
-        value: |s| s.quick_recall_shortcut.clone(),
-    },
-    Entry {
         id: "settings.checkForUpdates",
         title: "Check for updates automatically",
         category: General,
@@ -326,11 +312,6 @@ mod tests {
     fn search_matches_every_word() {
         let hits: Vec<&str> = search("dark").iter().map(|e| e.id).collect();
         assert_eq!(hits, ["settings.appTheme"]);
-        assert!(
-            search("shortcut ask")
-                .iter()
-                .any(|e| e.id == "settings.quickRecallShortcut")
-        );
         assert!(search("   ").is_empty());
         let ids: std::collections::HashSet<_> = ENTRIES.iter().map(|e| e.id).collect();
         assert_eq!(ids.len(), ENTRIES.len(), "ids are unique");

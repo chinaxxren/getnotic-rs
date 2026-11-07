@@ -19,12 +19,6 @@ pub enum Command {
         summarize: bool,
     },
     RegenerateDigest(NaiveDate),
-    Ask {
-        conversation_id: Uuid,
-        question: String,
-        scope: AskScope,
-    },
-    StopAnswer,
     DownloadModel(String),
     CancelDownload(String),
     DeleteModel(String),
@@ -45,17 +39,6 @@ pub enum AudioSource {
     System,
     Both,
 }
-/// Sources and date range for a question in Ask.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct AskScope {
-    pub meeting_ids: Vec<Uuid>,
-    pub include_meetings: bool,
-    pub include_activity: bool,
-    pub include_screen: bool,
-    pub since: Option<DateTime<Utc>>,
-    pub until: Option<DateTime<Utc>>,
-}
-
 #[derive(Clone, Debug)]
 #[allow(clippy::large_enum_variant)]
 pub enum EngineEvent {
@@ -67,7 +50,6 @@ pub enum EngineEvent {
     },
     /// Files in the library changed; reload lists.
     LibraryChanged,
-    Ask(AskUpdate),
     Download(DownloadUpdate),
     Models(ModelStatus),
     Digest {
@@ -184,24 +166,6 @@ pub enum Stage {
     IdentifyingSpeakers,
     Summarizing,
     Failed(String),
-}
-
-#[derive(Clone, Debug)]
-pub enum AskUpdate {
-    Progress {
-        conversation_id: Uuid,
-        question: String,
-        text: String,
-        activity: Vec<String>,
-        status: Option<String>,
-    },
-    Finished {
-        conversation_id: Uuid,
-    },
-    Failed {
-        conversation_id: Uuid,
-        message: String,
-    },
 }
 
 #[derive(Clone, Debug)]

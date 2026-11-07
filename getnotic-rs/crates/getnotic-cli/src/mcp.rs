@@ -6,13 +6,11 @@
 use std::io::{BufRead as _, Write as _};
 
 use chrono::{DateTime, Utc};
-use getnotic_core::access::{self, ScreenScope};
+use getnotic_core::access;
 use serde_json::{Value, json};
 
-use crate::session::{
-    GetOptions, Session, day_bounds, local_day, local_now_day, seconds_from_stamp,
-};
-use crate::{ask, briefing, json as swift_json, personal, reports, screen, search, session};
+use crate::session::{GetOptions, Session, day_bounds, local_day, seconds_from_stamp};
+use crate::{briefing, json as swift_json, personal, search, session};
 
 pub const PROTOCOL_VERSIONS: [&str; 3] = ["2024-11-05", "2025-03-26", "2025-06-18"];
 pub const MAXIMUM_RECORD_BYTES: usize = 1_048_576;
@@ -21,11 +19,8 @@ pub const INSTRUCTIONS: &str = "GetNotic is the user's local memory of their mee
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolErrorCode {
     AccessDisabled,
-    ScreenAccessDisabled,
     PersonalContextDisabled,
     PersonalContextUnavailable,
-    ScreenMemoryUnavailable,
-    ScreenshotNotFound,
     AppNotRunning,
     EngineUnavailable,
     ModelLoadingTimeout,
@@ -39,11 +34,8 @@ impl ToolErrorCode {
     pub fn raw(self) -> &'static str {
         match self {
             Self::AccessDisabled => "access_disabled",
-            Self::ScreenAccessDisabled => "screen_access_disabled",
             Self::PersonalContextDisabled => "personal_context_disabled",
             Self::PersonalContextUnavailable => "personal_context_unavailable",
-            Self::ScreenMemoryUnavailable => "screen_memory_unavailable",
-            Self::ScreenshotNotFound => "screenshot_not_found",
             Self::AppNotRunning => "app_not_running",
             Self::EngineUnavailable => "engine_unavailable",
             Self::ModelLoadingTimeout => "model_loading_timeout",
@@ -121,66 +113,6 @@ pub fn tools() -> Vec<Value> {
             }, "required": ["query"]}),
         ),
         tool(
-            "ask_library",
-            "Ask a question and get an answer synthesized by GetNotic's local model from the meeting library, with meeting citations — raw transcripts never leave this computer. Needs the GetNotic app running; the first call may take up to a minute while the model loads.",
-            json!({"type": "object", "properties": {
-                "question": {"type": "string", "description": "The question to answer from the user's meetings."},
-            }, "required": ["question"]}),
-        ),
-        tool(
-            "get_action_items",
-            "List action items extracted from recent meetings, with the user's saved corrections and status applied. Overdue and soon-due work comes first. Due phrases are resolved to a date only when unambiguous (due_date); otherwise only the spoken phrase is returned.",
-            json!({"type": "object", "properties": {
-                "status": {"type": "string", "description": "active (default: open or deferred), open, deferred, done, or all."},
-                "owner": {"type": "string", "description": "\"me\" for the user's own commitments, \"others\", or a participant name substring. Default: anyone."},
-                "days": {"type": "integer", "description": "Meetings from the last N days (default 30, maximum 365). Ignored with meeting_id."},
-                "meeting_id": {"type": "string", "description": "Optional short id or full UUID to limit results to one meeting."},
-                "limit": {"type": "integer", "description": "Maximum action threads (default 50, maximum 200)."},
-            }}),
-        ),
-        tool(
-            "search_screen",
-            "Search locally captured screen text and window titles. Returns text snippets and context metadata only; never pixels or encrypted file paths. Repeated captures of the same window and text count once. Requires the separate screen-memory permission.",
-            json!({"type": "object", "properties": {
-                "query": {"type": "string", "description": "Text to search for."},
-                "day": {"type": "string", "description": "Optional local calendar day (YYYY-MM-DD)."},
-                "app": {"type": "string", "description": "Optional app-name substring."},
-                "limit": {"type": "integer", "description": "Maximum hits (default 40, maximum 200)."},
-            }, "required": ["query"]}),
-        ),
-        tool(
-            "get_timeline",
-            "Get activity blocks and screen-context metadata for one local calendar day, oldest first. No pixels or encrypted file paths are returned. A list cut at the limit sets activity_truncated or screenshots_truncated; call again with after set to its last ended_at or captured_at to continue. Requires the separate screen-memory permission.",
-            json!({"type": "object", "properties": {
-                "day": {"type": "string", "description": "Local calendar day (YYYY-MM-DD); defaults to today."},
-                "after": {"type": "string", "description": "Optional ISO 8601 time; return only what follows it within the day."},
-                "limit": {"type": "integer", "description": "Maximum activity blocks and screenshots (default 200, maximum 500)."},
-            }}),
-        ),
-        tool(
-            "get_recent_activity",
-            "Get recent app/window activity blocks, newest first. Requires the separate screen-memory permission.",
-            json!({"type": "object", "properties": {
-                "minutes": {"type": "integer", "description": "Lookback window in minutes (default 120, maximum 10080)."},
-                "limit": {"type": "integer", "description": "Maximum blocks (default 50, maximum 200)."},
-            }}),
-        ),
-        tool(
-            "get_app_usage",
-            "Aggregate tracked time by app for one local calendar day. Requires the separate screen-memory permission.",
-            json!({"type": "object", "properties": {
-                "day": {"type": "string", "description": "Local calendar day (YYYY-MM-DD); defaults to today."},
-                "limit": {"type": "integer", "description": "Maximum apps (default 30, maximum 100)."},
-            }}),
-        ),
-        tool(
-            "get_screenshot_detail",
-            "Get captured text and metadata for one context-moment id. It reports whether encrypted pixels exist but never returns decrypted pixels or a file path. Requires the separate screen-memory permission.",
-            json!({"type": "object", "properties": {
-                "snapshot_id": {"type": "integer", "description": "Screenshot id returned by search_screen or get_timeline."},
-            }, "required": ["snapshot_id"]}),
-        ),
-        tool(
             personal::NAME,
             "Get what the user shared about themselves (facts, preferences, goals, principles) that is relevant to a task, most relevant first. Only items the user marked as shared are returned. The user writes and shares them, under a separate permission, in the Mac app; the Windows and Linux app has neither, so there they come only from a library that came from a Mac.",
             json!({"type": "object", "properties": {
@@ -192,20 +124,7 @@ pub fn tools() -> Vec<Value> {
     ]
 }
 
-const MEETING_TOOLS: &[&str] = &[
-    "list_meetings",
-    "get_meeting",
-    "search_meetings",
-    "ask_library",
-    "get_action_items",
-];
-const SCREEN_TOOLS: &[&str] = &[
-    "search_screen",
-    "get_timeline",
-    "get_recent_activity",
-    "get_app_usage",
-    "get_screenshot_detail",
-];
+const MEETING_TOOLS: &[&str] = &["list_meetings", "get_meeting", "search_meetings"];
 
 /// JSON numbers that are exact integers.
 fn int_value(value: &Value) -> Option<i64> {
@@ -237,18 +156,6 @@ fn read_failure(err: anyhow::Error) -> ToolResult {
     )
 }
 
-fn screen_failure(err: anyhow::Error) -> ToolResult {
-    ToolResult::error(
-        ToolErrorCode::ScreenMemoryUnavailable,
-        &format!("Could not read local screen memory: {err:#}"),
-    )
-}
-
-/// Pretty, sorted, unescaped slashes, ISO dates (screen-memory encoder).
-fn screen_json<T: serde::Serialize>(value: &T) -> String {
-    swift_json::pretty(value, false)
-}
-
 pub struct Provider {
     pub session: Session,
     /// Fixed clock for tests.
@@ -262,43 +169,6 @@ impl Provider {
 
     fn meetings_authorized(&self) -> bool {
         access::meetings_access_authorized(&self.session.paths)
-    }
-
-    fn screen_cutoff(&self) -> Option<DateTime<Utc>> {
-        match access::screen_access_scope(&self.session.paths)? {
-            ScreenScope::Today => Some(session::today_start()),
-            ScreenScope::RecentWeek => Some(self.now() - chrono::Duration::days(7)),
-            ScreenScope::RetainedHistory => None,
-        }
-    }
-
-    fn scoped(
-        &self,
-        start: DateTime<Utc>,
-        end: DateTime<Utc>,
-    ) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
-        let start = match self.screen_cutoff() {
-            Some(cutoff) => start.max(cutoff),
-            None => start,
-        };
-        (end > start).then_some((start, end))
-    }
-
-    fn day_interval(
-        &self,
-        arguments: &Value,
-        name: &str,
-    ) -> Result<(DateTime<Utc>, DateTime<Utc>), ToolResult> {
-        let day = match arguments.get(name) {
-            None | Some(Value::Null) => local_now_day(),
-            Some(raw) => raw.as_str().and_then(local_day).ok_or_else(|| {
-                ToolResult::error(
-                    ToolErrorCode::InvalidArguments,
-                    &format!("\"{name}\" must be a real local calendar day formatted YYYY-MM-DD."),
-                )
-            })?,
-        };
-        Ok(day_bounds(day))
     }
 
     pub fn briefing(&self) -> String {
@@ -317,35 +187,10 @@ impl Provider {
                 access::MEETINGS_DISABLED_MESSAGE,
             );
         }
-        if SCREEN_TOOLS.contains(&name)
-            && access::screen_access_scope(&self.session.paths).is_none()
-        {
-            return ToolResult::error(
-                ToolErrorCode::ScreenAccessDisabled,
-                access::SCREEN_DISABLED_MESSAGE,
-            );
-        }
         let result = match name {
             "list_meetings" => self.list_meetings(arguments),
             "get_meeting" => self.get_meeting(arguments),
             "search_meetings" => self.search_meetings(arguments),
-            "ask_library" => match arguments
-                .get("question")
-                .and_then(Value::as_str)
-                .map(str::trim)
-            {
-                Some(question) if !question.is_empty() => Ok(ask::ask(&self.session, question)),
-                _ => Err(ToolResult::error(
-                    ToolErrorCode::InvalidArguments,
-                    "ask_library requires a non-empty \"question\" string.",
-                )),
-            },
-            "get_action_items" => self.action_items(arguments),
-            "search_screen" => self.search_screen(arguments),
-            "get_timeline" => self.timeline(arguments),
-            "get_recent_activity" => self.recent_activity(arguments),
-            "get_app_usage" => self.app_usage(arguments),
-            "get_screenshot_detail" => self.screenshot_detail(arguments),
             personal::NAME => self.personal_context(arguments),
             briefing::TOOL_NAME => Ok(ToolResult::text(&self.briefing())),
             _ => {
@@ -522,203 +367,6 @@ impl Provider {
             true,
         );
         Ok(ToolResult::text(&session::search_json(&hits)))
-    }
-
-    fn action_items(&self, arguments: &Value) -> Result<ToolResult, ToolResult> {
-        let mut filter = reports::ActionFilter::default();
-        if let Some(raw) = arguments.get("status").and_then(Value::as_str) {
-            filter.status = reports::StatusFilter::parse(raw).ok_or_else(|| {
-                ToolResult::error(
-                    ToolErrorCode::InvalidArguments,
-                    "\"status\" must be one of all, active, open, deferred, or done.",
-                )
-            })?;
-        }
-        if let Some(owner) = arguments.get("owner").and_then(Value::as_str) {
-            if owner.chars().count() > 120 {
-                return Err(ToolResult::error(
-                    ToolErrorCode::InvalidArguments,
-                    "\"owner\" must be at most 120 characters.",
-                ));
-            }
-            filter.owner = reports::OwnerFilter::parse(Some(owner));
-        }
-        filter.days = bounded(
-            arguments,
-            "days",
-            i64::from(reports::DEFAULT_DAYS),
-            i64::from(reports::MAXIMUM_DAYS),
-        )? as u32;
-        filter.limit = bounded(arguments, "limit", 50, reports::MAXIMUM_ENTRIES as i64)? as usize;
-        let meetings = self.session.meetings().map_err(read_failure)?;
-        if let Some(id) = arguments
-            .get("meeting_id")
-            .and_then(Value::as_str)
-            .filter(|i| !i.is_empty())
-        {
-            let found = (id.chars().count() <= 64)
-                .then(|| self.session.find(id, &meetings))
-                .flatten();
-            let Some(meeting) = found else {
-                return Err(ToolResult::error(
-                    ToolErrorCode::MeetingNotFound,
-                    &format!(
-                        "No meeting matches \"{id}\". Use list_meetings or search_meetings to find ids."
-                    ),
-                ));
-            };
-            filter.meeting_id = Some(meeting.id);
-        }
-        let entries = reports::action_entries(&self.session, &meetings, &filter, self.now());
-        Ok(ToolResult::text(&reports::actions_json(&entries)))
-    }
-
-    fn search_screen(&self, arguments: &Value) -> Result<ToolResult, ToolResult> {
-        let query = arguments
-            .get("query")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        if query.is_empty() || query.chars().count() > search::MAXIMUM_QUERY_CHARACTERS {
-            return Err(ToolResult::error(
-                ToolErrorCode::InvalidArguments,
-                &format!(
-                    "search_screen requires a non-empty \"query\" string of at most {} characters.",
-                    search::MAXIMUM_QUERY_CHARACTERS
-                ),
-            ));
-        }
-        let limit = bounded(arguments, "limit", 40, 200)? as usize;
-        let interval = match arguments.get("day") {
-            None | Some(Value::Null) => None,
-            Some(_) => Some(self.day_interval(arguments, "day")?),
-        };
-        let app = arguments.get("app").and_then(Value::as_str).map(str::trim);
-        if app.is_some_and(|a| a.chars().count() > 200) {
-            return Err(ToolResult::error(
-                ToolErrorCode::InvalidArguments,
-                "\"app\" must be at most 200 characters.",
-            ));
-        }
-        let scoped = interval.and_then(|(s, e)| self.scoped(s, e));
-        if interval.is_some() && scoped.is_none() {
-            return Ok(ToolResult::text(&screen_json(
-                &Vec::<screen::SearchHit>::new(),
-            )));
-        }
-        let cutoff = self.screen_cutoff();
-        let reader = screen::ScreenReader::new(self.session.paths.root());
-        let raw = reader
-            .search(
-                query,
-                scoped.map(|s| s.0).or(cutoff),
-                scoped.map(|s| s.1),
-                app,
-                limit * 4,
-            )
-            .map_err(screen_failure)?;
-        let mut seen = std::collections::HashSet::new();
-        let hits: Vec<screen::SearchHit> = raw
-            .into_iter()
-            .filter(|h| seen.insert(format!("{}|{}|{}", h.app, h.window_title, h.snippet)))
-            .take(limit)
-            .filter(|h| cutoff.is_none_or(|c| h.captured_at >= c))
-            .collect();
-        Ok(ToolResult::text(&screen_json(&hits)))
-    }
-
-    fn timeline(&self, arguments: &Value) -> Result<ToolResult, ToolResult> {
-        let (start, end) = self.day_interval(arguments, "day")?;
-        let limit = bounded(arguments, "limit", 200, 500)? as usize;
-        let mut after: Option<DateTime<Utc>> = None;
-        if let Some(raw) = arguments.get("after").filter(|v| !v.is_null()) {
-            after = Some(
-                raw.as_str()
-                    .and_then(getnotic_core::time::parse_iso)
-                    .ok_or_else(|| {
-                        ToolResult::error(
-                            ToolErrorCode::InvalidArguments,
-                            "\"after\" must be an ISO 8601 time such as 2026-05-27T14:30:00Z.",
-                        )
-                    })?,
-            );
-        }
-        let Some((scoped_start, scoped_end)) = self
-            .scoped(start, end)
-            .filter(|(s, e)| *e > after.unwrap_or(*s))
-        else {
-            return Ok(ToolResult::text(&screen_json(&screen::Timeline {
-                start,
-                end,
-                activity: Vec::new(),
-                screenshots: Vec::new(),
-                activity_truncated: None,
-                screenshots_truncated: None,
-            })));
-        };
-        let from = after.map_or(scoped_start, |a| a.max(scoped_start));
-        let timeline = screen::ScreenReader::new(self.session.paths.root())
-            .timeline(from, scoped_end, limit)
-            .map_err(screen_failure)?;
-        Ok(ToolResult::text(&screen_json(&timeline)))
-    }
-
-    fn recent_activity(&self, arguments: &Value) -> Result<ToolResult, ToolResult> {
-        let minutes = bounded(arguments, "minutes", 120, 10_080)?;
-        let limit = bounded(arguments, "limit", 50, 200)? as usize;
-        let requested = self.now() - chrono::Duration::minutes(minutes);
-        let start = self.screen_cutoff().map_or(requested, |c| requested.max(c));
-        let blocks = screen::ScreenReader::new(self.session.paths.root())
-            .recent_activity(start, limit)
-            .map_err(screen_failure)?;
-        Ok(ToolResult::text(&screen_json(&blocks)))
-    }
-
-    fn app_usage(&self, arguments: &Value) -> Result<ToolResult, ToolResult> {
-        let (start, end) = self.day_interval(arguments, "day")?;
-        let limit = bounded(arguments, "limit", 30, 100)? as usize;
-        let Some((start, end)) = self.scoped(start, end) else {
-            return Ok(ToolResult::text(&screen_json(
-                &Vec::<screen::AppUsage>::new(),
-            )));
-        };
-        let usage = screen::ScreenReader::new(self.session.paths.root())
-            .app_usage(start, end, limit)
-            .map_err(screen_failure)?;
-        Ok(ToolResult::text(&screen_json(&usage)))
-    }
-
-    fn screenshot_detail(&self, arguments: &Value) -> Result<ToolResult, ToolResult> {
-        let Some(id) = arguments
-            .get("snapshot_id")
-            .and_then(int_value)
-            .filter(|id| *id > 0)
-        else {
-            return Err(ToolResult::error(
-                ToolErrorCode::InvalidArguments,
-                "get_screenshot_detail requires a positive integer \"snapshot_id\".",
-            ));
-        };
-        let detail = screen::ScreenReader::new(self.session.paths.root())
-            .screenshot_detail(id)
-            .map_err(screen_failure)?;
-        let Some(detail) = detail else {
-            return Err(ToolResult::error(
-                ToolErrorCode::ScreenshotNotFound,
-                &format!(
-                    "No screen-context metadata matches id {id}. Use search_screen or get_timeline to find ids."
-                ),
-            ));
-        };
-        if self.screen_cutoff().is_some_and(|c| detail.captured_at < c) {
-            return Err(ToolResult::error(
-                ToolErrorCode::ScreenshotNotFound,
-                &format!(
-                    "No screen-context metadata matches id {id} inside the granted screen-memory scope."
-                ),
-            ));
-        }
-        Ok(ToolResult::text(&screen_json(&detail)))
     }
 
     fn personal_context(&self, arguments: &Value) -> Result<ToolResult, ToolResult> {

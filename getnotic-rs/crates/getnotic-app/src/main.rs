@@ -10,8 +10,8 @@ mod auth;
 mod bridge;
 mod component_i18n;
 mod desktop;
-mod i18n;
 mod hud;
+mod i18n;
 mod pages;
 mod shell;
 mod state;
@@ -40,13 +40,13 @@ struct Options {
     section: Option<Section>,
     /// Screenshot target for the Models settings, including runtime selection.
     models_settings: bool,
-    /// `--window quick-recall|onboarding` opens that window at startup.
+    /// `--window onboarding` opens that window at startup.
     window: Option<String>,
     /// `--moment <id>` opens Timeline on that screen moment.
     moment: Option<i64>,
     /// Started at login: stay in the tray without opening the main window.
     autostart: bool,
-    /// `getnotic quick-recall`, `toggle-recording`, `dictate --toggle|--start|--stop`,
+    /// `getnotic toggle-recording`, `dictate --toggle|--start|--stop`,
     /// `show`, `install-update`: forwarded to a running GetNotic, or run after
     /// startup. This is how Wayland users bind compositor shortcuts.
     command: Option<IpcCommand>,
@@ -82,7 +82,6 @@ fn parse_options() -> Options {
         }
     }
     options.command = positional.and_then(|index| match args[index].as_str() {
-        "quick-recall" => Some(IpcCommand::QuickRecall),
         "toggle-recording" => Some(IpcCommand::ToggleRecording),
         "show" => Some(IpcCommand::Show),
         "install-update" => Some(IpcCommand::InstallUpdate),
@@ -149,7 +148,6 @@ fn section_named(name: &str) -> Option<Section> {
     Some(match name.to_ascii_lowercase().as_str() {
         "meetings" => Section::Meetings,
         "live" | "live-transcription" | "transcription" => Section::LiveTranscription,
-        "ask" => Section::Ask,
         "settings" | "settings-models" => Section::Settings,
         _ => return None,
     })
@@ -261,7 +259,6 @@ fn main() {
                 data.update(cx, |data, _| data.section = section);
             }
             match options.window.as_deref() {
-                Some("quick-recall") => windows::quick_recall::open(cx),
                 Some("onboarding") => windows::onboarding::open(cx),
                 _ if first_launch && !options.autostart && options.section.is_none() => {
                     windows::onboarding::open(cx)
@@ -269,7 +266,6 @@ fn main() {
                 _ => {}
             }
             match options.command.clone() {
-                Some(IpcCommand::QuickRecall) => windows::quick_recall::open(cx),
                 Some(IpcCommand::ToggleRecording) => {
                     data.update(cx, |data, cx| data.toggle_recording(cx))
                 }
@@ -446,7 +442,6 @@ fn handle_event(data: &Entity<AppData>, event: &AppEvent, window: &mut Window, c
         AppEvent::AppearanceChanged => apply_appearance(data, window, cx),
         AppEvent::SettingsChanged => {
             bridge::handle_request(event, cx);
-            desktop::sync_shortcuts_later(cx);
             apply_launch_at_login(data, cx);
         }
         AppEvent::SaveApiKey(key) => {

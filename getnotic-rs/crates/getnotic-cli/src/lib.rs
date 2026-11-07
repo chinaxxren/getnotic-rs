@@ -3,14 +3,11 @@
 //! (`CLI/`, `GetNotic/CLISupport/`). It opens the library read-only and never
 //! writes into `meetings/`.
 
-pub mod ask;
 pub mod briefing;
 pub mod install;
 pub mod json;
 pub mod mcp;
 pub mod personal;
-pub mod reports;
-pub mod screen;
 pub mod search;
 pub mod session;
 
@@ -82,27 +79,6 @@ pub enum Command {
         /// Words to find in any order; quote for an exact phrase.
         query: String,
         /// Maximum number of hits to return.
-        #[arg(long, default_value_t = 50)]
-        limit: i64,
-        /// Plain-text table instead of JSON.
-        #[arg(long)]
-        table: bool,
-    },
-    /// List meeting action items with saved corrections and status.
-    Actions {
-        /// active (default), open, deferred, done, or all.
-        #[arg(long, default_value = "active")]
-        status: String,
-        /// me, others, or a participant name substring.
-        #[arg(long)]
-        owner: Option<String>,
-        /// Meetings from the last N days (maximum 365).
-        #[arg(long, default_value_t = 30)]
-        days: i64,
-        /// Limit to one meeting (short id or full UUID).
-        #[arg(long)]
-        meeting: Option<String>,
-        /// Maximum number of action threads.
         #[arg(long, default_value_t = 50)]
         limit: i64,
         /// Plain-text table instead of JSON.
@@ -353,52 +329,6 @@ pub fn run(cli: Cli) -> Result<String, CliError> {
                 session::search_table(&hits)
             } else {
                 session::search_json(&hits)
-            })
-        }
-        Command::Actions {
-            status,
-            owner,
-            days,
-            meeting,
-            limit,
-            table,
-        } => {
-            require_meeting_access(&paths)?;
-            let status = reports::StatusFilter::parse(&status).ok_or_else(|| {
-                validation("--status must be one of all, active, open, deferred, or done.")
-            })?;
-            if !(1..=i64::from(reports::MAXIMUM_DAYS)).contains(&days) {
-                return Err(validation(format!(
-                    "--days must be between 1 and {}.",
-                    reports::MAXIMUM_DAYS
-                )));
-            }
-            if !(1..=reports::MAXIMUM_ENTRIES as i64).contains(&limit) {
-                return Err(validation(format!(
-                    "--limit must be between 1 and {}.",
-                    reports::MAXIMUM_ENTRIES
-                )));
-            }
-            let session = Session::open(paths)?;
-            let meetings = session.meetings()?;
-            let mut filter = reports::ActionFilter {
-                status,
-                days: days as u32,
-                owner: reports::OwnerFilter::parse(owner.as_deref()),
-                meeting_id: None,
-                limit: limit as usize,
-            };
-            if let Some(reference) = meeting {
-                let Some(found) = session.find(&reference, &meetings) else {
-                    return Err(validation(format!("No meeting matches \"{reference}\".")));
-                };
-                filter.meeting_id = Some(found.id);
-            }
-            let entries = reports::action_entries(&session, &meetings, &filter, chrono::Utc::now());
-            Ok(if table {
-                reports::actions_table(&entries)
-            } else {
-                reports::actions_json(&entries)
             })
         }
         Command::PersonalContext {

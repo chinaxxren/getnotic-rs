@@ -139,9 +139,3 @@ impl Library {
         Ok(report)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::timeline::NewScreenMoment;
-}

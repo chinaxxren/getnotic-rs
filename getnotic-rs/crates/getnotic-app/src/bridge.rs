@@ -5,13 +5,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use getnotic_engine::{
-    AskUpdate, BackgroundKind as EngineBackgroundKind, Command, Engine, EngineEvent,
-    RecordingUpdate, Stage,
+    BackgroundKind as EngineBackgroundKind, Command, Engine, EngineEvent, RecordingUpdate, Stage,
 };
 use gpui_kit::{App, Context, Entity, Global, SharedString};
 
 use crate::state::{
-    AppData, AppEvent, AskStream, BackgroundItem, BackgroundKind, DownloadProgress, ModelStatus,
+    AppData, AppEvent, BackgroundItem, BackgroundKind, DownloadProgress, ModelStatus,
     ProcessingStage, RecordingState,
 };
 
@@ -86,23 +85,6 @@ pub fn handle_request(event: &AppEvent, cx: &mut App) -> bool {
             transcribe: *transcribe,
             summarize: *summarize,
         },
-        AppEvent::AskQuestion {
-            conversation_id,
-            question,
-            scope,
-        } => Command::Ask {
-            conversation_id: *conversation_id,
-            question: question.clone(),
-            scope: getnotic_engine::AskScope {
-                meeting_ids: scope.meeting_ids.clone(),
-                include_meetings: scope.include_meetings,
-                include_activity: scope.include_activity,
-                include_screen: scope.include_screen,
-                since: scope.since,
-                until: scope.until,
-            },
-        },
-        AppEvent::StopAnswer => Command::StopAnswer,
         AppEvent::DownloadModel(id) => Command::DownloadModel(id.clone()),
         AppEvent::CancelDownload(id) => Command::CancelDownload(id.clone()),
         AppEvent::DeleteModel(id) => Command::DeleteModel(id.clone()),
@@ -163,7 +145,10 @@ fn apply(data: &mut AppData, event: EngineEvent, cx: &mut Context<AppData>) {
                 }
                 data.recording_statuses = Some((mic_status.into(), system_status.into()));
             }
-            RecordingUpdate::Stopped { warnings, .. } => {
+            RecordingUpdate::Stopped {
+                meeting_id,
+                warnings,
+            } => {
                 if let RecordingState::Recording {
                     meeting,
                     elapsed_seconds,
@@ -175,10 +160,14 @@ fn apply(data: &mut AppData, event: EngineEvent, cx: &mut Context<AppData>) {
                 }
                 data.recording = RecordingState::Idle;
                 data.recording_statuses = None;
-                if let Some(first) = warnings.first() {
+                if let Some(first) = warnings.iter().find(|warning| {
+                    !warning.starts_with("Real-time transcription")
+                        && !warning.starts_with("Recording audio dropped")
+                }) {
                     data.show_error(first.clone(), cx);
                 }
-                data.reload(cx);
+                crate::desktop::show_main_window(cx);
+                data.reload_and_open_meeting(meeting_id, cx);
             }
             RecordingUpdate::Failed { message } => {
                 data.recording = RecordingState::Idle;
@@ -195,46 +184,6 @@ fn apply(data: &mut AppData, event: EngineEvent, cx: &mut Context<AppData>) {
             }
         },
         EngineEvent::LibraryChanged => data.reload(cx),
-        EngineEvent::Ask(update) => match update {
-            AskUpdate::Progress {
-                conversation_id,
-                question,
-                text,
-                activity,
-                status,
-            } => {
-                data.ask_stream = Some(AskStream {
-                    conversation_id,
-                    question,
-                    text,
-                    activity,
-                    status: status.map(SharedString::from),
-                    error: None,
-                });
-            }
-            AskUpdate::Finished { .. } => {
-                data.ask_stream = None;
-                data.revision += 1;
-            }
-            AskUpdate::Failed {
-                conversation_id,
-                message,
-            } => {
-                let question = data
-                    .ask_stream
-                    .as_ref()
-                    .map(|s| s.question.clone())
-                    .unwrap_or_default();
-                data.ask_stream = Some(AskStream {
-                    conversation_id,
-                    question,
-                    text: String::new(),
-                    activity: Vec::new(),
-                    status: None,
-                    error: Some(message.into()),
-                });
-            }
-        },
         EngineEvent::Download(update) => {
             if update.finished {
                 data.downloads.remove(&update.id);

@@ -1,16 +1,13 @@
-//! Windows besides the main one: Quick Recall, onboarding and the
+//! Windows besides the main one: onboarding and the
 //! onboarding and auxiliary windows.
 
 pub mod onboarding;
-pub mod quick_recall;
 
-use gpui_kit::{AnyWindowHandle, App, Global, WeakEntity};
+use gpui_kit::{AnyWindowHandle, App, Global};
 
 /// Handles of the secondary windows, so they are reused instead of stacked.
 #[derive(Default)]
 struct SecondaryWindows {
-    quick_recall: Option<AnyWindowHandle>,
-    quick_recall_view: Option<WeakEntity<quick_recall::QuickRecall>>,
     onboarding: Option<AnyWindowHandle>,
 }
 
@@ -84,27 +81,4 @@ fn activate(handle: Option<AnyWindowHandle>, cx: &mut App) -> bool {
             .update(cx, |_, window, _| window.activate_window())
             .is_ok()
     })
-}
-
-/// Brings the main window forward (the first window that is not a secondary one).
-pub fn activate_main(cx: &mut App) {
-    let skip: Vec<_> = {
-        let windows = secondary(cx);
-        [windows.quick_recall, windows.onboarding]
-            .into_iter()
-            .flatten()
-            .map(|h| h.window_id())
-            .collect()
-    };
-    for handle in cx.windows() {
-        if skip.contains(&handle.window_id()) {
-            continue;
-        }
-        if handle
-            .update(cx, |_, window, _| window.activate_window())
-            .is_ok()
-        {
-            return;
-        }
-    }
 }

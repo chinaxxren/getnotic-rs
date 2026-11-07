@@ -386,7 +386,6 @@ impl MeetingsPage {
                     }
                     Ok(_) => this.official.summary = Load::Empty,
                     Err(err) => {
-                        this.manual.error = Some(format!("总结生成失败：{}", err.message));
                         this.official.summary = Load::Failed(err.message);
                     }
                 }

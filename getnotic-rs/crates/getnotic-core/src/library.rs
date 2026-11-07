@@ -510,47 +510,6 @@ impl Library {
         self.save_outcome_state(meeting, &state)
     }
 
-    // ---------------------------------------------------------------- chats
-
-    pub fn conversations(&self) -> Result<Vec<Conversation>> {
-        let dir = self.paths().chats_dir();
-        let mut out = Vec::new();
-        let Ok(entries) = fs::read_dir(&dir) else {
-            return Ok(out);
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().is_some_and(|e| e == "json") {
-                match read_json::<Conversation>(&path) {
-                    Ok(Some(conversation)) => out.push(conversation),
-                    Ok(None) => {}
-                    Err(err) => log::warn!("skipping unreadable chat {}: {err:#}", path.display()),
-                }
-            }
-        }
-        out.sort_by_key(|c| std::cmp::Reverse(c.updated_at));
-        Ok(out)
-    }
-
-    pub fn save_conversation(&self, conversation: &Conversation) -> Result<()> {
-        let path = self
-            .paths()
-            .chats_dir()
-            .join(format!("{}.json", conversation.id.hyphenated()));
-        write_json(&path, conversation)
-    }
-
-    pub fn delete_conversation(&self, id: Uuid) -> Result<()> {
-        let path = self
-            .paths()
-            .chats_dir()
-            .join(format!("{}.json", id.hyphenated()));
-        match fs::remove_file(path) {
-            Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.into()),
-            _ => Ok(()),
-        }
-    }
-
     // --------------------------------------------------------------- digest
 
     pub fn journal_path(&self, day: chrono::NaiveDate) -> PathBuf {
@@ -886,8 +845,6 @@ mod tests {
                 .unwrap()
                 .contains("## TL;DR")
         );
-        let chats = library.conversations().unwrap();
-        assert_eq!(chats.len(), 2);
     }
 
     #[test]

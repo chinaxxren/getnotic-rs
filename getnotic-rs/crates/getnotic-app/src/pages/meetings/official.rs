@@ -287,8 +287,7 @@ mod tests {
 
         cache_transcript(&path, &items).unwrap();
 
-        let cached: Vec<TranscriptItem> =
-            serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let cached: Vec<TranscriptItem> = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         assert_eq!(cached, items);
     }
 }

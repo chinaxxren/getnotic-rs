@@ -140,11 +140,14 @@ Every remote server and each plan needs its own approval before any context leav
 
 ## Install
 
-Download the archive for your platform from [GitHub Releases](https://github.com/stevyhacker/getnotic/releases).
-Releases attach the Linux and Windows archives next to the macOS DMG, under the same version. If the latest
+Download the archive for your platform from [GitHub Releases](https://github.com/chinaxxren/getnotic-rs/releases).
+Releases attach the Linux and Windows packages next to macOS ZIPs for Apple Silicon and Intel, under the same version. If the latest
 release has none yet, use a CI run's artifacts (`getnotic-linux-x86_64`, `getnotic-windows-x86_64`) or
 [build from source](#build-from-source):
 
+- **macOS**: download the ZIP for Apple Silicon (`arm64`) or Intel (`x86_64`), extract it, and move
+  `GetNotic.app` to Applications. If Gatekeeper blocks the first launch, Control-click the app, choose
+  **Open**, and confirm. If needed, use **System Settings → Privacy & Security → Open Anyway**.
 - **Linux** (x86_64): extract `GetNotic-<version>-linux-x86_64.tar.gz` and run `./install.sh`. It installs
   `getnotic` and `getnotic-cli` into `~/.local/bin` and adds GetNotic to your applications menu.
   Runtime needs: a Vulkan or OpenGL driver (Mesa is fine), PulseAudio or PipeWire for system audio, and

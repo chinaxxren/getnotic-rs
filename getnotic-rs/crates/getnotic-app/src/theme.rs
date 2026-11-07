@@ -302,3 +302,18 @@ pub fn apply(dark: bool, text_scale: f32, window: Option<&mut Window>, cx: &mut 
     cx.set_global(LbTheme(palette));
     cx.refresh_windows();
 }
+
+#[cfg(test)]
+mod tests {
+    use super::is_dark;
+    use getnotic_core::settings::AppTheme;
+    use gpui_kit::WindowAppearance;
+
+    #[test]
+    fn explicit_themes_override_the_system_and_system_tracks_it() {
+        assert!(!is_dark(AppTheme::Light, WindowAppearance::Dark));
+        assert!(is_dark(AppTheme::Dark, WindowAppearance::Light));
+        assert!(!is_dark(AppTheme::System, WindowAppearance::Light));
+        assert!(is_dark(AppTheme::System, WindowAppearance::Dark));
+    }
+}

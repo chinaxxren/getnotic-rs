@@ -98,16 +98,27 @@ mod tests {
     fn framework_controls_use_app_translations() {
         init();
         assert_eq!(
-            gpui_kit::component::_rust_i18n_translate("de", "Dialog.cancel"),
-            "Abbrechen"
+            gpui_kit::component::_rust_i18n_translate("en", "Dialog.cancel"),
+            "Cancel"
         );
         assert_eq!(
-            gpui_kit::component::_rust_i18n_translate("de", "Calendar.month.October"),
-            "Oktober"
+            gpui_kit::component::_rust_i18n_translate("zh-Hans", "Dialog.cancel"),
+            "取消"
+        );
+        let locale = getnotic_i18n::date_locale_for("zh-Hans");
+        assert_eq!(
+            gpui_kit::component::_rust_i18n_translate("zh-Hans", "Calendar.month.October"),
+            chrono::NaiveDate::from_ymd_opt(2026, 10, 1)
+                .unwrap()
+                .format_localized("%B", locale)
+                .to_string()
         );
         assert_eq!(
-            gpui_kit::component::_rust_i18n_translate("fr", "Calendar.week.1"),
-            "lun."
+            gpui_kit::component::_rust_i18n_translate("zh-Hans", "Calendar.week.1"),
+            chrono::NaiveDate::from_ymd_opt(2026, 10, 19)
+                .unwrap()
+                .format_localized("%a", locale)
+                .to_string()
         );
         // A dependency update must not silently add an untranslated control.
         for (key, value) in gpui_kit::component::_rust_i18n_backend()

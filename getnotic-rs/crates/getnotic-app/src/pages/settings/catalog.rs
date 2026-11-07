@@ -306,7 +306,7 @@ mod tests {
                 language.name
             );
         }
-        for (query, locale) in [("Sprache", "de"), ("界面语言", "zh-Hans")] {
+        for (query, locale) in [("language", "en"), ("界面语言", "zh-Hans")] {
             assert!(
                 search_in(query, locale)
                     .iter()
@@ -338,11 +338,11 @@ mod tests {
     }
 
     #[test]
-    fn screen_context_settings_are_searchable() {
-        let ocr: Vec<&str> = search("ocr").iter().map(|e| e.id).collect();
-        assert!(ocr.contains(&"settings.screenContextCaptureMode"));
-        assert!(ocr.contains(&"settings.screenTextRecognition"));
-        assert!(ocr.contains(&"settings.keepOCRTextForever"));
-        assert!(!search("screenshot").is_empty());
+    fn current_privacy_settings_are_searchable() {
+        assert!(
+            search("agent")
+                .iter()
+                .any(|e| e.id == "settings.agentAccess")
+        );
     }
 }

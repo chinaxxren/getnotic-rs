@@ -263,7 +263,7 @@ impl MeetingsPage {
                                     Button::new("meetings-empty-start")
                                         .primary()
                                         .small()
-                                        .label("开始实时转录")
+                                        .label(getnotic_i18n::tr("Start live transcription"))
                                         .on_click(move |_, _, cx| {
                                             start_data
                                                 .update(cx, |data, cx| data.toggle_recording(cx))
@@ -290,9 +290,9 @@ impl MeetingsPage {
                         .text_size(ty::SECONDARY)
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(lb.text_secondary)
-                        .child(div().flex_1().child("文本"))
-                        .child(div().w(px(180.)).child("时间"))
-                        .child(div().w(px(72.)).child("操作")),
+                        .child(div().flex_1().child(getnotic_i18n::tr("Text")))
+                        .child(div().w(px(180.)).child(getnotic_i18n::tr("Time")))
+                        .child(div().w(px(72.)).child(getnotic_i18n::tr("Actions"))),
                 )
                 .child(
                     list(
@@ -313,19 +313,25 @@ impl MeetingsPage {
                         .border_color(lb.separator)
                         .text_size(ty::SECONDARY)
                         .text_color(lb.text_secondary)
-                        .child(div().flex_1().child(format!(
-                                "共 {} 条记录",
-                                self.entries
-                                    .iter()
-                                    .filter(|entry| matches!(entry, Entry::Meeting { .. }))
-                                    .count()
-                            )))
+                        .child(
+                            div().flex_1().child(getnotic_i18n::format(
+                                "{0} records",
+                                &[(
+                                    "0",
+                                    self.entries
+                                        .iter()
+                                        .filter(|entry| matches!(entry, Entry::Meeting { .. }))
+                                        .count()
+                                        .to_string(),
+                                )],
+                            )),
+                        )
                         .child(
                             Button::new("meetings-prev")
                                 .small()
                                 .ghost()
                                 .icon(Icon::new(Ico::ChevronLeft))
-                                .tooltip("上一页")
+                                .tooltip(getnotic_i18n::tr("Previous page"))
                                 .on_click(cx.listener(|this, _, _, _| {
                                     this.list_state.scroll_to_reveal_item(0);
                                 })),
@@ -336,7 +342,7 @@ impl MeetingsPage {
                                 .small()
                                 .ghost()
                                 .icon(Icon::new(Ico::ChevronRight))
-                                .tooltip("下一页")
+                                .tooltip(getnotic_i18n::tr("Next page"))
                                 .on_click(cx.listener(|this, _, _, _| {
                                     this.list_state.scroll_to_reveal_item(
                                         this.entries.len().saturating_sub(1),
@@ -526,7 +532,7 @@ impl MeetingsPage {
                             .small()
                             .ghost()
                             .icon(Icon::new(Ico::Ellipsis))
-                            .tooltip("会议操作"),
+                            .tooltip(getnotic_i18n::tr("Meeting actions")),
                     )
                     .when_some(stage.filter(|_| !live), |this, stage| {
                         this.child(stage_badge(&stage, id, data, cx))

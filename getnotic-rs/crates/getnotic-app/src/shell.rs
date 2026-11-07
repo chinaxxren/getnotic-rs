@@ -169,14 +169,14 @@ impl Workspace {
                             .text_size(px(11.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(e.muted)
-                            .child("功能菜单"),
+                            .child(getnotic_i18n::tr("Feature menu")),
                     )
                     .child(
                         row(
                             "sidebar-live-transcription",
                             Ico::Radio,
                             if live { e.recording } else { e.secondary },
-                            "实时转录",
+                            getnotic_i18n::tr("Live transcription"),
                             section == Section::LiveTranscription,
                         )
                         .when(live, |this| {
@@ -210,7 +210,7 @@ impl Workspace {
                             "sidebar-settings",
                             Ico::Settings,
                             e.secondary,
-                            "设置",
+                            getnotic_i18n::tr("Settings"),
                             section == Section::Settings,
                         )
                         .on_click(navigate(Section::Settings)),

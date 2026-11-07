@@ -481,11 +481,15 @@ fn handle_event(data: &Entity<AppData>, event: &AppEvent, window: &mut Window, c
                     })
                     .await;
                 data.update(cx, |data, cx| match result {
-                    Ok(()) => {
-                        data.show_message(getnotic_i18n::tr("API 密钥已保存到系统钥匙串。"), cx)
-                    }
+                    Ok(()) => data.show_message(
+                        getnotic_i18n::tr("API key saved to the system credential store."),
+                        cx,
+                    ),
                     Err(err) => data.show_error(
-                        getnotic_i18n::format("API 密钥保存失败：{0}", &[("0", err.to_string())]),
+                        getnotic_i18n::format(
+                            "The API key could not be saved: {0}",
+                            &[("0", err.to_string())],
+                        ),
                         cx,
                     ),
                 });

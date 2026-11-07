@@ -48,7 +48,7 @@ impl Panel {
         let input = cx.new(|cx| {
             InputState::new(window, cx)
                 .submit_on_enter(true)
-                .placeholder("仅支持向本堂课相关的问题提问")
+                .placeholder(getnotic_i18n::tr("Ask questions about this meeting only"))
         });
         let subscriptions =
             vec![
@@ -274,9 +274,9 @@ impl Panel {
                                             lb.text_secondary
                                         })
                                         .tooltip(if self.copied_answer == Some(message_index) {
-                                            "已复制"
+                                            getnotic_i18n::tr("Copied")
                                         } else {
-                                            "复制回答"
+                                            getnotic_i18n::tr("Copy answer")
                                         })
                                         .on_click(cx.listener(move |page, _, _, cx| {
                                             cx.write_to_clipboard(
@@ -324,7 +324,7 @@ impl Panel {
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(lb.text)
-                            .child("Ask AI"),
+                            .child(getnotic_i18n::tr("Ask AI")),
                     )
                     .child(
                         h_flex()
@@ -332,7 +332,11 @@ impl Panel {
                             .child(
                                 Button::new("ask-ai-expand")
                                     .ghost()
-                                    .label(if self.expanded { "还原" } else { "展开" })
+                                    .label(if self.expanded {
+                                        getnotic_i18n::tr("Restore")
+                                    } else {
+                                        getnotic_i18n::tr("Expand")
+                                    })
                                     .on_click(cx.listener(|page, _, _, cx| {
                                         page.ask_ai.expanded = !page.ask_ai.expanded;
                                         cx.notify();
@@ -342,9 +346,9 @@ impl Panel {
                                 Button::new("ask-ai-width")
                                     .ghost()
                                     .label(if self.width < 600. {
-                                        "加宽"
+                                        getnotic_i18n::tr("Widen")
                                     } else {
-                                        "变窄"
+                                        getnotic_i18n::tr("Narrow")
                                     })
                                     .on_click(cx.listener(|page, _, _, cx| {
                                         page.ask_ai.width =
@@ -352,12 +356,15 @@ impl Panel {
                                         cx.notify();
                                     })),
                             )
-                            .child(Button::new("ask-ai-close").ghost().label("关闭").on_click(
-                                cx.listener(|page, _, _, cx| {
-                                    page.ask_ai.open = false;
-                                    cx.notify();
-                                }),
-                            )),
+                            .child(
+                                Button::new("ask-ai-close")
+                                    .ghost()
+                                    .label(getnotic_i18n::tr("Close"))
+                                    .on_click(cx.listener(|page, _, _, cx| {
+                                        page.ask_ai.open = false;
+                                        cx.notify();
+                                    })),
+                            ),
                     ),
             )
             .child(
@@ -393,7 +400,7 @@ impl Panel {
                                 .rounded(px(8.))
                                 .bg(lb.accent_wash)
                                 .text_color(lb.text_secondary)
-                                .child("正在生成…"),
+                                .child(getnotic_i18n::tr("Generating\u{2026}")),
                         )
                     })
                     .when_some(self.error.as_ref(), |this, error| {
@@ -414,7 +421,7 @@ impl Panel {
                                         Button::new("ask-ai-retry")
                                             .outline()
                                             .min_w(px(72.))
-                                            .label("重试")
+                                            .label(getnotic_i18n::tr("Retry"))
                                             .on_click(cx.listener(|page, _, _, cx| {
                                                 page.ask_ai.retry(cx);
                                             })),
@@ -458,7 +465,11 @@ impl Panel {
                             } else {
                                 Ico::CircleArrowUp
                             }))
-                            .label(if self.loading { "停止" } else { "发送" })
+                            .label(if self.loading {
+                                getnotic_i18n::tr("Stop")
+                            } else {
+                                getnotic_i18n::tr("Send")
+                            })
                             .text_color(lb.text)
                             .on_click(cx.listener(|page, _, window, cx| {
                                 if page.ask_ai.loading {

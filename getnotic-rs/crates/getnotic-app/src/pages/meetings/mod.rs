@@ -170,7 +170,9 @@ impl MeetingsPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let data = AppData::global(cx);
         let model_source = data.read(cx).settings.model_source;
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索我的笔记..."));
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(getnotic_i18n::tr("Search my notes\u{2026}"))
+        });
         let find_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(crate::i18n::placeholder(
                 "Search current tab",
@@ -445,6 +447,10 @@ impl MeetingsPage {
     }
 
     pub(crate) fn select(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        self.data.update(cx, |data, _| {
+            data.auto_summary_expected_meeting = None;
+        });
+        self.set_tab(MeetingTab::Transcript, cx);
         if self.selection != [id] {
             self.selection = vec![id];
             cx.notify();
@@ -927,7 +933,13 @@ impl MeetingsPage {
                     cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(url));
                     data.show_message(getnotic_i18n::tr("Share link copied."), cx);
                 }
-                Err(err) => data.show_message(format!("无法生成分享链接：{err}"), cx),
+                Err(err) => data.show_message(
+                    getnotic_i18n::format(
+                        "Could not create share link: {err}",
+                        &[("err", err.to_string())],
+                    ),
+                    cx,
+                ),
             });
         })
         .detach();
@@ -1080,7 +1092,7 @@ impl MeetingsPage {
         });
         let tabs = echo::segmented(
             "meeting-tabs",
-            &echo::DETAIL_TABS,
+            &echo::detail_tabs(),
             self.shown_tab(),
             Some(2),
             move |ix, window, cx| on_select(&ix, window, cx),

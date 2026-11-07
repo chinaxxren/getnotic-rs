@@ -436,7 +436,7 @@ impl MeetingsPage {
             div()
                 .text_size(ty::BODY)
                 .text_color(lb.text_secondary)
-                .child("Listen to a short excerpt, then confirm a name or whether the speaker is you. Leave uncertain voices unresolved.")
+                .child(getnotic_i18n::tr("Listen to a short excerpt, then confirm a name or whether the speaker is you. Leave uncertain voices unresolved."))
                 .into_any_element(),
         ];
         if doc.review.is_empty() {

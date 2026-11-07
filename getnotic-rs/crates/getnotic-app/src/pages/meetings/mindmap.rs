@@ -44,23 +44,24 @@ struct Palette {
     text_dim: u32,
 }
 
-/// The example's dark colors, and a light variant for the light appearance.
+/// Use dark cards with light text in dark mode, and light cards with dark text
+/// in light mode. The old branch was inverted, making dark mode unreadable.
 fn palette(dark: bool) -> Palette {
     if dark {
         Palette {
-            card: 0xFFFFFF,
-            card_border: 0xD9D9DE,
-            leaf: 0xFFFFFF,
-            text: 0x000000,
-            text_dim: 0x000000,
+            card: 0x24272D,
+            card_border: 0x454A54,
+            leaf: 0x1D2025,
+            text: 0xFFFFFF,
+            text_dim: 0xD9DDE5,
         }
     } else {
         Palette {
-            card: 0x000000,
-            card_border: 0x333333,
-            leaf: 0x000000,
-            text: 0xFFFFFF,
-            text_dim: 0xFFFFFF,
+            card: 0xFFFFFF,
+            card_border: 0xD9D9DE,
+            leaf: 0xF7F8FA,
+            text: 0x1D1D1F,
+            text_dim: 0x575757,
         }
     }
 }
@@ -117,8 +118,6 @@ type Folded = Rc<RefCell<HashSet<String>>>;
 pub(crate) fn build(root: &MindmapNode, cx: &mut App) -> Entity<FlowGraph> {
     let folded: Folded = Rc::default();
     let (nodes, edges) = layout(root, &folded.borrow());
-    let dark = cx.lb().dark;
-    let colors = palette(dark);
     let state = cx.new(|_| {
         let mut state = FlowState::new(nodes, edges);
         state.min_zoom = 0.25;
@@ -131,15 +130,14 @@ pub(crate) fn build(root: &MindmapNode, cx: &mut App) -> Entity<FlowGraph> {
     cx.new(move |cx| {
         FlowGraph::new(state, cx)
             .no_node_chrome()
+            .no_handles()
             .fit_view_on_mount(40.)
             .transparent_background()
             .no_background_pattern()
             .show_zoom_controls()
-            .node_bg_color(colors.card)
-            .node_border_color(colors.card_border)
             .default_renderer(move |node, _, cx| {
                 let zoom = zoom_state.read(cx).viewport.zoom;
-                render_node(node, zoom, &colors)
+                render_node(node, zoom, &palette(cx.lb().dark))
             })
             .on_node_click(move |id, state| {
                 let id = id.to_string();
@@ -442,5 +440,20 @@ mod tests {
                 .iter()
                 .all(|node| { node.measured_width.is_none() && node.measured_height.is_none() })
         );
+    }
+
+    fn brightness(color: u32) -> u32 {
+        ((color >> 16) & 0xff) + ((color >> 8) & 0xff) + (color & 0xff)
+    }
+
+    #[test]
+    fn mindmap_card_text_contrasts_with_both_themes() {
+        let dark = palette(true);
+        let light = palette(false);
+
+        assert!(brightness(dark.text) > brightness(dark.card));
+        assert!(brightness(dark.text_dim) > brightness(dark.leaf));
+        assert!(brightness(light.text) < brightness(light.card));
+        assert!(brightness(light.text_dim) < brightness(light.leaf));
     }
 }

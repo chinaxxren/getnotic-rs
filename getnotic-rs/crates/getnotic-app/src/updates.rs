@@ -657,6 +657,20 @@ mod tests {
     use super::*;
     use getnotic_update::package::Manager;
 
+    fn package_manager_advice(command: &str) -> String {
+        getnotic_i18n::format(
+            "Update GetNotic with your package manager, for example {command}.",
+            &[("command", command.into())],
+        )
+    }
+
+    fn install_advice(command: &str) -> String {
+        getnotic_i18n::format(
+            "Download the new package and install it with {command}.",
+            &[("command", command.into())],
+        )
+    }
+
     fn release(installable: bool) -> Release {
         Release {
             feed: getnotic_update::Feed {
@@ -695,17 +709,14 @@ mod tests {
         let aur = package(Manager::Pacman, "getnotic-bin");
         assert_eq!(
             offered(Some(&aur), true),
-            (
-                Route::PackageManager,
-                "Update GetNotic with your package manager, for example yay -Syu.".into()
-            )
+            (Route::PackageManager, package_manager_advice("yay -Syu"))
         );
         // Even when the copy is too old to update itself.
         assert_eq!(offered(Some(&aur), false).0, Route::PackageManager);
         let debian = package(Manager::Dpkg, "getnotic-desktop");
         assert_eq!(
             offered(Some(&debian), true).1,
-            "Update GetNotic with your package manager, for example sudo apt upgrade."
+            package_manager_advice("sudo apt upgrade")
         );
     }
 
@@ -719,14 +730,14 @@ mod tests {
             offered(Some(&with_repository(Manager::Dpkg)), true),
             (
                 Route::PackageManager,
-                "Update GetNotic with your package manager, for example sudo apt upgrade.".into()
+                package_manager_advice("sudo apt upgrade")
             )
         );
         assert_eq!(
             offered(Some(&with_repository(Manager::Rpm)), false),
             (
                 Route::PackageManager,
-                "Update GetNotic with your package manager, for example sudo dnf upgrade.".into()
+                package_manager_advice("sudo dnf upgrade")
             )
         );
     }
@@ -738,16 +749,13 @@ mod tests {
             offered(Some(&deb), true),
             (
                 Route::Download,
-                "Download the new package and install it with \
-                 sudo apt install ./GetNotic-0.11.1-linux-amd64.deb."
-                    .into()
+                install_advice("sudo apt install ./GetNotic-0.11.1-linux-amd64.deb")
             )
         );
         let arch = package(Manager::Pacman, "getnotic");
         assert_eq!(
             offered(Some(&arch), false).1,
-            "Download the new package and install it with \
-             sudo pacman -U ./GetNotic-0.11.1-linux-x86_64.pkg.tar.zst."
+            install_advice("sudo pacman -U ./GetNotic-0.11.1-linux-x86_64.pkg.tar.zst")
         );
     }
 
@@ -757,8 +765,10 @@ mod tests {
             offered(None, true),
             (
                 Route::Download,
-                "GetNotic can't replace itself in /usr/bin. Download the new version from GitHub instead."
-                    .into()
+                getnotic_i18n::format(
+                    "GetNotic can't replace itself in {dir}. Download the new version from GitHub instead.",
+                    &[("dir", "/usr/bin".into())],
+                )
             )
         );
         assert_eq!(route(true, None), Route::Install);

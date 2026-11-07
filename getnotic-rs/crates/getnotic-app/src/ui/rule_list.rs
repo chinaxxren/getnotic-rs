@@ -295,11 +295,11 @@ mod tests {
         let existing = vec!["1Password".to_string()];
         assert_eq!(
             validate("1password", RuleKind::Applications, &existing),
-            Some("This rule is already excluded.")
+            Some(getnotic_i18n::tr("This rule is already excluded."))
         );
         assert_eq!(
             validate("a, b", RuleKind::Applications, &existing),
-            Some("Add one rule at a time.")
+            Some(getnotic_i18n::tr("Add one rule at a time."))
         );
         assert!(validate("bank.example.com", RuleKind::Domains, &[]).is_none());
         assert!(validate("https://mail.example.com/private", RuleKind::Domains, &[]).is_none());

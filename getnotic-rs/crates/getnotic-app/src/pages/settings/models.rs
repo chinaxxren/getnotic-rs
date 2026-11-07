@@ -311,8 +311,18 @@ impl ModelsState {
                 cx,
             ),
             ollama_model: field("Ollama model name", &settings.ollama_model, window, cx),
-            transcription_url: field("实时转录服务器地址", "https://api.deepgram.com", window, cx),
-            transcription_model: field("实时转录模型标识", "nova-3", window, cx),
+            transcription_url: field(
+                getnotic_i18n::tr("Live transcription server URL"),
+                "https://api.deepgram.com",
+                window,
+                cx,
+            ),
+            transcription_model: field(
+                getnotic_i18n::tr("Live transcription model ID"),
+                "nova-3",
+                window,
+                cx,
+            ),
             saved: None,
         }
     }
@@ -408,7 +418,11 @@ impl SettingsPage {
             ModelsPage::Official => 0,
         };
         let target = page.clone();
-        let labels = ["官方", "本地", "远程"];
+        let labels = [
+            getnotic_i18n::tr("Official"),
+            getnotic_i18n::tr("Local"),
+            getnotic_i18n::tr("Remote"),
+        ];
         let current = labels[selected];
         let tabs = Button::new("settings-model-entry")
             .outline()
@@ -452,7 +466,7 @@ impl SettingsPage {
                     .text_size(ty::BODY)
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(cx.lb().text)
-                    .child("选择模型"),
+                    .child(getnotic_i18n::tr("Select model")),
             )
             .child(tabs)
             .into_any_element()
@@ -573,8 +587,8 @@ impl SettingsPage {
                 .find_map(|id| downloads.get(id))
                 .map(|d| d.fraction())
         };
-        let mut roles = Section::new("实时转录模型");
-        let mut text_role = Section::new("文本模型");
+        let mut roles = Section::new(getnotic_i18n::tr("Live transcription model"));
+        let mut text_role = Section::new(getnotic_i18n::tr("Text model"));
         roles = roles.row(
             "settings.transcriptionModel",
             self.role_row(
@@ -1145,7 +1159,10 @@ impl SettingsPage {
             .small()
             .label(row.model.clone())
             .dropdown_menu(move |mut menu, _, _| {
-                menu = menu.item(PopupMenuItem::new("选择下载模型").checked(false));
+                menu = menu.item(
+                    PopupMenuItem::new(getnotic_i18n::tr("Choose model to download"))
+                        .checked(false),
+                );
                 for (index, (label, checked, _)) in options.iter().enumerate() {
                     let data = data.clone();
                     let options = options.clone();
@@ -1216,7 +1233,7 @@ impl SettingsPage {
                                         .xsmall()
                                         .text_color(lb.accent_text)
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .label("下载")
+                                        .label(getnotic_i18n::tr("Download"))
                                         .on_click(move |_, _, cx| {
                                             data.update(cx, |data, cx| {
                                                 for id in &ids {
@@ -1284,10 +1301,14 @@ impl SettingsPage {
                     .text_size(ty::SECTION)
                     .font_weight(FontWeight::BOLD)
                     .text_color(lb.text)
-                    .child(crate::ui::text::paragraph("模型设置")),
+                    .child(crate::ui::text::paragraph(getnotic_i18n::tr(
+                        "Model settings",
+                    ))),
             )
             .child(settings_row::help(
-                "先配置实时转录，再配置文本处理模型和其他连接。",
+                getnotic_i18n::tr(
+                    "Set up live transcription first, then text models and other connections.",
+                ),
                 cx,
             ));
 
@@ -1300,7 +1321,12 @@ impl SettingsPage {
         ];
         let tabs = settings_row::segmented(
             "settings-connection",
-            &["兼容 OpenAI", "Ollama", "ChatGPT 订阅", "Claude 订阅"],
+            &[
+                getnotic_i18n::tr("OpenAI-compatible"),
+                "Ollama",
+                getnotic_i18n::tr("ChatGPT plan"),
+                getnotic_i18n::tr("Claude plan"),
+            ],
             TABS.iter().position(|tab| *tab == connection).unwrap_or(0),
             move |index, _, cx| {
                 tab_page.update(cx, |page, cx| {
@@ -1367,7 +1393,7 @@ impl SettingsPage {
             TranscriptionProviderConfig::Remote { provider, .. } => *provider,
             _ => RemoteTranscriptionProvider::Generic,
         };
-        let transcription = Section::new("实时转录模型").row(
+        let transcription = Section::new(getnotic_i18n::tr("Live transcription model")).row(
             "settings.remoteTranscription",
             settings_row::content_row(
                 "settings.remoteTranscription",
@@ -1417,14 +1443,14 @@ impl SettingsPage {
                         div()
                             .text_size(ty::BODY)
                             .text_color(lb.text)
-                            .child("服务器地址"),
+                            .child(getnotic_i18n::tr("Server URL")),
                     )
                     .child(Input::new(&self.models.transcription_url))
                     .child(
                         div()
                             .text_size(ty::BODY)
                             .text_color(lb.text)
-                            .child("模型标识"),
+                            .child(getnotic_i18n::tr("Model ID")),
                     )
                     .child(Input::new(&self.models.transcription_model))
                     .child(
@@ -1443,7 +1469,7 @@ impl SettingsPage {
                                 Button::new("settings-save-transcription")
                                     .outline()
                                     .small()
-                                    .label("保存转录配置")
+                                    .label(getnotic_i18n::tr("Save transcription settings"))
                                     .on_click(move |_, window, cx| {
                                         let key = key_input.read(cx).value().trim().to_string();
                                         if key.is_empty() {
@@ -1493,7 +1519,7 @@ impl SettingsPage {
             let form = form.child(self.plan_form(plan, cx));
             return vec![
                 transcription,
-                Section::new("文本模型").row(
+                Section::new(getnotic_i18n::tr("Text model")).row(
                     "settings.summarizerBackend",
                     settings_row::content_row(
                         "settings.summarizerBackend",
@@ -1581,7 +1607,7 @@ impl SettingsPage {
 
         vec![
             transcription,
-            Section::new("文本模型").row(
+            Section::new(getnotic_i18n::tr("Text model")).row(
                 "settings.summarizerBackend",
                 settings_row::content_row(
                     "settings.summarizerBackend",

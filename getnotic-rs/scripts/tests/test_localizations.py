@@ -44,7 +44,53 @@ def first_argument(source, start):
 
 
 def strings(source):
-    return {json.loads(m[0]) for m in STRING.finditer(source)}
+    values = set()
+    for match in STRING.finditer(source):
+        literal = re.sub(r"\\u\{([0-9a-fA-F]+)\}", lambda m: chr(int(m[1], 16)), match[0])
+        try:
+            values.add(json.loads(literal))
+        except json.JSONDecodeError:
+            pass
+    return values
+
+
+def without_test_modules(source):
+    """Remove cfg(test) modules while preserving later production code."""
+    marker = re.compile(r"#\[cfg\(test\)\]\s*mod\s+\w+\s*\{")
+    while match := marker.search(source):
+        depth, index = 1, match.end()
+        quoted = escaped = line_comment = block_comment = False
+        while index < len(source) and depth:
+            char = source[index]
+            following = source[index + 1] if index + 1 < len(source) else ""
+            if line_comment:
+                line_comment = char != "\n"
+            elif block_comment:
+                if char == "*" and following == "/":
+                    block_comment = False
+                    index += 1
+            elif quoted:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    quoted = False
+            elif char == '"':
+                quoted = True
+            elif char == "/" and following == "/":
+                line_comment = True
+                index += 1
+            elif char == "/" and following == "*":
+                block_comment = True
+                index += 1
+            elif char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+            index += 1
+        source = source[:match.start()] + source[index:]
+    return source
 
 
 def function_body(source, start):
@@ -82,7 +128,9 @@ def source_keys():
     ]
     calls = re.compile(r'(?:getnotic_i18n::(?:tr|format)|crate::i18n::placeholder|\btr)\s*\(')
     for path in paths:
-        source = path.read_text().split("#[cfg(test)]")[0]
+        if not path.exists():
+            continue
+        source = without_test_modules(path.read_text())
         for call in calls.finditer(source):
             keys.update(strings(first_argument(source, call.end())))
     # Static settings descriptors and names are looked up as they render.
@@ -94,6 +142,8 @@ def source_keys():
         ("windows/screen_image.rs", "MISSING"),
         ("windows/screen_image.rs", "OTHER_KEY"),
     ]:
+        if not (APP / file).exists():
+            continue
         source = (APP / file).read_text()
         match = re.search(r'const ' + constant + r'[^=]*=\s*("(?:[^"\\]|\\.)*")', source)
         if match:
@@ -112,14 +162,23 @@ def source_keys():
         ("getnotic-i18n/src/lib.rs", {"count"}),
     ]
     for file, names in providers:
-        source = (CRATES / file).read_text()
+        if not (CRATES / file).exists():
+            continue
+        source = without_test_modules((CRATES / file).read_text())
         for function in re.finditer(r'\bfn (\w+)\([^\n]*', source):
             if function[1] not in names:
                 continue
             block = function_body(source, function.start())
             keys.update(s for s in strings(block) if s[:1].isupper() or s.startswith('{count}'))
-    policy = (CRATES / "getnotic-agent/src/policy.rs").read_text()
-    keys.add(json.loads(re.search(r'PRIVATE_WORKSPACE_NOTICE[^=]*=\s*("[^"\n]+")', policy)[1]))
+    policy_path = CRATES / "getnotic-agent/src/policy.rs"
+    if policy_path.exists():
+        policy = policy_path.read_text()
+        match = re.search(r'PRIVATE_WORKSPACE_NOTICE[^=]*=\s*("[^"\n]+")', policy)
+        if match:
+            keys.add(json.loads(match[1]))
+    for file in ["pages/live_transcription.rs", "pages/meetings/manual_summary.rs"]:
+        language_options = (APP / file).read_text().split("fn language_label")[0]
+        keys.update(json.loads(m[1]) for m in re.finditer(r'\("[a-z]{2}",\s*("(?:[^"\\]|\\.)*")\)', language_options))
     return keys
 
 
@@ -128,10 +187,10 @@ def settings_source_keys():
     paths = list((APP / 'pages/settings').rglob('*.rs'))
     calls = re.compile(r'(?:getnotic_i18n::(?:tr|format)|crate::i18n::placeholder)\s*\(')
     for path in paths:
-        source = path.read_text().split("#[cfg(test)]")[0]
+        source = without_test_modules(path.read_text())
         for call in calls.finditer(source):
             keys.update(strings(first_argument(source, call.end())))
-    catalog = (APP / 'pages/settings/catalog.rs').read_text().split("#[cfg(test)]")[0]
+    catalog = without_test_modules((APP / 'pages/settings/catalog.rs').read_text())
     keys.update(json.loads(value) for value in re.findall(r'title:\s*("(?:[^"\\]|\\.)*")', catalog))
     category = catalog.split('fn category_key', 1)[1]
     keys.update(json.loads(value) for value in re.findall(r'=>\s*("(?:[^"\\]|\\.)*")', category))
@@ -153,7 +212,21 @@ class LocalizationTests(unittest.TestCase):
         self.assertEqual(sync.OUTPUT.read_text(), sync.generate(), "Run scripts/sync-localizations.py")
 
     def test_app_lookup_keys_are_translated(self):
-        self.assertTrue(sync.OUTPUT.exists())
+        for locale in self.codes:
+            catalog = json.loads((ROOT / f"getnotic-rs/localizations/{locale}.json").read_text())
+            self.assertFalse(source_keys() - catalog.keys(), f"{locale}: missing {sorted(source_keys() - catalog.keys())}")
+
+    def test_application_ui_has_no_embedded_chinese_copy(self):
+        embedded = set()
+        for path in APP.rglob("*.rs"):
+            source = without_test_modules(path.read_text())
+            for line in source.splitlines():
+                if line.lstrip().startswith("//"):
+                    continue
+                for value in strings(line):
+                    if re.search(r"[\u3400-\u9fff]", value) and value != "说话人":
+                        embedded.add(f"{path.relative_to(APP)}: {value}")
+        self.assertFalse(embedded, "; ".join(sorted(embedded)))
 
     def test_theme_settings_are_translated_in_simplified_chinese(self):
         catalog = json.loads((ROOT / "getnotic-rs/localizations/zh-Hans.json").read_text())

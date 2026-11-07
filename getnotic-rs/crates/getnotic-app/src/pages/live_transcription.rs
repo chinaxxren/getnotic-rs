@@ -95,8 +95,8 @@ fn language_label(code: &str) -> &'static str {
     LIVE_LANGUAGES
         .iter()
         .find(|(value, _)| *value == code)
-        .map(|(_, label)| *label)
-        .unwrap_or("中文")
+        .map(|(_, label)| getnotic_i18n::tr(label))
+        .unwrap_or(getnotic_i18n::tr("Chinese"))
 }
 pub struct LiveTranscriptionPage {
     data: Entity<AppData>,
@@ -121,7 +121,11 @@ impl LiveTranscriptionPage {
         let notes = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(3)
-                .placeholder("此处手动记录课堂重点和难点，会为您生成高度个性化的课堂笔记")
+                .placeholder(crate::i18n::placeholder(
+                    "Write down key points and questions here to create personalized class notes.",
+                    window,
+                    cx,
+                ))
         });
         let note_subscription =
             cx.subscribe_in(&notes, window, |this, _, event: &InputEvent, _, cx| {
@@ -257,7 +261,11 @@ impl LiveTranscriptionPage {
                 } else {
                     pause_glyph(e.control_text).into_any_element()
                 })
-                .child(if paused { "开始" } else { "暂停" })
+                .child(if paused {
+                    getnotic_i18n::tr("Start")
+                } else {
+                    getnotic_i18n::tr("Pause")
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let command = if paused {
                         LivePreviewCommand::Start {
@@ -272,7 +280,7 @@ impl LiveTranscriptionPage {
             pill("live-start", e.primary, e.primary_text)
                 .hover(move |style| style.bg(e.primary_hover))
                 .child(ui::icon(Ico::Play, px(14.), e.primary_text))
-                .child("开始")
+                .child(getnotic_i18n::tr("Start"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.data.update(cx, |data, cx| data.start_recording(cx));
                 }))
@@ -280,7 +288,7 @@ impl LiveTranscriptionPage {
         let stop = pill("live-stop", e.primary, e.primary_text)
             .hover(move |style| style.bg(e.primary_hover))
             .child(div().size(px(8.)).rounded_full().bg(e.primary_text))
-            .child("结束")
+            .child(getnotic_i18n::tr("Stop"))
             .on_click(cx.listener(|this, _, _, cx| {
                 if this.data.read(cx).recording.is_active() {
                     this.flush_notes(cx);
@@ -495,7 +503,7 @@ impl LiveTranscriptionPage {
                             .text_size(px(12.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(e.body)
-                            .child("翻译"),
+                            .child(getnotic_i18n::tr("Translation")),
                     )
                     .child(
                         echo::switch("live-translation", translation, &e)
@@ -538,7 +546,7 @@ impl LiveTranscriptionPage {
                     .py(px(4.))
                     .cursor_pointer()
                     .text_color(e.body)
-                    .child("小屏幕")
+                    .child(getnotic_i18n::tr("Mini window"))
                     .on_click(move |_, window, cx| {
                         crate::hud::set_visible(true, cx);
                         window.remove_window();
@@ -550,7 +558,7 @@ impl LiveTranscriptionPage {
 
 impl Page for LiveTranscriptionPage {
     fn title(&self, _: &App) -> SharedString {
-        "实时转录".into()
+        getnotic_i18n::tr("Live transcription").into()
     }
 
     fn leading(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -627,7 +635,9 @@ impl Render for LiveTranscriptionPage {
                             .text_size(px(14.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(e.body)
-                            .child("点击左上角「开始」开启实时语音转录"),
+                            .child(getnotic_i18n::tr(
+                                "Select Start in the top left to begin live transcription",
+                            )),
                     )
                     .child(
                         h_flex()
@@ -637,7 +647,7 @@ impl Render for LiveTranscriptionPage {
                                 div()
                                     .text_size(px(13.))
                                     .text_color(e.secondary)
-                                    .child("请选择音频输入"),
+                                    .child(getnotic_i18n::tr("Choose an audio input")),
                             )
                             .child(
                                 Button::new("live-audio-source")
@@ -742,7 +752,7 @@ impl Render for LiveTranscriptionPage {
                                                     .text_size(px(11.))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(e.live)
-                                                    .child("正在转录")
+                                                    .child(getnotic_i18n::tr("Transcribing"))
                                             } else {
                                                 div()
                                                     .text_size(px(11.))
@@ -791,7 +801,7 @@ impl Render for LiveTranscriptionPage {
                                 .text_color(e.text)
                                 .cursor_pointer()
                                 .child(ui::icon(Ico::ArrowDown, px(14.), e.body))
-                                .child("跟随最新转录")
+                                .child(getnotic_i18n::tr("Follow latest transcript"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.live_follow = true;
                                     this.transcript_state
@@ -824,7 +834,7 @@ impl Render for LiveTranscriptionPage {
                                 .text_size(px(12.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(e.text)
-                                .child("手动笔记"),
+                                .child(getnotic_i18n::tr("Manual notes")),
                         )
                         .child(
                             div()
@@ -882,7 +892,7 @@ impl Render for LiveTranscriptionPage {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(e.text)
                             .child(ui::icon(Ico::PenLine, px(14.), e.body))
-                            .child("手动笔记")
+                            .child(getnotic_i18n::tr("Manual notes"))
                             .child(ui::icon(Ico::Expand, px(14.), e.muted))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.notes_minimized = false;
@@ -926,15 +936,21 @@ fn live_speaker(line: &getnotic_engine::LiveLine) -> (String, Hsla) {
     let label = line.speaker.trim();
     if label.is_empty() {
         return if line.mine {
-            ("我".into(), echo::speaker(0))
+            (getnotic_i18n::tr("Me").into(), echo::speaker(0))
         } else {
-            ("对方".into(), echo::speaker(1))
+            (getnotic_i18n::tr("Other speaker").into(), echo::speaker(1))
         };
     }
     let digits: String = label.chars().filter(|c| c.is_ascii_digit()).collect();
     match digits.parse::<usize>() {
-        Ok(n) if n > 0 => (format!("说话人 {n}"), echo::speaker(n - 1)),
-        _ if label.eq_ignore_ascii_case("unknown") => ("说话人 1".into(), echo::speaker(0)),
+        Ok(n) if n > 0 => (
+            getnotic_i18n::format("Speaker {n}", &[("n", n.to_string())]),
+            echo::speaker(n - 1),
+        ),
+        _ if label.eq_ignore_ascii_case("unknown") => (
+            getnotic_i18n::format("Speaker {n}", &[("n", "1".into())]),
+            echo::speaker(0),
+        ),
         _ => (label.to_string(), echo::speaker(0)),
     }
 }

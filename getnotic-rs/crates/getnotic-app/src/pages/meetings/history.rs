@@ -152,7 +152,7 @@ impl MeetingsPage {
                     .w(relative(3. / 10.))
                     .flex_none()
                     .justify_center()
-                    .child("时间"),
+                    .child(getnotic_i18n::tr("Time")),
             )
             .child(
                 div()
@@ -160,7 +160,7 @@ impl MeetingsPage {
                     .flex_none()
                     .flex()
                     .justify_end()
-                    .child("操作"),
+                    .child(getnotic_i18n::tr("Actions")),
             );
 
         let body: AnyElement = if rows.is_empty() {
@@ -169,14 +169,14 @@ impl MeetingsPage {
                     self.remote_meetings_error.as_deref().unwrap_or_default()
                 } else if !loaded {
                     if self.model_source.is_official() {
-                        "正在加载官方会议…"
+                        getnotic_i18n::tr("Loading official meetings\u{2026}")
                     } else {
-                        "正在读取我的笔记…"
+                        getnotic_i18n::tr("Loading my notes\u{2026}")
                     }
                 } else if self.query.is_empty() {
-                    "暂无我的笔记"
+                    getnotic_i18n::tr("No notes yet")
                 } else {
-                    "未找到匹配的我的笔记"
+                    getnotic_i18n::tr("No matching notes found")
                 }
                 .to_string();
             v_flex()
@@ -196,7 +196,7 @@ impl MeetingsPage {
                             Button::new("history-retry-official")
                                 .outline()
                                 .small()
-                                .label("重试")
+                                .label(getnotic_i18n::tr("Retry"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.remote_meetings = None;
                                     this.remote_meetings_error = None;
@@ -232,8 +232,14 @@ impl MeetingsPage {
                 div()
                     .font_family(mono.clone())
                     .text_color(e.secondary)
-                    .child(format!(
-                        "第 {page} / {pages} 页 · 每页 {PAGE_SIZE} 条 · 共 {total} 条记录"
+                    .child(getnotic_i18n::format(
+                        "Page {page} / {pages} · {per_page} per page · {total} records",
+                        &[
+                            ("page", page.to_string()),
+                            ("pages", pages.to_string()),
+                            ("per_page", PAGE_SIZE.to_string()),
+                            ("total", total.to_string()),
+                        ],
                     )),
             )
             .child(
@@ -242,7 +248,7 @@ impl MeetingsPage {
                     .items_center()
                     .child(step_button(
                         "history-prev",
-                        "上一页",
+                        getnotic_i18n::tr("Previous page"),
                         Ico::ChevronLeft,
                         true,
                         page > 1,
@@ -268,7 +274,7 @@ impl MeetingsPage {
                     )
                     .child(step_button(
                         "history-next",
-                        "下一页",
+                        getnotic_i18n::tr("Next page"),
                         Ico::ChevronRight,
                         false,
                         page < pages,
@@ -417,7 +423,7 @@ impl MeetingsPage {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(Ico::Ellipsis))
-                            .tooltip("更多操作")
+                            .tooltip(getnotic_i18n::tr("More actions"))
                             .dropdown_menu(move |menu, _, _| {
                                 let rename_data = data.clone();
                                 let delete_data = data.clone();
@@ -426,7 +432,7 @@ impl MeetingsPage {
                                 let rename_meeting = menu_meeting.clone();
                                 let delete_meeting = menu_meeting.clone();
                                 menu.item(
-                                    PopupMenuItem::new("修改名字")
+                                    PopupMenuItem::new(getnotic_i18n::tr("Rename"))
                                         .icon(Icon::new(Ico::Pencil))
                                         .on_click(move |_, window, cx| {
                                             open_rename(
@@ -440,7 +446,7 @@ impl MeetingsPage {
                                 )
                                 .separator()
                                 .item(
-                                    PopupMenuItem::new("删除")
+                                    PopupMenuItem::new(getnotic_i18n::tr("Delete"))
                                         .icon(Icon::new(Ico::Trash))
                                         .on_click(move |_, window, cx| {
                                             open_delete(
@@ -475,7 +481,8 @@ impl MeetingsPage {
             return;
         }
         let Some(token) = getnotic_engine::secrets::getnotic_token() else {
-            self.remote_meetings_error = Some("请登录后查看官方会议".into());
+            self.remote_meetings_error =
+                Some(getnotic_i18n::tr("Sign in to view official meetings").into());
             return;
         };
         self.remote_meetings_loading = true;
@@ -506,7 +513,7 @@ impl MeetingsPage {
                     Err(err) => {
                         log::warn!("could not load official meetings: {err:#}");
                         this.remote_meetings_error =
-                            Some("无法加载官方会议，请检查网络或登录状态".into());
+                            Some(getnotic_i18n::tr("Could not load official meetings. Check your network or sign-in status.").into());
                         this.remote_meetings_loading = false;
                         cx.notify();
                         return;
@@ -694,7 +701,11 @@ fn open_rename(
     let current = meeting.display_title();
     let input = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder("输入新的会议名称...")
+            .placeholder(crate::i18n::placeholder(
+                "Enter a new meeting name…",
+                window,
+                cx,
+            ))
             .default_value(current)
     });
     window.open_dialog(cx, move |dialog, _, cx| {
@@ -712,7 +723,7 @@ fn open_rename(
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(e.text)
                     .child(ui::icon(Ico::Pencil, px(16.), e.accent))
-                    .child("修改会议名称"),
+                    .child(getnotic_i18n::tr("Rename meeting")),
             )
             .child(
                 v_flex()
@@ -722,7 +733,7 @@ fn open_rename(
                             .text_size(px(12.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(e.secondary)
-                            .child("会议名称 (文本)"),
+                            .child(getnotic_i18n::tr("Meeting name (text)")),
                     )
                     .child(Input::new(&input)),
             )
@@ -734,13 +745,13 @@ fn open_rename(
                     .child(
                         Button::new("rename-cancel")
                             .ghost()
-                            .label("取消")
+                            .label(getnotic_i18n::tr("Cancel"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
                     .child(
                         Button::new("rename-save")
                             .primary()
-                            .label("保存")
+                            .label(getnotic_i18n::tr("Save"))
                             .disabled(empty)
                             .on_click({
                                 let server_id = server_id.clone();
@@ -840,14 +851,14 @@ pub(crate) fn open_delete(
                                     .text_size(px(14.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(e.text)
-                                    .child("确认删除我的笔记？"),
+                                    .child(getnotic_i18n::tr("Delete my notes?")),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(e.secondary)
-                                    .child(format!("确定要删除「{title}」吗？此操作无法撤销。")),
-                            ),
+                            .child(div().text_size(px(12.)).text_color(e.secondary).child(
+                                getnotic_i18n::format(
+                                    "Delete “{title}”? This cannot be undone.",
+                                    &[("title", title.clone())],
+                                ),
+                            )),
                     ),
             )
             .footer(
@@ -858,13 +869,13 @@ pub(crate) fn open_delete(
                     .child(
                         Button::new("history-delete-cancel")
                             .ghost()
-                            .label("取消")
+                            .label(getnotic_i18n::tr("Cancel"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
                     .child(
                         Button::new("history-delete-confirm")
                             .danger()
-                            .label("确认删除")
+                            .label(getnotic_i18n::tr("Confirm delete"))
                             .on_click({
                                 let server_id = server_id.clone();
                                 let page = page.clone();

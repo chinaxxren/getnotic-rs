@@ -96,10 +96,16 @@ impl MeetingsPage {
             let local = meeting.id;
             self.official = Official {
                 meeting: None,
-                transcript: Load::Failed("网络不可用".into()),
-                summary: Load::Failed("网络不可用，联网后自动加载".into()),
-                mindmap: Load::Failed("网络不可用，联网后自动加载".into()),
-                manual_notes: Load::Failed("网络不可用，联网后自动加载".into()),
+                transcript: Load::Failed(getnotic_i18n::tr("Network unavailable").into()),
+                summary: Load::Failed(
+                    getnotic_i18n::tr("Unavailable offline. Will load when connected.").into(),
+                ),
+                mindmap: Load::Failed(
+                    getnotic_i18n::tr("Unavailable offline. Will load when connected.").into(),
+                ),
+                manual_notes: Load::Failed(
+                    getnotic_i18n::tr("Unavailable offline. Will load when connected.").into(),
+                ),
                 mindmap_graph: None,
                 _tasks: Vec::new(),
             };

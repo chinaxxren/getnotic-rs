@@ -618,9 +618,15 @@ mod tests {
 
     #[test]
     fn speaker_labels_match_the_mac() {
-        assert_eq!(display_label("Me", true), "You");
-        assert_eq!(display_label("Them", false), "Other speaker");
-        assert_eq!(display_label("Them 2", false), "Speaker 2");
+        assert_eq!(display_label("Me", true), getnotic_i18n::tr("You"));
+        assert_eq!(
+            display_label("Them", false),
+            getnotic_i18n::tr("Other speaker")
+        );
+        assert_eq!(
+            display_label("Them 2", false),
+            getnotic_i18n::format("Speaker {n}", &[("n", "2".into())])
+        );
         assert_eq!(display_label("Maya", false), "Maya");
     }
 }

@@ -342,8 +342,14 @@ mod tests {
 
     #[test]
     fn language_labels() {
-        assert_eq!(summary_language_label("match"), "Match transcript (auto)");
-        assert_eq!(summary_language_label("pt-PT"), "Portuguese (Portugal)");
+        assert_eq!(
+            summary_language_label("match"),
+            getnotic_i18n::tr("Match transcript (auto)")
+        );
+        assert_eq!(
+            summary_language_label("pt"),
+            getnotic_i18n::tr("Portuguese")
+        );
         assert_eq!(summary_language_label("custom:Klingon"), "Klingon");
     }
 }

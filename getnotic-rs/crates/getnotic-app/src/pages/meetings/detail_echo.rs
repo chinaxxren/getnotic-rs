@@ -98,7 +98,7 @@ impl MeetingsPage {
             _ => doc.notes.as_str(),
         };
         if notes.trim().is_empty() {
-            return empty("暂无手动笔记", cx);
+            return empty(getnotic_i18n::tr("No manual notes"), cx);
         }
         div()
             .w_full()
@@ -125,13 +125,13 @@ impl MeetingsPage {
         let (turns, server_error) = match &self.official.transcript {
             super::official::Load::Ready(items) if !items.is_empty() => (server_turns(items), None),
             super::official::Load::Loading => {
-                return empty("正在同步转录…", cx);
+                return empty(getnotic_i18n::tr("Syncing transcript\u{2026}"), cx);
             }
             super::official::Load::Failed(message) => (local_turns(doc), Some(message.clone())),
             _ => (local_turns(doc), None),
         };
         if turns.is_empty() {
-            return empty("暂无转录内容", cx);
+            return empty(getnotic_i18n::tr("No transcript yet"), cx);
         }
         let has_translations = turns.iter().any(|t| !t.4.is_empty());
         // Keep each single-language tab limited to its own text. The web
@@ -147,9 +147,9 @@ impl MeetingsPage {
         if turns.is_empty() {
             return empty(
                 if mode == 1 {
-                    "暂无译文"
+                    getnotic_i18n::tr("No translation yet")
                 } else {
-                    "暂无转录内容"
+                    getnotic_i18n::tr("No transcript yet")
                 },
                 cx,
             );
@@ -246,7 +246,7 @@ impl MeetingsPage {
                         .text_size(px(12.))
                         .text_color(e.secondary)
                         .child(ui::icon(Ico::TriangleAlert, px(14.), e.secondary))
-                        .child(format!("{message}，暂时显示本机保存的转录。")),
+                        .child(getnotic_i18n::format("{message}; showing the transcript saved on this PC for now.", &[("message", message.clone())])),
                 )
             })
             .when(mode == 2 && !has_translations, |this| {
@@ -261,7 +261,7 @@ impl MeetingsPage {
                         .text_size(px(12.))
                         .text_color(e.secondary)
                         .child(ui::icon(Ico::Languages, px(14.), e.secondary))
-                        .child("这场会议还没有译文，暂时显示原文。"),
+                        .child(getnotic_i18n::tr("This meeting has no translation yet, so the original transcript is shown.")),
                 )
             })
             .children(items)
@@ -279,9 +279,15 @@ impl MeetingsPage {
         // 手动总结 opens from the ⋯ menu (`open_template_dialog`).
         let official = match &self.official.summary {
             Load::Off => None,
-            Load::Loading => Some(notice("正在生成总结…", cx)),
+            Load::Loading => Some(notice(getnotic_i18n::tr("Generating summary\u{2026}"), cx)),
             Load::Empty => Some(self.summary_empty_state(cx)),
-            Load::Failed(message) => Some(notice_owned(format!("总结生成失败：{message}"), cx)),
+            Load::Failed(message) => Some(notice_owned(
+                getnotic_i18n::format(
+                    "Could not load summary: {message}",
+                    &[("message", message.clone())],
+                ),
+                cx,
+            )),
             Load::Ready(markdown) => Some(markdown_view(self, markdown, cx)),
         };
         if let Some(content) = official {
@@ -331,7 +337,7 @@ impl MeetingsPage {
                 this.child(
                     v_flex()
                         .gap(px(8.))
-                        .child(heading(localized_heading("核心摘要", "Executive Brief")))
+                        .child(heading(getnotic_i18n::tr("Executive Brief")))
                         .children(brief.into_iter().enumerate().map(|(ix, point)| {
                             div()
                                 .id(("find-recap", ix))
@@ -347,7 +353,7 @@ impl MeetingsPage {
                 let decision_offset = brief_count;
                 this.child(
                     section()
-                        .child(heading(localized_heading("决议事项", "Key Decisions")))
+                        .child(heading(getnotic_i18n::tr("Key Decisions")))
                         .children(doc.decisions.iter().enumerate().map(|(ix, decision)| {
                             let segment = decision_offset + ix;
                             h_flex()
@@ -391,7 +397,7 @@ impl MeetingsPage {
                 div()
                     .text_size(px(12.))
                     .text_color(e.muted)
-                    .child("笔记总结尚未生成"),
+                    .child(getnotic_i18n::tr("The summary has not been generated yet")),
             )
             .when(self.can_open_summary_dialog(), |this| {
                 this.child(
@@ -410,8 +416,14 @@ impl MeetingsPage {
     /// generated after its summary (`MeetingRightMindmapTab.tsx`).
     pub(super) fn render_echo_mindmap(&self, cx: &mut Context<Self>) -> AnyElement {
         match &self.official.mindmap {
-            Load::Loading => notice("正在生成思维导图…", cx),
-            Load::Failed(message) => notice_owned(format!("思维导图生成失败：{message}"), cx),
+            Load::Loading => notice(getnotic_i18n::tr("Generating mind map\u{2026}"), cx),
+            Load::Failed(message) => notice_owned(
+                getnotic_i18n::format(
+                    "Could not generate mind map: {message}",
+                    &[("message", message.clone())],
+                ),
+                cx,
+            ),
             Load::Ready(root) => match self.official.mindmap_graph.clone() {
                 Some(graph) => div()
                     .size_full()
@@ -429,16 +441,10 @@ impl MeetingsPage {
                         .into_any_element()
                 }
             },
-            Load::Off | Load::Empty => empty("这场会议还没有思维导图", cx),
+            Load::Off | Load::Empty => {
+                empty(getnotic_i18n::tr("This meeting has no mind map yet"), cx)
+            }
         }
-    }
-}
-
-fn localized_heading(chinese: &'static str, english: &'static str) -> &'static str {
-    if getnotic_i18n::current().code.starts_with("zh") {
-        chinese
-    } else {
-        english
     }
 }
 
@@ -617,9 +623,9 @@ mod search_tests {
 
 fn transcript_tab_content(turns: &[Turn], mode: usize) -> Option<(String, String)> {
     let title = match mode {
-        0 => localized_heading("转录", "Transcript"),
-        1 => localized_heading("翻译", "Translation"),
-        2 => localized_heading("转录和翻译", "Transcript and Translation"),
+        0 => getnotic_i18n::tr("Transcript"),
+        1 => getnotic_i18n::tr("Translation"),
+        2 => getnotic_i18n::tr("Transcript and Translation"),
         _ => return None,
     };
     let mut text = Vec::new();
@@ -677,15 +683,12 @@ fn local_summary_content(doc: &MeetingDoc) -> Option<(String, String)> {
     if !brief.is_empty() {
         markdown.push_str(&format!(
             "## {}\n\n{}\n\n",
-            localized_heading("核心摘要", "Executive Brief"),
+            getnotic_i18n::tr("Executive Brief"),
             brief.join("\n\n")
         ));
     }
     if !doc.decisions.is_empty() {
-        markdown.push_str(&format!(
-            "## {}\n\n",
-            localized_heading("决议事项", "Key Decisions")
-        ));
+        markdown.push_str(&format!("## {}\n\n", getnotic_i18n::tr("Key Decisions")));
         for decision in &doc.decisions {
             markdown.push_str(&format!("- {}\n", decision.text));
         }

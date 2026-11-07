@@ -65,12 +65,12 @@ impl Render for LoginPage {
             .justify_center()
             .gap(px(12.))
             .bg(lb.window)
-            .child(div().text_size(px(22.)).text_color(lb.text).child("Sign in to GetNotic"))
-            .child(div().text_size(ty::BODY).text_color(lb.text_secondary).child(if logged_in { "已连接本地服务" } else { "点击登录以显示二维码" }))
+            .child(div().text_size(px(22.)).text_color(lb.text).child(getnotic_i18n::tr("Sign in to GetNotic")))
+            .child(div().text_size(ty::BODY).text_color(lb.text_secondary).child(if logged_in { getnotic_i18n::tr("Local service connected") } else { getnotic_i18n::tr("Sign in to show the QR code") }))
             .when_some(self.qr_image.as_ref(), |this, image| this.child(img(image.clone()).size(px(240.))))
             .when_some(self.error.as_ref(), |this, error| this.child(div().text_color(lb.attention_text).child(error.clone())))
             .when(self.qr_image.is_none() && !logged_in, |this| this.child(
-                Button::new("getnotic-login").label(if self.requested { "Retry" } else { "Log in" }).on_click(cx.listener(|this, _, _, cx| {
+                Button::new("getnotic-login").label(if self.requested { getnotic_i18n::tr("Retry") } else { getnotic_i18n::tr("Log in") }).on_click(cx.listener(|this, _, _, cx| {
                     this.error = None;
                     this.requested = true;
                     let device_info = format!(

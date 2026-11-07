@@ -198,7 +198,7 @@ impl SettingsPage {
         } else {
             getnotic_i18n::tr("Controls automatic summaries for official meetings.").into()
         };
-        let account = Section::new("GetNotic 账号")
+        let account = Section::new(getnotic_i18n::tr("GetNotic account"))
             .row(
                 "settings.officialAutoSummary",
                 settings_row::row(
@@ -214,19 +214,19 @@ impl SettingsPage {
                 "settings.getnoticLogout",
                 settings_row::row(
                     "settings.getnoticLogout",
-                    "登出",
+                    getnotic_i18n::tr("Sign out"),
                     Some(
                         if recording {
-                            "录音进行中，结束录音后才能登出。"
+                            getnotic_i18n::tr("Stop the recording before signing out.")
                         } else {
-                            "删除此电脑上保存的登录信息，并返回扫码登录。会议记录保留在本机。"
+                            getnotic_i18n::tr("Remove the sign-in saved on this PC and return to QR sign-in. Meeting records stay on this PC.")
                         }
                         .into(),
                     ),
                     Button::new("settings-getnotic-logout")
                         .outline()
                         .small()
-                        .label("登出")
+                        .label(getnotic_i18n::tr("Sign out"))
                         .disabled(recording)
                         .on_click(move |_, _, cx| {
                             logout_data.update(cx, |data, cx| data.log_out(cx))

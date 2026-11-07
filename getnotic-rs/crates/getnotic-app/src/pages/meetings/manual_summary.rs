@@ -166,8 +166,8 @@ fn language_label(code: &str) -> &'static str {
     LANGUAGES
         .iter()
         .find(|(c, _)| *c == code)
-        .map(|(_, label)| *label)
-        .unwrap_or(LANGUAGES[0].1)
+        .map(|(_, label)| getnotic_i18n::tr(label))
+        .unwrap_or_else(|| getnotic_i18n::tr(LANGUAGES[0].1))
 }
 
 impl MeetingsPage {
@@ -272,7 +272,10 @@ impl MeetingsPage {
                     }
                     Err(err) => {
                         let err: getnotic_ai::getnotic_summary::ApiError = err;
-                        this.manual.error = Some(format!("模板加载失败：{}", err.message));
+                        this.manual.error = Some(getnotic_i18n::format(
+                            "Template loading failed: {0}",
+                            &[("0", err.message)],
+                        ));
                     }
                 }
                 cx.notify();
@@ -314,7 +317,12 @@ impl MeetingsPage {
                         let groups = this.manual.groups.clone();
                         this.load_template_icons(&templates, &groups, cx);
                     }
-                    Err(err) => this.manual.error = Some(format!("模板加载失败：{}", err.message)),
+                    Err(err) => {
+                        this.manual.error = Some(getnotic_i18n::format(
+                            "Template loading failed: {0}",
+                            &[("0", err.message)],
+                        ))
+                    }
                 }
                 cx.notify();
             });
@@ -329,12 +337,15 @@ impl MeetingsPage {
         let (Some(id), Some(template), Some(client)) =
             (self.manual.meeting.clone(), self.manual.template, client())
         else {
-            self.manual.error = Some("没有可用的总结模板".into());
+            self.manual.error =
+                Some(getnotic_i18n::tr("No summary templates are available").into());
             cx.notify();
             return false;
         };
         if matches!(self.official.summary, Load::Loading) {
-            self.manual.error = Some("自动总结正在生成，请稍候".into());
+            self.manual.error = Some(
+                getnotic_i18n::tr("The automatic summary is still generating. Please wait.").into(),
+            );
             cx.notify();
             return false;
         }
@@ -442,9 +453,9 @@ impl MeetingsPage {
     /// ⋯ menu label: 重新生成总结 once the meeting has a summary.
     pub(super) fn summary_menu_label(&self) -> &'static str {
         if matches!(self.official.summary, Load::Ready(_)) {
-            "重新生成总结…"
+            getnotic_i18n::tr("Regenerate summary\u{2026}")
         } else {
-            "生成总结…"
+            getnotic_i18n::tr("Generate summary\u{2026}")
         }
     }
 
@@ -517,16 +528,16 @@ fn open_template_dialog(page: Entity<MeetingsPage>, window: &mut Window, cx: &mu
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(e.text)
                                 .child(if has_summary {
-                                    "选择重新生成模板"
+                                    getnotic_i18n::tr("Choose a template to regenerate the summary")
                                 } else {
-                                    "选择总结模板"
+                                    getnotic_i18n::tr("Choose a summary template")
                                 }),
                         )
                         .child(div().text_size(px(12.)).text_color(e.muted).child(
                             if has_summary {
-                                "选择模板和语言后，系统会基于当前转录重新生成总结。"
+                                getnotic_i18n::tr("Choose a template and language to regenerate the summary from this transcript.")
                             } else {
-                                "选择模板和语言后，系统会基于当前转录生成总结。"
+                                getnotic_i18n::tr("Choose a template and language to generate a summary from this transcript.")
                             },
                         )),
                 );
@@ -545,7 +556,7 @@ fn open_template_dialog(page: Entity<MeetingsPage>, window: &mut Window, cx: &mu
                 let selected = Some(id) == group;
                 let page = page.clone();
                 let name = if g.name.trim().is_empty() {
-                    "未命名".to_string()
+                    getnotic_i18n::tr("Untitled").to_string()
                 } else {
                     g.name.clone()
                 };
@@ -580,7 +591,7 @@ fn open_template_dialog(page: Entity<MeetingsPage>, window: &mut Window, cx: &mu
                 .py(px(32.))
                 .text_size(px(12.))
                 .text_color(e.muted)
-                .child("正在加载模板...")
+                .child(getnotic_i18n::tr("Loading templates\u{2026}"))
                 .into_any_element()
         } else if templates
             .iter()
@@ -590,7 +601,7 @@ fn open_template_dialog(page: Entity<MeetingsPage>, window: &mut Window, cx: &mu
                 .py(px(32.))
                 .text_size(px(12.))
                 .text_color(e.muted)
-                .child(error.clone().unwrap_or_else(|| "暂无可用模板".into()))
+                .child(error.clone().unwrap_or_else(|| getnotic_i18n::tr("No templates available").into()))
                 .into_any_element()
         } else {
             h_flex()
@@ -605,7 +616,7 @@ fn open_template_dialog(page: Entity<MeetingsPage>, window: &mut Window, cx: &mu
                             let selected = Some(id) == template;
                             let page = page.clone();
                             let name = if t.name.trim().is_empty() {
-                                "未命名模板".to_string()
+                                getnotic_i18n::tr("Untitled template").to_string()
                             } else {
                                 t.name.clone()
                             };
@@ -723,11 +734,11 @@ fn open_template_dialog(page: Entity<MeetingsPage>, window: &mut Window, cx: &mu
             .primary()
             .icon(Icon::new(Ico::Sparkles))
             .label(if busy {
-                "生成中，预计1-2分钟"
+                getnotic_i18n::tr("Generating, about 1\u{2013}2 minutes")
             } else if has_summary {
-                "重新生成总结"
+                getnotic_i18n::tr("Regenerate summary")
             } else {
-                "生成总结"
+                getnotic_i18n::tr("Generate summary")
             })
             .disabled(busy || loading || template.is_none())
             .on_click(move |_, window, cx| {
@@ -776,7 +787,7 @@ fn open_template_dialog(page: Entity<MeetingsPage>, window: &mut Window, cx: &mu
                         div()
                             .text_size(px(12.))
                             .text_color(e.muted)
-                            .child("总结语言"),
+                            .child(getnotic_i18n::tr("Summary language")),
                     )
                     .child(language_button)
                     .child(div().flex_1())

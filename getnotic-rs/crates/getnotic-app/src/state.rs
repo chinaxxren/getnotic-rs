@@ -229,7 +229,10 @@ impl AppData {
             return;
         }
         if let Err(err) = crate::bridge::complete_getnotic_login("", "") {
-            self.show_error(format!("无法登出：{err:#}"), cx);
+            self.show_error(
+                getnotic_i18n::format("Could not log out: {err}", &[("err", format!("{err:#}"))]),
+                cx,
+            );
             return;
         }
         self.auth_state = AuthState::LoggedOut;
@@ -564,7 +567,13 @@ impl AppData {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let Err(err) = result {
-                    this.show_error(format!("无法修改会议名称：{err:#}"), cx);
+                    this.show_error(
+                        getnotic_i18n::format(
+                            "Could not rename meeting: {err}",
+                            &[("err", format!("{err:#}"))],
+                        ),
+                        cx,
+                    );
                 }
                 this.reload(cx);
             });

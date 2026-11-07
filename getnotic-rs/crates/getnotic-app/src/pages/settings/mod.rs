@@ -49,7 +49,9 @@ fn category_subtitle(category: SettingsCategory) -> &'static str {
         SettingsCategory::Meetings => {
             getnotic_i18n::tr("Meeting capture, detection, processing, and summaries.")
         }
-        SettingsCategory::Models => "选择转录、思考和搜索使用的模型。",
+        SettingsCategory::Models => {
+            getnotic_i18n::tr("Choose models for transcription, thinking, and search.")
+        }
         SettingsCategory::Privacy => {
             getnotic_i18n::tr("Control retention, exclusions, and remote processing.")
         }

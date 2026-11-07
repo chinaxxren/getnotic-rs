@@ -154,14 +154,16 @@ pub const SEGMENTED_HEIGHT: gpui_kit::Pixels = metric::CONTROL_HEIGHT;
 pub const DETAIL_TABS_WIDTH: gpui_kit::Pixels = px(520.);
 
 /// The meeting detail tabs; a divider follows 转录和翻译.
-pub const DETAIL_TABS: [(&str, Ico); 6] = [
-    ("转录", Ico::MessageSquare),
-    ("翻译", Ico::Languages),
-    ("转录和翻译", Ico::Layers),
-    ("手动笔记", Ico::PenLine),
-    ("笔记总结", Ico::FileText),
-    ("思维导图", Ico::Network),
-];
+pub fn detail_tabs() -> [(&'static str, Ico); 6] {
+    [
+        (getnotic_i18n::tr("Transcript"), Ico::MessageSquare),
+        (getnotic_i18n::tr("Translation"), Ico::Languages),
+        (getnotic_i18n::tr("Transcript and translation"), Ico::Layers),
+        (getnotic_i18n::tr("Manual notes"), Ico::PenLine),
+        (getnotic_i18n::tr("Summary"), Ico::FileText),
+        (getnotic_i18n::tr("Mind map"), Ico::Network),
+    ]
+}
 
 /// EchoMind's segmented control, with the active tab on an elevated surface.
 pub fn segmented(
@@ -247,7 +249,10 @@ pub fn utilities(data: &Entity<AppData>, show_recording_panel: bool, cx: &App) -
                             getnotic_platform::toggle_recording_panel();
                         } else {
                             island.update(cx, |data, cx| {
-                                data.show_message("请先开始实时转录", cx);
+                                data.show_message(
+                                    getnotic_i18n::tr("Start live transcription first"),
+                                    cx,
+                                );
                             });
                         }
                     },

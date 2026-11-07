@@ -2,10 +2,10 @@
 //! meeting page loads them (`useMeetingSummaryGenerate.ts`,
 //! `useMeetingSummaryMarkdown.ts`, `MeetingRightMindmapTab.tsx`).
 //!
-//! After a live recording the server writes the summary in the background:
-//! the latest `auto` job is looked up (404 while it is not created yet), then
-//! polled once a second until it succeeds or fails, and the Markdown is
-//! downloaded. The mind map is read, or generated from the summary when none
+//! After a live recording with account auto-summary enabled, the latest `auto`
+//! job is looked up (404 while it is not created yet), polled until terminal,
+//! and the Markdown is downloaded. Other detail opens load existing Markdown
+//! directly. The mind map is read, or generated from the summary when none
 //! exists yet. Every JSON response is `{success, message, data}`.
 
 use std::fs::File;
@@ -163,6 +163,11 @@ impl SummaryJob {
 struct MindmapData {
     #[serde(default)]
     mindmap_markdown: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct UserSettings {
+    auto_summary_enabled: Option<bool>,
 }
 
 /// A template group (`SummaryGroupItem`): 课堂, 会议, recently used…
@@ -640,6 +645,30 @@ impl SummaryClient {
         ))
     }
 
+    /// Whether the account creates a summary automatically after recording.
+    pub fn auto_summary_enabled(&self) -> Result<bool, ApiError> {
+        self.get_json::<UserSettings>("/api2/user/settings")
+            .map(|settings| settings.auto_summary_enabled.unwrap_or(true))
+    }
+
+    pub fn set_auto_summary_enabled(&self, enabled: bool) -> Result<bool, ApiError> {
+        let response = self
+            .agent
+            .patch(&self.url("/api2/user/settings"))
+            .header("Authorization", format!("Bearer {}", self.token))
+            .send_json(serde_json::json!({ "auto_summary_enabled": enabled }))
+            .map_err(http_error)?;
+        let text = response
+            .into_body()
+            .read_to_string()
+            .map_err(|e| ApiError {
+                status: None,
+                message: e.to_string(),
+            })?;
+        envelope_data::<UserSettings>(&text)
+            .map(|settings| settings.auto_summary_enabled.unwrap_or(enabled))
+    }
+
     pub fn job(&self, job_id: &str) -> Result<SummaryJob, ApiError> {
         self.get_json(&format!(
             "/api2/summaries/summary/jobs/{}",
@@ -730,6 +759,11 @@ impl SummaryClient {
             Ok(None) => SummaryState::None,
             Err(err) => SummaryState::Failed(err.message),
         }
+    }
+
+    /// Loads an existing summary without waiting for an automatic job.
+    pub fn load_summary(&self, meeting_id: &str) -> SummaryState {
+        self.downloaded(meeting_id)
     }
 
     /// The saved mind map; `None` when it was not generated yet (404).
@@ -1090,6 +1124,22 @@ pub fn parse_mindmap(markdown: &str) -> Result<MindmapNode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_auto_summary_setting_defaults_to_web_default() {
+        assert_eq!(
+            serde_json::from_str::<UserSettings>("{}")
+                .unwrap()
+                .auto_summary_enabled,
+            None
+        );
+        assert_eq!(
+            serde_json::from_str::<UserSettings>(r#"{"auto_summary_enabled":false}"#)
+                .unwrap()
+                .auto_summary_enabled,
+            Some(false)
+        );
+    }
 
     #[test]
     fn local_server_addresses_bypass_environment_proxy() {

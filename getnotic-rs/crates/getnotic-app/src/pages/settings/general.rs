@@ -139,30 +139,103 @@ impl SettingsPage {
         // still streams with the current login.
         let recording = self.data.read(cx).recording.is_active();
         let logout_data = self.data.clone();
-        let account = Section::new("GetNotic 账号").row(
-            "settings.getnoticLogout",
-            settings_row::row(
-                "settings.getnoticLogout",
-                "登出",
-                Some(
-                    if recording {
-                        "录音进行中，结束录音后才能登出。"
-                    } else {
-                        "删除此电脑上保存的登录信息，并返回扫码登录。会议记录保留在本机。"
-                    }
-                    .into(),
-                ),
-                Button::new("settings-getnotic-logout")
-                    .outline()
-                    .small()
-                    .label("登出")
-                    .disabled(recording)
-                    .on_click(move |_, _, cx| logout_data.update(cx, |data, cx| data.log_out(cx)))
-                    .into_any_element(),
-                false,
-                cx,
+        let (
+            auto_summary_enabled,
+            auto_summary_loading,
+            auto_summary_saving,
+            auto_summary_error,
+            logged_in,
+        ) = {
+            let data = self.data.read(cx);
+            (
+                data.official_auto_summary_enabled,
+                data.official_auto_summary_loading,
+                data.official_auto_summary_saving,
+                data.official_auto_summary_error.clone(),
+                matches!(data.auth_state, crate::state::AuthState::LoggedIn),
+            )
+        };
+        let auto_summary_data = self.data.clone();
+        let mut auto_summary_control = h_flex().gap(px(8.)).items_center().child(
+            settings_row::switch(
+                "settings.officialAutoSummary",
+                auto_summary_enabled.unwrap_or(false),
+                move |enabled, _, cx| {
+                    auto_summary_data.update(cx, |data, cx| {
+                        data.set_official_auto_summary_enabled(enabled, cx)
+                    })
+                },
+            )
+            .disabled(
+                !logged_in
+                    || auto_summary_loading
+                    || auto_summary_saving
+                    || auto_summary_enabled.is_none(),
             ),
         );
+        if auto_summary_error.is_some() && logged_in {
+            let retry_data = self.data.clone();
+            auto_summary_control = auto_summary_control.child(
+                Button::new("settings-retry-official-auto-summary")
+                    .outline()
+                    .small()
+                    .label(getnotic_i18n::tr("Retry"))
+                    .on_click(move |_, _, cx| {
+                        retry_data.update(cx, |data, cx| {
+                            data.retry_load_official_auto_summary_setting(cx)
+                        })
+                    }),
+            );
+        }
+        let auto_summary_help = if !logged_in {
+            getnotic_i18n::tr("Sign in to manage this GetNotic account setting.").into()
+        } else if auto_summary_loading {
+            getnotic_i18n::tr("Loading account settings…").into()
+        } else if auto_summary_saving {
+            getnotic_i18n::tr("Saving account settings…").into()
+        } else if let Some(error) = auto_summary_error {
+            format!("{}: {error}", getnotic_i18n::tr("Account setting error")).into()
+        } else {
+            getnotic_i18n::tr("Controls automatic summaries for official meetings.").into()
+        };
+        let account = Section::new("GetNotic 账号")
+            .row(
+                "settings.officialAutoSummary",
+                settings_row::row(
+                    "settings.officialAutoSummary",
+                    getnotic_i18n::tr("Automatically summarize official meetings"),
+                    Some(auto_summary_help),
+                    auto_summary_control,
+                    self.is_focused("settings.officialAutoSummary"),
+                    cx,
+                ),
+            )
+            .row(
+                "settings.getnoticLogout",
+                settings_row::row(
+                    "settings.getnoticLogout",
+                    "登出",
+                    Some(
+                        if recording {
+                            "录音进行中，结束录音后才能登出。"
+                        } else {
+                            "删除此电脑上保存的登录信息，并返回扫码登录。会议记录保留在本机。"
+                        }
+                        .into(),
+                    ),
+                    Button::new("settings-getnotic-logout")
+                        .outline()
+                        .small()
+                        .label("登出")
+                        .disabled(recording)
+                        .on_click(move |_, _, cx| {
+                            logout_data.update(cx, |data, cx| data.log_out(cx))
+                        })
+                        .into_any_element(),
+                    false,
+                    cx,
+                ),
+            );
 
         vec![general, appearance, updates, account]
     }

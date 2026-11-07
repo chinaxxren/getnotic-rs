@@ -67,6 +67,13 @@ pub const ENTRIES: &[Entry] = &[
         value: |s| on_off(s.run_in_tray),
     },
     Entry {
+        id: "settings.officialAutoSummary",
+        title: "Automatically summarize official meetings",
+        category: General,
+        aliases: "automatic summary cloud GetNotic account meeting",
+        value: |_| getnotic_i18n::tr("GetNotic account setting").into(),
+    },
+    Entry {
         id: "settings.appTheme",
         title: "Theme",
         category: General,
@@ -159,7 +166,7 @@ pub const ENTRIES: &[Entry] = &[
     },
     Entry {
         id: "settings.autoSummarize",
-        title: "Summarize automatically after transcription",
+        title: "Automatically summarize local meetings",
         category: Meetings,
         aliases: "summary notes processing",
         value: |s| on_off(s.auto_summarize),

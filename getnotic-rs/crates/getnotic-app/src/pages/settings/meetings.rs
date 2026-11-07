@@ -240,7 +240,7 @@ impl SettingsPage {
                 "settings.autoSummarize",
                 self.toggle(
                     "settings.autoSummarize",
-                    getnotic_i18n::tr("Summarize automatically after transcription"),
+                    getnotic_i18n::tr("Automatically summarize local meetings"),
                     None,
                     settings.auto_summarize,
                     |s, v| s.auto_summarize = v,

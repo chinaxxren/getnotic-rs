@@ -135,6 +135,14 @@ pub struct AppData {
     pub section: Section,
     pub settings_category: SettingsCategory,
     pub meeting_focus: Option<MeetingFocus>,
+    pub official_auto_summary_enabled: Option<bool>,
+    pub official_auto_summary_loading: bool,
+    pub official_auto_summary_saving: bool,
+    pub official_auto_summary_error: Option<String>,
+    official_auto_summary_loaded: bool,
+    /// The meeting just stopped recording and may have a server auto-summary
+    /// job to wait for when its detail opens.
+    pub auto_summary_expected_meeting: Option<Uuid>,
     /// Set by the sidebar's 会议记录: Meetings returns to its list.
     pub meeting_list_requested: bool,
     pub recording: RecordingState,
@@ -209,6 +217,8 @@ impl Global for AppHandle {}
 impl AppData {
     pub fn mark_logged_in(&mut self, cx: &mut Context<Self>) {
         self.auth_state = AuthState::LoggedIn;
+        self.official_auto_summary_loaded = false;
+        self.load_official_auto_summary_setting(cx);
         cx.notify();
     }
 
@@ -224,6 +234,11 @@ impl AppData {
         }
         self.auth_state = AuthState::LoggedOut;
         self.login_generation += 1;
+        self.official_auto_summary_enabled = None;
+        self.official_auto_summary_loading = false;
+        self.official_auto_summary_saving = false;
+        self.official_auto_summary_loaded = false;
+        self.official_auto_summary_error = None;
         cx.notify();
     }
 
@@ -248,6 +263,12 @@ impl AppData {
             section: Section::Meetings,
             settings_category: SettingsCategory::General,
             meeting_focus: None,
+            official_auto_summary_enabled: None,
+            official_auto_summary_loading: false,
+            official_auto_summary_saving: false,
+            official_auto_summary_error: None,
+            official_auto_summary_loaded: false,
+            auto_summary_expected_meeting: None,
             meeting_list_requested: false,
             recording: RecordingState::Idle,
             recording_audio_source: getnotic_engine::AudioSource::Microphone,
@@ -334,6 +355,7 @@ impl AppData {
     }
 
     pub fn reload_and_open_meeting(&mut self, meeting_id: Uuid, cx: &mut Context<Self>) {
+        self.auto_summary_expected_meeting = Some(meeting_id);
         let library = self.library.clone();
         cx.spawn(async move |this, cx| {
             let loaded = cx
@@ -583,6 +605,93 @@ impl AppData {
     }
 
     // -------------------------------------------------------------- settings
+
+    pub fn load_official_auto_summary_setting(&mut self, cx: &mut Context<Self>) {
+        if self.official_auto_summary_loaded || self.official_auto_summary_loading {
+            return;
+        }
+        let Some(token) = getnotic_engine::secrets::getnotic_token() else {
+            return;
+        };
+        self.official_auto_summary_loaded = true;
+        self.official_auto_summary_loading = true;
+        self.official_auto_summary_error = None;
+        let login_generation = self.login_generation;
+        let base = getnotic_core::config::Config::global().base_url();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    getnotic_ai::getnotic_summary::SummaryClient::new(&base, &token)
+                        .auto_summary_enabled()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.auth_state != AuthState::LoggedIn
+                    || this.login_generation != login_generation
+                {
+                    return;
+                }
+                this.official_auto_summary_loading = false;
+                match result {
+                    Ok(enabled) => this.official_auto_summary_enabled = Some(enabled),
+                    Err(err) => {
+                        log::warn!("could not load official auto-summary setting: {err}");
+                        this.official_auto_summary_error = Some(err.message);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn retry_load_official_auto_summary_setting(&mut self, cx: &mut Context<Self>) {
+        self.official_auto_summary_loaded = false;
+        self.load_official_auto_summary_setting(cx);
+    }
+
+    pub fn set_official_auto_summary_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let Some(previous) = self.official_auto_summary_enabled else {
+            return;
+        };
+        if self.official_auto_summary_saving || previous == enabled {
+            return;
+        }
+        let Some(token) = getnotic_engine::secrets::getnotic_token() else {
+            return;
+        };
+        self.official_auto_summary_enabled = Some(enabled);
+        self.official_auto_summary_saving = true;
+        self.official_auto_summary_error = None;
+        let login_generation = self.login_generation;
+        let base = getnotic_core::config::Config::global().base_url();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    getnotic_ai::getnotic_summary::SummaryClient::new(&base, &token)
+                        .set_auto_summary_enabled(enabled)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.login_generation != login_generation {
+                    return;
+                }
+                this.official_auto_summary_saving = false;
+                match result {
+                    Ok(value) => this.official_auto_summary_enabled = Some(value),
+                    Err(err) => {
+                        this.official_auto_summary_enabled = Some(previous);
+                        log::warn!("could not save official auto-summary setting: {err}");
+                        this.official_auto_summary_error = Some(err.message);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
 
     /// Applies a settings change and saves it in the background.
     pub fn update_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {

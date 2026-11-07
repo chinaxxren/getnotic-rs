@@ -15,6 +15,10 @@ use uuid::Uuid;
 
 use super::MeetingsPage;
 
+fn should_wait_for_auto_summary(opened_after_recording: bool, enabled: bool) -> bool {
+    opened_after_recording && enabled
+}
+
 fn cache_transcript(path: &Path, items: &[TranscriptItem]) -> anyhow::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -63,6 +67,23 @@ impl MeetingsPage {
             self.update_find_matches();
             return;
         };
+        let (just_stopped, wait_for_auto_summary) = self.data.update(cx, |data, _| {
+            if data.auto_summary_expected_meeting == Some(meeting.id) {
+                data.auto_summary_expected_meeting = None;
+                (
+                    true,
+                    should_wait_for_auto_summary(
+                        true,
+                        data.official_auto_summary_enabled.unwrap_or(false),
+                    ),
+                )
+            } else {
+                (false, false)
+            }
+        });
+        if just_stopped && self.official.meeting == Some(meeting.id) {
+            self.official = Official::default();
+        }
         if self.official.meeting == Some(meeting.id) {
             return;
         }
@@ -177,7 +198,13 @@ impl MeetingsPage {
             let client = SummaryClient::new(&base, &token);
             let summary = {
                 let (client, id) = (client.clone(), id.clone());
-                cx.background_executor().spawn(async move { client.wait_for_summary(&id, || {}) }).await
+                cx.background_executor().spawn(async move {
+                    if wait_for_auto_summary {
+                        client.wait_for_summary(&id, || {})
+                    } else {
+                        client.load_summary(&id)
+                    }
+                }).await
             };
             let has_summary = matches!(summary, SummaryState::Ready(_));
             log::info!("official meeting detail: summary request completed local={local} ready={has_summary}");
@@ -273,6 +300,13 @@ impl MeetingsPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_auto_opened_meetings_with_the_setting_enabled_wait_for_a_job() {
+        assert!(should_wait_for_auto_summary(true, true));
+        assert!(!should_wait_for_auto_summary(true, false));
+        assert!(!should_wait_for_auto_summary(false, true));
+    }
 
     #[test]
     fn transcript_cache_creates_missing_parent_directories() {

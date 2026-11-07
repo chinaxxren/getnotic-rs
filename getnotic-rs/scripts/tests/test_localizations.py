@@ -123,6 +123,21 @@ def source_keys():
     return keys
 
 
+def settings_source_keys():
+    keys = set()
+    paths = list((APP / 'pages/settings').rglob('*.rs'))
+    calls = re.compile(r'(?:getnotic_i18n::(?:tr|format)|crate::i18n::placeholder)\s*\(')
+    for path in paths:
+        source = path.read_text().split("#[cfg(test)]")[0]
+        for call in calls.finditer(source):
+            keys.update(strings(first_argument(source, call.end())))
+    catalog = (APP / 'pages/settings/catalog.rs').read_text().split("#[cfg(test)]")[0]
+    keys.update(json.loads(value) for value in re.findall(r'title:\s*("(?:[^"\\]|\\.)*")', catalog))
+    category = catalog.split('fn category_key', 1)[1]
+    keys.update(json.loads(value) for value in re.findall(r'=>\s*("(?:[^"\\]|\\.)*")', category))
+    return keys
+
+
 class LocalizationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -139,6 +154,17 @@ class LocalizationTests(unittest.TestCase):
 
     def test_app_lookup_keys_are_translated(self):
         self.assertTrue(sync.OUTPUT.exists())
+
+    def test_theme_settings_are_translated_in_simplified_chinese(self):
+        catalog = json.loads((ROOT / "getnotic-rs/localizations/zh-Hans.json").read_text())
+        self.assertEqual(catalog["Theme"], "主题")
+        self.assertEqual(catalog["Light"], "浅色")
+        self.assertEqual(catalog["Dark"], "深色")
+        self.assertEqual(catalog["Match System"], "跟随系统")
+
+    def test_settings_lookup_keys_exist_in_simplified_chinese(self):
+        catalog = json.loads((ROOT / "getnotic-rs/localizations/zh-Hans.json").read_text())
+        self.assertFalse(settings_source_keys() - catalog.keys())
 
     def test_keyboard_hints_cannot_translate_key_names_as_ordinary_words(self):
         with tempfile.TemporaryDirectory() as temporary:

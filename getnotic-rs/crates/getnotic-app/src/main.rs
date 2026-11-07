@@ -244,6 +244,7 @@ fn main() {
                 });
             }
             cx.set_global(AppHandle(data.clone()));
+            data.update(cx, |data, cx| data.load_official_auto_summary_setting(cx));
             bind_actions(cx);
             if let Err(err) = bridge::start(&data, cx) {
                 log::error!("the background engine could not start: {err:#}");

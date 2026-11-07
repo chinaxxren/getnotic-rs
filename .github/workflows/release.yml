@@ -27,7 +27,7 @@ jobs:
         include:
           - runner: macos-15
             arch: arm64
-          - runner: macos-13
+          - runner: macos-15-intel
             arch: x86_64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
@@ -47,7 +47,7 @@ jobs:
             exit 1
           fi
 
-      - name: Import the Developer ID certificate
+      - name: Import the available signing certificate
         id: signing
         env:
           MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
@@ -72,7 +72,12 @@ jobs:
             identities=$(security find-identity -v -p codesigning "$keychain" || true)
             identity=$(printf '%s\n' "$identities" | sed -nE 's/^.*"([^"]+)".*$/\1/p' \
               | awk '/^Developer ID Application:/ { print; exit }')
-            [[ -n "$identity" ]] && notarize=true
+            if [[ -n "$identity" ]]; then
+              notarize=true
+            else
+              identity=$(printf '%s\n' "$identities" | sed -nE 's/^.*"([^"]+)".*$/\1/p' \
+                | awk '/^Apple Development:/ { print; exit }')
+            fi
           fi
           if [[ -z "$identity" ]]; then
             echo "::warning::No usable signing identity; building an unsigned macOS app for manual Gatekeeper approval" >&2

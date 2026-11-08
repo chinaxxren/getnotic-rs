@@ -23,7 +23,7 @@ pub(super) fn probe_for(desktop: &Desktop) -> Option<Box<dyn IdleProbe>> {
                 Ok(Box::new(ScreenSaverIdle::connect()?))
             }]
         }
-        Desktop::Headless | Desktop::Windows => Vec::new(),
+        Desktop::Headless | Desktop::Windows | Desktop::MacOS => Vec::new(),
     };
     for attempt in attempts {
         match attempt() {

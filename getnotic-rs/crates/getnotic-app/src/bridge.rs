@@ -88,7 +88,6 @@ pub fn handle_request(event: &AppEvent, cx: &mut App) -> bool {
         AppEvent::DownloadModel(id) => Command::DownloadModel(id.clone()),
         AppEvent::CancelDownload(id) => Command::CancelDownload(id.clone()),
         AppEvent::DeleteModel(id) => Command::DeleteModel(id.clone()),
-        AppEvent::PrepareModels => Command::PrepareModels,
         AppEvent::LivePreview(command) => Command::LivePreview(*command),
         AppEvent::SettingsChanged => {
             let settings = AppData::global(cx).read(cx).settings.clone();
@@ -221,7 +220,6 @@ fn apply(data: &mut AppData, event: EngineEvent, cx: &mut Context<AppData>) {
                 transcription_ready: status.transcription_ready,
                 think_ready: status.think_ready,
                 embeddings_ready: status.embeddings_ready,
-                screen_text_ready: status.screen_text_ready,
                 runtime_backend: status.runtime_backend.map(SharedString::from),
                 runtime_needs_check: status.runtime_needs_check,
                 runtime_storage: status.runtime_storage,
@@ -262,7 +260,6 @@ fn apply(data: &mut AppData, event: EngineEvent, cx: &mut Context<AppData>) {
             }
             data.live_preview = preview;
         }
-        EngineEvent::Screen(status) => data.screen = status,
     }
     cx.notify();
 }

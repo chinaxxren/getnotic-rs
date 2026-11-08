@@ -265,7 +265,6 @@ fn dispatch(shared: Arc<Shared>, receiver: Receiver<Command>) {
                     }
                 }
             },
-            Command::CaptureScreenNow => shared.message("Screen capture is disabled."),
             Command::Shutdown => break,
         }
     }

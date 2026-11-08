@@ -235,8 +235,8 @@ signature and each package's. Your edits to those files survive upgrades; add `E
 openSUSE's zypper doesn't read `/etc/yum.repos.d`, so there the `.rpm` is told about updates like the Arch
 package.
 
-On first launch GetNotic asks what to remember and downloads the models you choose: about 4 GB for the
-default transcription, Think and search models.
+On first launch GetNotic asks you to choose Chinese or English and offers a microphone and system-audio
+check. Choose and download transcription, summary, and semantic-search models later in Settings → Models.
 
 Your library lives in `~/.local/share/GetNotic` on Linux and `%LOCALAPPDATA%\GetNotic` on Windows.
 Set `GETNOTIC_STORAGE_ROOT` or pass `--getnotic-storage-root <dir>` to use another folder. Logs are in
@@ -314,12 +314,17 @@ continue to use the framework's native renderer.
 crates/
 ├── getnotic-i18n      Embedded shared interface catalogs, language matching and formatting
 ├── getnotic-core      Meeting library format, SQLite search, settings and transcript storage
+├── getnotic-document-core    Quiet.md-compatible document model, DocxXML, editing core and library
+├── getnotic-document-editor  Quiet.md editor adapted to GetNotic's pinned GPUI stack
 ├── getnotic-audio     Microphone + system audio capture, playback, waveforms
 ├── getnotic-speech    sherpa-onnx transcription, voice activity detection, speaker separation
 ├── getnotic-engine    Background work: recording, real-time transcript and processing queue,
 ├── getnotic-cli       Read-only CLI and stdio MCP server
 └── getnotic-app       The GPUI app
 ```
+
+The document editor's architecture and Quiet.md upstream sync workflow are documented in
+[Document module integration and sync](docs/document-editor-integration-plan.md).
 
 The application keeps meeting audio and transcripts local by default. Remote inference requires an explicit
 provider configuration and user approval.

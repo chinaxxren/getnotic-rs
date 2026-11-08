@@ -165,7 +165,6 @@
 		AE8BF45738F3A7FBA5ECFA15 /* actions.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = actions.rs; sourceTree = "<group>"; };
 		AEA85359944202284139A040 /* tests.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = tests.rs; sourceTree = "<group>"; };
 		AF66D4F15C47022EC23D45E7 /* installed_apps.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = installed_apps.rs; sourceTree = "<group>"; };
-		AF9A0F24520D9433896BDB10 /* getnotic.svg */ = {isa = PBXFileReference; lastKnownFileType = text; path = getnotic.svg; sourceTree = "<group>"; };
 		B00DF5D91340F0F091347BA0 /* getnotic-24.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "getnotic-24.png"; sourceTree = "<group>"; };
 		B011FF68DD9F2CD83E2B158A /* catalog.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = catalog.rs; sourceTree = "<group>"; };
 		B215DE9A572AA3AA45CA873B /* upcoming_tests.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = upcoming_tests.rs; sourceTree = "<group>"; };
@@ -508,7 +507,6 @@
 		371DAA791A091089D5E49DF9 /* icons */ = {
 			isa = PBXGroup;
 			children = (
-				AF9A0F24520D9433896BDB10 /* getnotic.svg */,
 			);
 			path = icons;
 			sourceTree = "<group>";

@@ -45,11 +45,8 @@ pub struct TrayMenuState {
     pub recording: bool,
     /// "MM:SS" while recording.
     pub timer: Option<String>,
-    /// Second status line: the meeting title, "Zoom detected — ready",
-    /// "Manual recording only", …
+    /// Second status line: the active meeting title.
     pub subtitle: String,
-    /// Screen context is on: offer "Capture Screen Now".
-    pub screen_capture: bool,
     /// A newer GetNotic is on offer.
     pub update: Option<TrayUpdate>,
 }
@@ -80,7 +77,6 @@ pub mod item_ids {
     pub const STOP_RECORDING: &str = "stop-recording";
     pub const OPEN: &str = "open";
     pub const SETTINGS: &str = "settings";
-    pub const CAPTURE_SCREEN: &str = "capture-screen";
     pub const INSTALL_UPDATE: &str = "install-update";
     pub const DOWNLOAD_UPDATE: &str = "download-update";
     pub const SHOW_UPDATE: &str = "show-update";
@@ -88,8 +84,7 @@ pub mod item_ids {
 }
 
 /// The macOS menu bar extra as a menu: Show Main Window,
-/// Record Now / Stop Recording, Settings, Capture Screen Now while
-/// screen context is on, the update on offer, Quit.
+/// Record Now / Stop Recording, Settings, the update on offer, Quit.
 pub fn standard_items(state: &TrayMenuState) -> Vec<TrayItem> {
     use getnotic_i18n::tr;
     use item_ids::*;
@@ -105,9 +100,6 @@ pub fn standard_items(state: &TrayMenuState) -> Vec<TrayItem> {
     });
     items.push(TrayItem::Separator);
     items.push(TrayItem::action(SETTINGS, tr("Settings")));
-    if state.screen_capture {
-        items.push(TrayItem::action(CAPTURE_SCREEN, tr("Capture Screen Now")));
-    }
     items.push(TrayItem::Separator);
     if let Some(update) = &state.update {
         let version = [("version", update.version.clone())];
@@ -718,7 +710,6 @@ mod tests {
             recording: true,
             timer: Some("12:04".into()),
             subtitle: "Weekly sync".into(),
-            screen_capture: true,
             ..Default::default()
         });
         assert!(live.contains(&TrayItem::action(
@@ -729,18 +720,6 @@ mod tests {
             live[0],
             TrayItem::action(item_ids::OPEN, getnotic_i18n::tr("Show Main Window"))
         );
-        assert!(live.contains(&TrayItem::action(
-            item_ids::CAPTURE_SCREEN,
-            getnotic_i18n::tr("Capture Screen Now")
-        )));
-        let capturing = standard_items(&TrayMenuState {
-            screen_capture: true,
-            ..Default::default()
-        });
-        assert!(capturing.contains(&TrayItem::action(
-            item_ids::CAPTURE_SCREEN,
-            getnotic_i18n::tr("Capture Screen Now")
-        )));
     }
 
     #[test]

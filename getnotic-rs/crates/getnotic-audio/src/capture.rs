@@ -13,7 +13,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
 use parking_lot::Mutex;
 
-use crate::track::ChunkSink;
+use crate::track::{ChunkSink, TrackState};
 
 const STREAM_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -101,6 +101,40 @@ pub fn input_devices() -> Vec<AudioDevice> {
     devices.sort_by_key(|d| !d.is_default);
     devices.dedup_by(|a, b| a.id == b.id);
     devices
+}
+
+/// Opens the configured microphone briefly; the paused sink discards its samples.
+pub fn probe_input(preferred: Option<&str>) -> Result<AudioDevice> {
+    let (device, _) = resolve_input_device(preferred)?;
+    let name = device_name(&device);
+    let id = device_id(&device).unwrap_or_default();
+    let sink = probe_sink();
+    let flags = Arc::new(StreamFlags::default());
+    let stream = open_stream(&device, false, sink, Arc::clone(&flags))?;
+    std::thread::sleep(Duration::from_millis(100));
+    drop(stream);
+    if flags.failed() {
+        anyhow::bail!(
+            "{}",
+            flags
+                .last_error()
+                .unwrap_or_else(|| "microphone stream failed".into())
+        );
+    }
+    Ok(AudioDevice {
+        id,
+        name,
+        is_default: true,
+    })
+}
+
+pub(crate) fn probe_sink() -> ChunkSink {
+    let (tx, _rx) = crossbeam_channel::bounded(1);
+    ChunkSink::new(
+        tx,
+        Arc::new(TrackState::new(std::time::Instant::now())),
+        Arc::new(AtomicBool::new(true)),
+    )
 }
 
 /// The microphone to record from: the stored id, then a device with that name,
@@ -309,5 +343,12 @@ mod tests {
         assert_eq!(mix_to_mono(&stereo, 2), vec![0.0, 0.5]);
         let ints = [i16::MAX, i16::MAX];
         assert!((mix_to_mono(&ints, 1)[0] - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn probe_sink_discards_samples() {
+        let sink = probe_sink();
+        sink.push(vec![0.5; 160], 16_000);
+        assert!(!sink.state().has_audio());
     }
 }

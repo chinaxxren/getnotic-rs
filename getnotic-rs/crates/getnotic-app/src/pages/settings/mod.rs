@@ -47,7 +47,7 @@ fn category_subtitle(category: SettingsCategory) -> &'static str {
     match category {
         SettingsCategory::General => getnotic_i18n::tr("Startup, appearance, and updates."),
         SettingsCategory::Meetings => {
-            getnotic_i18n::tr("Meeting capture, detection, processing, and summaries.")
+            getnotic_i18n::tr("Meeting recording, processing, and summaries.")
         }
         SettingsCategory::Models => {
             getnotic_i18n::tr("Choose models for transcription, thinking, and search.")

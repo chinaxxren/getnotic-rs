@@ -108,16 +108,6 @@ impl Models {
         ]
     }
 
-    /// Screen context reads text with OCR when accessibility has little.
-    pub fn screen_requirements(&self) -> Vec<String> {
-        let settings = self.shared.settings();
-        if settings.screen_context_capture_mode == getnotic_core::ScreenContextMode::ActivityOnly {
-            Vec::new()
-        } else {
-            vec![getnotic_ai::ocr::OCR_MODEL_ID.to_string()]
-        }
-    }
-
     pub fn transcription_requirements(&self) -> Vec<String> {
         let settings = self.shared.settings();
         let mut ids = configured_speech_model(&settings)
@@ -154,8 +144,7 @@ impl Models {
         if self.shared.runtime.usable_backend().is_some() {
             installed.push(RUNTIME_ID.to_string());
         }
-        let screen_text_ready = getnotic_ai::ocr::is_installed(self.shared.library.paths());
-        if screen_text_ready {
+        if getnotic_ai::ocr::is_installed(self.shared.library.paths()) {
             installed.push(getnotic_ai::ocr::OCR_MODEL_ID.to_string());
         }
         let ready = |ids: Vec<String>| ids.iter().all(|id| installed.contains(id));
@@ -163,7 +152,6 @@ impl Models {
             transcription_ready: ready(self.transcription_requirements()),
             think_ready: ready(self.think_requirements()),
             embeddings_ready: ready(self.embedding_requirements()),
-            screen_text_ready,
             runtime_backend,
             runtime_needs_check: self.shared.runtime.runtime_needs_check(),
             runtime_storage: self.shared.runtime.storage(),
@@ -178,7 +166,6 @@ impl Models {
         if self.shared.settings().semantic_search_enabled {
             ids.extend(self.embedding_requirements());
         }
-        ids.extend(self.screen_requirements());
         // Think and search both need the runtime; download it once.
         let mut seen = std::collections::HashSet::new();
         ids.retain(|id| seen.insert(id.clone()));

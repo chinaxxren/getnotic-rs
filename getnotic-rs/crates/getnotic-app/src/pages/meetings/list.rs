@@ -239,9 +239,7 @@ impl MeetingsPage {
             let (title, message) = if library_empty && self.query.is_empty() {
                 (
                     getnotic_i18n::tr("No meetings yet"),
-                    getnotic_i18n::tr(
-                        "GetNotic detects meeting apps automatically, or start a recording now.",
-                    ),
+                    getnotic_i18n::tr("Start a recording to create your first meeting."),
                 )
             } else {
                 (

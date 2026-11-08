@@ -33,6 +33,24 @@ pub(crate) struct SystemCapture {
     last_poll: Instant,
 }
 
+/// Opens the system-audio source briefly and discards every captured sample.
+pub fn probe_system_audio() -> Result<String> {
+    let flags = Arc::new(StreamFlags::default());
+    let capture = platform::Capture::start(crate::capture::probe_sink(), Arc::clone(&flags))?;
+    let device = capture.device_name();
+    std::thread::sleep(Duration::from_millis(100));
+    drop(capture);
+    if flags.failed() {
+        anyhow::bail!(
+            "{}",
+            flags
+                .last_error()
+                .unwrap_or_else(|| "system audio stream failed".into())
+        );
+    }
+    Ok(device)
+}
+
 impl SystemCapture {
     pub fn start(sink: ChunkSink, flags: Arc<StreamFlags>) -> Result<Self> {
         log::info!("audio: starting system capture backend={SYSTEM_AUDIO_BACKEND}");

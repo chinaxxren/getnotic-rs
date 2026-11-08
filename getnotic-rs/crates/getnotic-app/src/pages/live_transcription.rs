@@ -183,7 +183,7 @@ impl LiveTranscriptionPage {
 
         let primary = if recording {
             // Pauses the live transcript; the recording itself keeps running.
-            pill("live-pause", e.control, e.control_text)
+            pill("live-pause", e.control, e.control_text, e.control_border)
                 .border_1()
                 .border_color(e.control_border)
                 .child(if paused {
@@ -207,7 +207,7 @@ impl LiveTranscriptionPage {
                     this.send(command, cx);
                 }))
         } else {
-            pill("live-start", e.primary, e.primary_text)
+            pill("live-start", e.primary, e.primary_text, e.border)
                 .hover(move |style| style.bg(e.primary_hover))
                 .child(ui::icon(Ico::Play, px(14.), e.primary_text))
                 .child(getnotic_i18n::tr("Start"))
@@ -215,7 +215,7 @@ impl LiveTranscriptionPage {
                     this.data.update(cx, |data, cx| data.start_recording(cx));
                 }))
         };
-        let stop = pill("live-stop", e.primary, e.primary_text)
+        let stop = pill("live-stop", e.primary, e.primary_text, e.border)
             .hover(move |style| style.bg(e.primary_hover))
             .child(div().size(px(8.)).rounded_full().bg(e.accent))
             .child(getnotic_i18n::tr("Stop"))
@@ -846,7 +846,7 @@ impl Render for LiveTranscriptionPage {
 }
 
 /// Header control sized to match the meeting history's 新建转录 action.
-fn pill(id: &'static str, bg: Hsla, fg: Hsla) -> Stateful<Div> {
+fn pill(id: &'static str, bg: Hsla, fg: Hsla, border: Hsla) -> Stateful<Div> {
     h_flex()
         .id(id)
         .flex_none()
@@ -856,6 +856,8 @@ fn pill(id: &'static str, bg: Hsla, fg: Hsla) -> Stateful<Div> {
         .gap(px(6.))
         .items_center()
         .rounded(px(8.))
+        .border_1()
+        .border_color(border)
         .bg(bg)
         .text_color(fg)
         .text_size(ty::CONTROL)

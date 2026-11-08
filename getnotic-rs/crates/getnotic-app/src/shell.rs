@@ -13,7 +13,9 @@ use gpui_kit::{
 };
 
 use crate::auth::LoginPage;
-use crate::pages::{Page, meetings::MeetingsPage, settings::SettingsPage};
+use crate::pages::{
+    Page, documents::DocumentsPage, meetings::MeetingsPage, settings::SettingsPage,
+};
 use crate::state::{AppData, BackgroundKind, RecordingState, Section};
 use crate::theme::{LbThemeExt as _, metric, ty};
 use crate::ui::{self, Ico, echo};
@@ -21,6 +23,7 @@ use crate::ui::{self, Ico, echo};
 pub struct Workspace {
     data: Entity<AppData>,
     meetings: Entity<MeetingsPage>,
+    documents: Option<Entity<DocumentsPage>>,
     settings: Entity<SettingsPage>,
     live_transcription: Entity<crate::pages::live_transcription::LiveTranscriptionPage>,
     login: Entity<LoginPage>,
@@ -33,6 +36,7 @@ impl Workspace {
         let subscriptions = vec![cx.observe(&data, |_, _, cx| cx.notify())];
         Self {
             meetings: cx.new(|cx| MeetingsPage::new(window, cx)),
+            documents: None,
             settings: cx.new(|cx| SettingsPage::new(window, cx)),
             live_transcription: cx.new(|cx| {
                 crate::pages::live_transcription::LiveTranscriptionPage::new(
@@ -46,6 +50,20 @@ impl Workspace {
             sidebar_open: true,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub fn save_documents_before_close(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(documents) = &self.documents else {
+            return true;
+        };
+        let saved = documents.update(cx, |page, cx| page.save_before_window_close(cx));
+        if !saved {
+            self.data.update(cx, |data, cx| {
+                data.section = Section::Documents;
+                cx.notify();
+            });
+        }
+        saved
     }
 
     /// Title, leading controls, trailing controls and body of the current page.
@@ -81,6 +99,16 @@ impl Workspace {
         }
         match section {
             Section::Meetings => parts(&self.meetings, window, cx),
+            Section::Documents => {
+                if self.documents.is_none() {
+                    self.documents = Some(cx.new(|cx| DocumentsPage::new(window, cx)));
+                }
+                parts(
+                    self.documents.as_ref().expect("document page initialized"),
+                    window,
+                    cx,
+                )
+            }
             Section::LiveTranscription => parts(&self.live_transcription, window, cx),
             Section::Settings => parts(&self.settings, window, cx),
         }
@@ -90,6 +118,7 @@ impl Workspace {
     /// four fixed menu items.
     fn render_sidebar(&self, section: Section, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let e = echo::echo(cx);
+        let documents = self.documents.clone();
         let live = {
             let data = self.data.read(cx);
             data.recording.is_active() && data.live_preview.state != LivePreviewState::Paused
@@ -120,7 +149,13 @@ impl Workspace {
         };
         let navigate = |target: Section| {
             let data = self.data.clone();
+            let documents = documents.clone();
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                if target == Section::Documents
+                    && let Some(documents) = &documents
+                {
+                    documents.update(cx, |page, cx| page.show_list(cx));
+                }
                 data.update(cx, |data, cx| {
                     data.meeting_focus = None;
                     if target == Section::Meetings {
@@ -198,12 +233,22 @@ impl Workspace {
                     .child(
                         row(
                             "sidebar-meetings",
-                            Ico::ListFilter,
+                            Ico::AudioLines,
                             e.secondary,
-                            getnotic_i18n::tr("My notes"),
+                            getnotic_i18n::tr("Voice notes"),
                             section == Section::Meetings,
                         )
                         .on_click(navigate(Section::Meetings)),
+                    )
+                    .child(
+                        row(
+                            "sidebar-documents",
+                            Ico::FileText,
+                            e.secondary,
+                            getnotic_i18n::tr("Text notes"),
+                            section == Section::Documents,
+                        )
+                        .on_click(navigate(Section::Documents)),
                     )
                     .child(
                         row(

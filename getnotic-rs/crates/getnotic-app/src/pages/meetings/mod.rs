@@ -13,7 +13,7 @@ mod manual_summary;
 mod mindmap;
 pub mod model;
 mod official;
-mod pdf;
+pub(crate) mod pdf;
 mod playback;
 mod transcript;
 
@@ -1174,7 +1174,7 @@ fn directories_home() -> std::path::PathBuf {
 impl Page for MeetingsPage {
     fn title(&self, cx: &App) -> SharedString {
         let Some(meeting) = self.selected_meeting(cx) else {
-            return getnotic_i18n::tr("My notes").into();
+            return getnotic_i18n::tr("Voice notes").into();
         };
         meeting.display_title().into()
     }

@@ -22,7 +22,7 @@ mod track;
 mod wav;
 mod waveform;
 
-pub use capture::{AudioDevice, input_devices};
+pub use capture::{AudioDevice, input_devices, probe_input};
 pub use decode::{CompressedReader, TrackReader, audio_track_ids, mp4_creation_time};
 pub use import::{ImportError, ImportedAudio, MIN_IMPORT_SECONDS, import_audio};
 pub use mic_capture::MicCapture;
@@ -34,6 +34,7 @@ pub use recorder::{
 };
 pub use resample::{Resampler, resample};
 pub use splice::{SplicePart, splice_tracks};
+pub use system::probe_system_audio;
 pub use track::{normalized_level, rms};
 pub use wav::{
     SAMPLE_RATE, SampleEncoding, WavInfo, WavReader, WavWriter, duration_seconds, read_info,

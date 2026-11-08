@@ -30,12 +30,15 @@ gpui_kit::assets::icon_assets!(pub ExtraIcons, [
 /// Serves GetNotic's own files first, then the extra icons, then GPUI Kit's defaults.
 pub struct Assets;
 
-const BRAND_ICON: &[u8] = include_bytes!("../assets/icons/getnotic.svg");
+const BRAND_ICON: &[u8] = include_bytes!("../../../packaging/icons/getnotic-256.png");
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if path == "brand/getnotic.svg" {
+        if path == "brand/getnotic.png" {
             return Ok(Some(Cow::Borrowed(BRAND_ICON)));
+        }
+        if let Some(bytes) = getnotic_document_editor::assets::load_asset(path) {
+            return Ok(Some(bytes));
         }
         if let Some(bytes) = ExtraIcons.load(path)? {
             return Ok(Some(bytes));
@@ -44,7 +47,8 @@ impl AssetSource for Assets {
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        let mut items = ExtraIcons.list(path)?;
+        let mut items = getnotic_document_editor::assets::Assets.list(path)?;
+        items.extend(ExtraIcons.list(path)?);
         items.extend(gpui_kit::assets::Assets.list(path)?);
         items.sort();
         items.dedup();

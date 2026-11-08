@@ -401,6 +401,23 @@ mod tests {
     }
 
     #[test]
+    fn document_workspace_strings_are_translated() {
+        for key in [
+            "Documents",
+            "New document",
+            "Search documents…",
+            "Import document",
+            "Export Markdown",
+            "Export PDF",
+            "Select a document",
+            "Create a document to start writing.",
+        ] {
+            assert_eq!(translate("en", key), key);
+            assert_ne!(translate("zh-Hans", key), key, "missing Chinese: {key}");
+        }
+    }
+
+    #[test]
     fn meeting_import_dialog_strings_have_chinese_translations() {
         for key in [
             "Based on your uploads",

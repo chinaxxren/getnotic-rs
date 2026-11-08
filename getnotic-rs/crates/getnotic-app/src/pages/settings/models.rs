@@ -194,9 +194,6 @@ pub fn models_in_use(settings: &Settings) -> Vec<String> {
     if built_in || settings.semantic_search_enabled {
         ids.push(RUNTIME_ID.to_string());
     }
-    if settings.screen_context_capture_mode != getnotic_core::ScreenContextMode::ActivityOnly {
-        ids.push(getnotic_ai::ocr::OCR_MODEL_ID.to_string());
-    }
     ids
 }
 

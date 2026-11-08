@@ -21,11 +21,14 @@ getnotic-speech = { path = "crates/getnotic-speech" }
 getnotic-platform = { path = "crates/getnotic-platform" }
 getnotic-engine = { path = "crates/getnotic-engine" }
 getnotic-i18n = { path = "crates/getnotic-i18n" }
+getnotic-document-core = { path = "crates/getnotic-document-core" }
+getnotic-document-editor = { path = "crates/getnotic-document-editor" }
 getnotic-update = { path = "crates/getnotic-update", default-features = false }
 
 # UI. GPUI Kit pins the exact GPUI snapshot it was released against; see
 # docs/dependency-provenance.md before changing either version.
 gpui-kit = "=0.7.3"
+gpui = { package = "gpui-pre", version = "=0.3.9" }
 typst-as-lib = { version = "0.17", features = ["typst-kit-fonts", "typst-kit-embed-fonts"] }
 typst-layout = "0.15"
 typst-pdf = "0.15"

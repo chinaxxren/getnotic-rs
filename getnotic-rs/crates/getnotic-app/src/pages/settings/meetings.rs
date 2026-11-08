@@ -49,9 +49,6 @@ fn template_description(template: NoteTemplate) -> &'static str {
     }
 }
 
-/// Apps whose calls GetNotic notices on Linux and Windows.
-const DETECTED_APPS: &str = "Zoom, Microsoft Teams, Slack, Webex, and Google Meet in a browser";
-
 impl SettingsPage {
     pub(super) fn meetings_sections(&mut self, cx: &mut Context<Self>) -> Vec<Section> {
         let data_entity = self.data.clone();
@@ -89,17 +86,6 @@ impl SettingsPage {
         let microphone_data = data_entity.clone();
 
         let meetings = Section::new(getnotic_i18n::tr("Meetings"))
-            .row(
-                "settings.detectedApps",
-                settings_row::row(
-                    "settings.detectedApps",
-                    getnotic_i18n::tr("Detected apps"),
-                    Some(getnotic_i18n::tr(DETECTED_APPS).into()),
-                    gpui_kit::div(),
-                    false,
-                    cx,
-                ),
-            )
             .row(
                 "settings.stopDebounceSeconds",
                 settings_row::row(

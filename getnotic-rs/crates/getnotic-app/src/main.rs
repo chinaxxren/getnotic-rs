@@ -147,6 +147,7 @@ impl std::io::Write for Tee {
 fn section_named(name: &str) -> Option<Section> {
     Some(match name.to_ascii_lowercase().as_str() {
         "meetings" => Section::Meetings,
+        "documents" | "document" | "docs" => Section::Documents,
         "live" | "live-transcription" | "transcription" => Section::LiveTranscription,
         "settings" | "settings-models" => Section::Settings,
         _ => return None,
@@ -228,6 +229,8 @@ fn main() {
             gpui_kit::init(cx);
             i18n::apply(&settings.app_language, cx);
             assets::load_fonts(cx);
+            getnotic_document_editor::bind_keys(cx);
+            getnotic_document_editor::load_fonts(cx);
             cx.set_app_identity(
                 if cfg!(debug_assertions) {
                     "com.getnotic.desktopapp.Dev"
@@ -363,10 +366,20 @@ pub(crate) fn open_main_window(data: Entity<AppData>, cx: &mut App) {
                 handle_event(&subscribed, event, window, cx)
             })
             .detach();
-        // Closing the window keeps GetNotic in the tray when that is on and a
-        // tray icon exists; otherwise it quits.
+        let workspace = cx.new(|cx| shell::Workspace::new(window, cx));
+        let closing_workspace = workspace.downgrade();
+        // Save the document before the window disappears, including when the
+        // app stays in the tray and won't run its quit handlers yet.
         let closing = data.clone();
         window.on_window_should_close(cx, move |_, cx| {
+            let saved = closing_workspace
+                .update(cx, |workspace, cx| {
+                    workspace.save_documents_before_close(cx)
+                })
+                .unwrap_or(true);
+            if !saved {
+                return false;
+            }
             let keep = closing.read(cx).settings.run_in_tray
                 && desktop::desktop(cx).is_some_and(|d| d.has_tray());
             if !keep {
@@ -374,7 +387,7 @@ pub(crate) fn open_main_window(data: Entity<AppData>, cx: &mut App) {
             }
             true
         });
-        cx.new(|cx| shell::Workspace::new(window, cx))
+        workspace
     });
     match result {
         Ok((handle, _)) => {
@@ -525,7 +538,8 @@ fn apply_launch_at_login(data: &Entity<AppData>, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::wants_version;
+    use super::{section_named, wants_version};
+    use crate::state::Section;
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|arg| arg.to_string()).collect()
@@ -545,5 +559,12 @@ mod tests {
         assert!(!wants_version(&args(&["getnotic"])));
         assert!(!wants_version(&args(&["getnotic", "show", "--autostart"])));
         assert!(!wants_version(&args(&["getnotic", "--versions", "-v"])));
+    }
+
+    #[test]
+    fn document_page_has_stable_command_line_aliases() {
+        for alias in ["documents", "document", "docs"] {
+            assert_eq!(section_named(alias), Some(Section::Documents));
+        }
     }
 }

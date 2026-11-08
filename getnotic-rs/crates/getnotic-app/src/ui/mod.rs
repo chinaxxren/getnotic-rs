@@ -11,6 +11,7 @@ pub mod citations;
 pub mod controls;
 pub mod echo;
 pub mod flow;
+pub mod list_table;
 pub mod rule_list;
 pub mod settings_row;
 pub mod text;

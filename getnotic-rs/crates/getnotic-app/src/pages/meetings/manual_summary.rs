@@ -12,7 +12,7 @@ use std::sync::{Arc, OnceLock};
 use getnotic_ai::getnotic_summary::{
     SummaryClient, SummaryGroup, SummaryTemplate, first_template, ordered_groups,
 };
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -659,8 +659,10 @@ fn open_template_dialog(page: Entity<MeetingsPage>, window: &mut Window, cx: &mu
 
         let submit_page = page.clone();
         let submit = Button::new("summary-submit")
-            .primary()
-            .icon(crate::ui::violet_icon(Ico::Sparkles))
+            .border_1()
+            .border_color(e.border)
+            .bg(e.primary)
+            .text_color(e.primary_text)
             .label(if busy {
                 getnotic_i18n::tr("Generating, about 1\u{2013}2 minutes")
             } else if has_summary {

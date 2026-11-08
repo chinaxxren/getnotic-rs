@@ -6,7 +6,6 @@ use chrono::Local;
 use getnotic_core::Meeting;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, v_flex,
@@ -14,14 +13,14 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, ExternalPaths, FontWeight,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px, relative,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use super::{Entry, MeetingsPage};
 use crate::i18n::h_flex;
 use crate::state::AppData;
-use crate::theme::{LbThemeExt as _, metric, ty};
+use crate::theme::{metric, ty};
 use crate::ui::echo::{self, Echo};
 use crate::ui::{self, Ico};
 use uuid::Uuid;
@@ -51,6 +50,8 @@ impl MeetingsPage {
                     .px(px(14.))
                     .py(px(6.))
                     .rounded(px(8.))
+                    .border_1()
+                    .border_color(e.border)
                     .bg(e.primary)
                     .text_color(e.primary_text)
                     .text_size(px(12.))
@@ -142,39 +143,7 @@ impl MeetingsPage {
             }));
         }
 
-        let column = |width: f32, label: &'static str| {
-            h_flex()
-                .w(relative(width))
-                .flex_none()
-                .items_center()
-                .child(label)
-        };
-        let header = h_flex()
-            .flex_none()
-            .px(px(24.))
-            .py(px(12.))
-            .border_b_1()
-            .border_color(e.border)
-            .bg(e.header)
-            .text_size(px(12.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(e.secondary)
-            .child(column(5. / 10., getnotic_i18n::tr("Title")))
-            .child(
-                h_flex()
-                    .w(relative(3. / 10.))
-                    .flex_none()
-                    .justify_center()
-                    .child(getnotic_i18n::tr("Time")),
-            )
-            .child(
-                div()
-                    .w(relative(2. / 10.))
-                    .flex_none()
-                    .flex()
-                    .justify_end()
-                    .child(getnotic_i18n::tr("Actions")),
-            );
+        let header = crate::ui::list_table::header(cx);
 
         let body: AnyElement = if rows.is_empty() {
             let message =
@@ -314,46 +283,30 @@ impl MeetingsPage {
                 drop_data.update(cx, |data, cx| data.import_recordings(files, cx));
             })
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .max_w(px(1024.))
-                    .mx_auto()
-                    .px(px(32.))
-                    .py(px(24.))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_h_0()
-                            .rounded(px(12.))
-                            .border_1()
-                            .border_color(e.border)
-                            .bg(e.card)
-                            .overflow_hidden()
-                            .child(header)
-                            .when_some(importing, |this, name| {
-                                this.child(
-                                    h_flex()
-                                        .flex_none()
-                                        .gap(px(8.))
-                                        .px(px(24.))
-                                        .py(px(10.))
-                                        .items_center()
-                                        .border_b_1()
-                                        .border_color(e.border)
-                                        .text_size(px(12.))
-                                        .text_color(e.secondary)
-                                        .child(Spinner::new().xsmall())
-                                        .child(
-                                            getnotic_i18n::tr("Importing %@…")
-                                                .replacen("%@", &name, 1),
-                                        ),
-                                )
-                            })
-                            .child(body)
-                            .child(footer),
-                    ),
+                crate::ui::list_table::page_frame().child(
+                    crate::ui::list_table::surface(cx)
+                        .child(header)
+                        .when_some(importing, |this, name| {
+                            this.child(
+                                h_flex()
+                                    .flex_none()
+                                    .gap(px(8.))
+                                    .px(px(24.))
+                                    .py(px(10.))
+                                    .items_center()
+                                    .border_b_1()
+                                    .border_color(e.border)
+                                    .text_size(px(12.))
+                                    .text_color(e.secondary)
+                                    .child(Spinner::new().xsmall())
+                                    .child(
+                                        getnotic_i18n::tr("Importing %@…").replacen("%@", &name, 1),
+                                    ),
+                            )
+                        })
+                        .child(body)
+                        .child(footer),
+                ),
             )
             .into_any_element()
     }
@@ -369,109 +322,60 @@ impl MeetingsPage {
         let id = meeting.id;
         let title = history_title(meeting);
         let date = self.history_date(meeting);
-        let hover = echo::hex(if cx.lb().dark { 0x242428 } else { 0xF5F7FA });
-        let accent = e.accent;
-        let group = SharedString::from(format!("history-row-{ix}"));
         let data = self.data.clone();
         let page = cx.entity();
         let menu_meeting = meeting.clone();
-        h_flex()
-            .id(("history-row", ix))
-            .group(group.clone())
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .px(px(24.))
-            .py(px(14.))
-            .items_center()
-            .text_size(px(12.))
-            .cursor_pointer()
-            .when(ix > 0, |this| {
-                this.border_t_1().border_color(e.border.opacity(0.6))
-            })
-            .hover(move |style| style.bg(hover))
-            .child(
-                h_flex()
-                    .w(relative(5. / 10.))
-                    .flex_none()
-                    .min_w_0()
-                    .pr(px(16.))
-                    .items_center()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(e.text)
-                            .group_hover(group, move |style| style.text_color(accent))
-                            .child(title),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .w(relative(3. / 10.))
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(11.5))
-                    .font_family(mono)
-                    .text_color(e.secondary)
-                    .child(date),
-            )
-            .child(
-                h_flex()
-                    .w(relative(2. / 10.))
-                    .flex_none()
-                    .justify_end()
-                    .gap(px(8.))
-                    .items_center()
-                    // The menu acts on its own, not as a row click.
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        Button::new(("history-more", ix))
-                            .ghost()
-                            .xsmall()
-                            .icon(ui::violet_icon(Ico::Ellipsis))
-                            .tooltip(getnotic_i18n::tr("More actions"))
-                            .dropdown_menu(move |menu, _, _| {
-                                let rename_data = data.clone();
-                                let delete_data = data.clone();
-                                let rename_page = page.clone();
-                                let delete_page = page.clone();
-                                let rename_meeting = menu_meeting.clone();
-                                let delete_meeting = menu_meeting.clone();
-                                menu.item(
-                                    PopupMenuItem::new(getnotic_i18n::tr("Rename"))
-                                        .icon(ui::violet_icon(Ico::Pencil))
-                                        .on_click(move |_, window, cx| {
-                                            open_rename(
-                                                rename_page.clone(),
-                                                rename_data.clone(),
-                                                &rename_meeting,
-                                                window,
-                                                cx,
-                                            )
-                                        }),
-                                )
-                                .separator()
-                                .item(
-                                    PopupMenuItem::new(getnotic_i18n::tr("Delete"))
-                                        .icon(ui::violet_icon(Ico::Trash))
-                                        .on_click(move |_, window, cx| {
-                                            open_delete(
-                                                delete_page.clone(),
-                                                delete_data.clone(),
-                                                &delete_meeting,
-                                                window,
-                                                cx,
-                                            )
-                                        }),
-                                )
-                            }),
-                    ),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| this.select(id, window, cx)))
-            .into_any_element()
+        let rename_data = data.clone();
+        let delete_data = data;
+        let rename_page = page.clone();
+        let delete_page = page;
+        let rename_meeting = menu_meeting.clone();
+        let delete_meeting = menu_meeting;
+        let group = SharedString::from(format!("history-row-{ix}"));
+        let accent = e.accent;
+        let actions = crate::ui::list_table::more_actions_button(
+            ("history-more", ix),
+            crate::ui::list_table::rename_delete_menu(
+                move |_, window, cx| {
+                    open_rename(
+                        rename_page.clone(),
+                        rename_data.clone(),
+                        &rename_meeting,
+                        window,
+                        cx,
+                    )
+                },
+                move |_, window, cx| {
+                    open_delete(
+                        delete_page.clone(),
+                        delete_data.clone(),
+                        &delete_meeting,
+                        window,
+                        cx,
+                    )
+                },
+            ),
+        );
+        crate::ui::list_table::row(
+            ("history-row", ix),
+            div()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(e.text)
+                .group_hover(group.clone(), move |style| style.text_color(accent))
+                .child(title),
+            crate::ui::list_table::time_label(date, mono, cx),
+            actions,
+            false,
+            ix > 0,
+            true,
+            cx,
+        )
+        .cursor_pointer()
+        .group(group)
+        .on_click(cx.listener(move |this, _, window, cx| this.select(id, window, cx)))
+        .into_any_element()
     }
 
     fn history_date(&self, meeting: &Meeting) -> String {

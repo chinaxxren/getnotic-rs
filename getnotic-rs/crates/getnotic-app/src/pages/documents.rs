@@ -1,0 +1,1423 @@
+//! GetNotic's document workspace. The document library is deliberately kept
+//! outside the meeting library; only this adapter knows how to host Quiet.md's
+//! editor in the application shell.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use getnotic_document_core::store::{Entry, Store, TRASH_DAYS, TrashEntry};
+use getnotic_document_editor::{Editor, EditorEvent};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+};
+
+use super::Page;
+use crate::state::AppData;
+use crate::theme::{LbThemeExt as _, ty};
+use crate::ui::{self, Ico};
+
+pub struct DocumentsPage {
+    data: Entity<AppData>,
+    store: Option<Rc<RefCell<Store>>>,
+    entries: Vec<Entry>,
+    trash_entries: Vec<TrashEntry>,
+    show_trash: bool,
+    editing: bool,
+    selected: Option<String>,
+    editor: Option<Entity<Editor>>,
+    editor_subscription: Option<Subscription>,
+    rename: Option<(String, Entity<InputState>)>,
+    rename_subscription: Option<Subscription>,
+    search: Entity<InputState>,
+    query: String,
+    error: Option<SharedString>,
+    save_error: Option<SharedString>,
+    save_generation: u64,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl DocumentsPage {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let data = AppData::global(cx);
+        let (store, error): (Option<Rc<RefCell<Store>>>, Option<SharedString>) = match Store::open()
+        {
+            Ok(store) => {
+                let warning = store.warnings.first().map(|warning| {
+                    getnotic_i18n::format("Document library notice: {0}", &[("0", warning.clone())])
+                        .into()
+                });
+                for warning in &store.warnings {
+                    log::warn!("document library: {warning}");
+                }
+                (Some(Rc::new(RefCell::new(store))), warning)
+            }
+            Err(err) => {
+                log::error!("document library could not open: {err:#}");
+                (
+                    None,
+                    Some(format!("Could not open document library: {err:#}").into()),
+                )
+            }
+        };
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(getnotic_i18n::tr("Search documents…"))
+        });
+        let subscriptions =
+            vec![
+                cx.subscribe_in(&search, window, |page, input, event: &InputEvent, _, cx| {
+                    if let InputEvent::Change = event {
+                        page.query = input.read(cx).value().to_string();
+                        cx.notify();
+                    }
+                }),
+            ];
+        let mut page = Self {
+            data,
+            store,
+            entries: Vec::new(),
+            trash_entries: Vec::new(),
+            show_trash: false,
+            editing: false,
+            selected: None,
+            editor: None,
+            editor_subscription: None,
+            rename: None,
+            rename_subscription: None,
+            search,
+            query: String::new(),
+            error,
+            save_error: None,
+            save_generation: 0,
+            _subscriptions: subscriptions,
+        };
+        page._subscriptions.push(cx.on_app_quit(|page, cx| {
+            if page.rename.is_some() {
+                page.finish_rename(true, cx);
+            }
+            if let Err(error) = page.save_selected(cx) {
+                log::error!("could not save document while quitting: {error:#}");
+                if let (Some(editor), Some(store)) = (&page.editor, &page.store)
+                    && let Err(recovery_error) =
+                        store.borrow_mut().recover_later(&editor.read(cx).core.doc)
+                {
+                    log::error!("could not preserve unsaved document: {recovery_error:#}");
+                }
+            }
+            async {}
+        }));
+        page.reload();
+        page
+    }
+
+    fn reload(&mut self) {
+        self.entries = self
+            .store
+            .as_ref()
+            .map_or_else(Vec::new, |store| store.borrow_mut().list());
+        self.entries
+            .sort_by(|a, b| b.meta.modified.cmp(&a.meta.modified));
+    }
+
+    fn reload_trash(&mut self) {
+        self.trash_entries = self
+            .store
+            .as_ref()
+            .map_or_else(Vec::new, |store| store.borrow_mut().list_trash());
+    }
+
+    fn sync_links(&mut self, cx: &mut Context<Self>) {
+        let (Some(id), Some(editor)) = (self.selected.clone(), self.editor.clone()) else {
+            return;
+        };
+        let docs = self
+            .entries
+            .iter()
+            .map(|entry| getnotic_document_editor::editor::links::DocRef {
+                id: entry.id.clone(),
+                title: entry.title.clone(),
+                icon: entry.icon.clone(),
+                modified: entry.meta.modified,
+                opened: entry.meta.opened,
+            })
+            .collect();
+        let backlinks = self
+            .entries
+            .iter()
+            .filter(|entry| entry.id != id)
+            .filter_map(|entry| {
+                let lines = entry
+                    .links
+                    .iter()
+                    .filter(|link| link.target == id)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                (!lines.is_empty()).then(|| getnotic_document_editor::editor::links::Backlink {
+                    id: entry.id.clone(),
+                    lines,
+                })
+            })
+            .collect();
+        let hidden = self
+            .entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .is_some_and(|entry| entry.meta.refs_hidden);
+        editor.update(cx, |editor, cx| {
+            editor.set_links(id, docs, backlinks, hidden, cx)
+        });
+    }
+
+    fn update_meta(
+        &mut self,
+        update: impl FnOnce(&mut getnotic_document_core::store::Meta),
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(id), Some(store)) = (self.selected.clone(), self.store.clone()) else {
+            return;
+        };
+        match store.borrow_mut().update_meta(&id, update) {
+            Ok(()) => {
+                self.reload();
+                self.sync_links(cx);
+            }
+            Err(err) => {
+                self.error = Some(
+                    getnotic_i18n::format(
+                        "Could not update document settings: {0}",
+                        &[("0", format!("{err:#}"))],
+                    )
+                    .into(),
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    fn scroll_to_ordinal(&mut self, ordinal: usize, cx: &mut Context<Self>) {
+        let Some(editor) = &self.editor else { return };
+        let mut target = None;
+        let mut index = 0;
+        editor.read(cx).core.doc.for_each_block(|block| {
+            if index == ordinal {
+                target = Some(block.id);
+            }
+            index += 1;
+        });
+        if let Some(target) = target {
+            editor.update(cx, |editor, cx| editor.scroll_to_block(target, cx));
+        }
+    }
+
+    fn duplicate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(editor), Some(id), Some(store)) =
+            (&self.editor, &self.selected, self.store.clone())
+        else {
+            return;
+        };
+        let mut document = editor.read(cx).core.doc.clone();
+        let title = if document.title.text.trim().is_empty() {
+            getnotic_i18n::tr("Untitled").to_string()
+        } else {
+            document.title.text.trim().to_string()
+        };
+        document.title = getnotic_document_core::model::RichText::plain(getnotic_i18n::format(
+            "{0} copy",
+            &[("0", title)],
+        ));
+        let width = self
+            .entries
+            .iter()
+            .find(|entry| entry.id == *id)
+            .map(|entry| entry.meta.width)
+            .unwrap_or_default();
+        let created = store.borrow_mut().create_from(&document);
+        match created {
+            Ok(new_id) => {
+                if let Err(err) = store
+                    .borrow_mut()
+                    .update_meta(&new_id, |meta| meta.width = width)
+                {
+                    self.error = Some(
+                        getnotic_i18n::format(
+                            "Could not update document settings: {0}",
+                            &[("0", format!("{err:#}"))],
+                        )
+                        .into(),
+                    );
+                }
+                self.reload();
+                self.open(new_id, window, cx);
+            }
+            Err(err) => {
+                self.error = Some(
+                    getnotic_i18n::format(
+                        "Could not duplicate document: {0}",
+                        &[("0", format!("{err:#}"))],
+                    )
+                    .into(),
+                );
+                cx.notify();
+            }
+        }
+    }
+
+    fn save_selected(&mut self, cx: &App) -> anyhow::Result<()> {
+        let (Some(id), Some(editor), Some(store)) = (&self.selected, &self.editor, &self.store)
+        else {
+            return Ok(());
+        };
+        store.borrow_mut().save(id, &editor.read(cx).core.doc)?;
+        self.save_generation = self.save_generation.wrapping_add(1);
+        self.save_error = None;
+        Ok(())
+    }
+
+    pub(crate) fn save_before_window_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.rename.is_some() {
+            self.finish_rename(true, cx);
+        }
+        if let Err(err) = self.save_selected(cx) {
+            self.save_error = Some(
+                getnotic_i18n::format(
+                    "Could not save document: {0}. Use Command/Ctrl+S to retry.",
+                    &[("0", format!("{err:#}"))],
+                )
+                .into(),
+            );
+            cx.notify();
+            return false;
+        }
+        self.save_error = None;
+        true
+    }
+
+    fn start_rename(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(title) = self
+            .entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| entry.title.clone())
+        else {
+            return;
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(title));
+        let focus = input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        input.update(cx, |input, cx| input.select_all(window, cx));
+        self.rename_subscription =
+            Some(
+                cx.subscribe_in(&input, window, |page, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        page.finish_rename(true, cx);
+                    }
+                }),
+            );
+        self.rename = Some((id, input));
+        cx.notify();
+    }
+
+    fn finish_rename(&mut self, commit: bool, cx: &mut Context<Self>) {
+        let Some((id, input)) = self.rename.take() else {
+            return;
+        };
+        self.rename_subscription = None;
+        if !commit {
+            cx.notify();
+            return;
+        }
+        let title = input.read(cx).value().to_string();
+        let old_title = self
+            .entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| entry.title.as_str());
+        if old_title == Some(title.as_str()) {
+            cx.notify();
+            return;
+        }
+        if self.selected.as_deref() == Some(id.as_str()) {
+            if let Some(editor) = &self.editor {
+                editor.update(cx, |editor, cx| editor.set_title(&title, cx));
+            }
+            if let Err(err) = self.save_selected(cx) {
+                self.error = Some(
+                    getnotic_i18n::format(
+                        "Could not save document: {0}. Use Command/Ctrl+S to retry.",
+                        &[("0", format!("{err:#}"))],
+                    )
+                    .into(),
+                );
+            } else {
+                self.reload();
+            }
+        } else if let Some(store) = &self.store {
+            if let Err(err) = store.borrow_mut().rename(&id, &title) {
+                self.error = Some(
+                    getnotic_i18n::format(
+                        "Could not rename document: {0}",
+                        &[("0", format!("{err:#}"))],
+                    )
+                    .into(),
+                );
+            } else {
+                self.reload();
+            }
+        }
+        if self.selected.as_deref() == Some(id.as_str())
+            && let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id)
+        {
+            entry.title = title;
+        }
+        self.sync_links(cx);
+        cx.notify();
+    }
+
+    fn open(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected.as_deref() == Some(id.as_str()) {
+            self.editing = true;
+            cx.notify();
+            return;
+        }
+        if self.rename.is_some() {
+            self.finish_rename(true, cx);
+        }
+        if let Err(err) = self.save_selected(cx) {
+            self.error = Some(
+                getnotic_i18n::format(
+                    "Could not save document before switching: {0}",
+                    &[("0", format!("{err:#}"))],
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
+        let Some(store) = self.store.as_ref() else {
+            return;
+        };
+        let (doc, meta) = match (
+            store.borrow().load_for_edit(&id, false),
+            self.entries
+                .iter()
+                .find(|e| e.id == id)
+                .map(|e| e.meta.clone()),
+        ) {
+            (Ok(doc), Some(meta)) => (doc, meta),
+            (Err(err), _) => {
+                self.error = Some(
+                    getnotic_i18n::format(
+                        "Could not open document: {0}",
+                        &[("0", format!("{err:#}"))],
+                    )
+                    .into(),
+                );
+                cx.notify();
+                return;
+            }
+            (_, None) => return,
+        };
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::new(doc, meta.modified, meta.width, window, cx);
+            editor.cat_pinned = !meta.catalogue_closed;
+            editor.created = meta.created;
+            editor.info = meta.info;
+            editor.set_read_only(meta.reading, cx);
+            editor
+        });
+        let store = store.clone();
+        let id_for_events = id.clone();
+        let subscription_store = store.clone();
+        self.editor_subscription = Some(cx.subscribe_in(&editor, window, move |page, editor, event: &EditorEvent, window, cx| {
+            match event {
+                EditorEvent::Changed => {
+                    page.save_generation = page.save_generation.wrapping_add(1);
+                    let generation = page.save_generation;
+                    let store = subscription_store.clone();
+                    let id = id_for_events.clone();
+                    let editor = editor.clone();
+                    cx.spawn(async move |this, cx| {
+                        smol::Timer::after(std::time::Duration::from_millis(600)).await;
+                        let _ = this.update(cx, |page, cx| {
+                            if page.save_generation != generation {
+                                return;
+                            }
+                            let document = editor.read(cx).core.doc.clone();
+                            if let Err(err) = store.borrow_mut().save(&id, &document) {
+                                page.save_error = Some(getnotic_i18n::format("Could not save document: {0}. Use Command/Ctrl+S to retry.", &[("0", format!("{err:#}"))]).into());
+                            } else {
+                                page.save_error = None;
+                                page.reload();
+                                page.sync_links(cx);
+                                cx.notify();
+                            }
+                        });
+                    }).detach();
+                }
+                EditorEvent::Save => {
+                    page.save_generation = page.save_generation.wrapping_add(1);
+                    let document = editor.read(cx).core.doc.clone();
+                    if let Err(err) = subscription_store.borrow_mut().save(&id_for_events, &document) {
+                        page.save_error = Some(getnotic_i18n::format("Could not save document: {0}. Use Command/Ctrl+S to retry.", &[("0", format!("{err:#}"))]).into());
+                    } else {
+                        page.save_error = None;
+                        page.reload();
+                        page.sync_links(cx);
+                        cx.notify();
+                    }
+                }
+                EditorEvent::Search(query) => {
+                    page.query = query.clone();
+                    page.search.update(cx, |search, cx| search.set_value(query, window, cx));
+                    cx.notify();
+                }
+                EditorEvent::OpenDoc(target) => page.open(target.clone(), window, cx),
+                EditorEvent::OpenDocAt(target, ordinal) => {
+                    page.open(target.clone(), window, cx);
+                    if page.selected.as_deref() == Some(target.as_str()) {
+                        page.scroll_to_ordinal(*ordinal, cx);
+                    }
+                }
+                EditorEvent::Duplicate => page.duplicate(window, cx),
+                EditorEvent::Catalogue(pinned) => {
+                    page.update_meta(|meta| meta.catalogue_closed = !pinned, cx);
+                }
+                EditorEvent::Mode(reading) => {
+                    page.update_meta(|meta| meta.reading = *reading, cx);
+                    editor.update(cx, |editor, cx| editor.set_read_only(*reading, cx));
+                }
+                EditorEvent::Info(info) => page.update_meta(|meta| meta.info = *info, cx),
+                EditorEvent::HideRefs => page.update_meta(|meta| meta.refs_hidden = true, cx),
+                EditorEvent::Toast => {}
+            }
+        }));
+        if let Some(meta) = store.borrow_mut().touch(&id)
+            && let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id)
+        {
+            entry.meta = meta;
+        }
+        self.selected = Some(id);
+        self.editing = true;
+        self.editor = Some(editor);
+        self.reload();
+        self.sync_links(cx);
+        cx.notify();
+    }
+
+    fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.rename.is_some() {
+            self.finish_rename(true, cx);
+        }
+        if let Err(err) = self.save_selected(cx) {
+            self.error = Some(
+                getnotic_i18n::format(
+                    "Could not save document before creating another: {0}",
+                    &[("0", format!("{err:#}"))],
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
+        let Some(store) = self.store.as_ref() else {
+            return;
+        };
+        let created = store.borrow_mut().create();
+        match created {
+            Ok((id, _)) => {
+                self.reload();
+                self.open(id, window, cx);
+            }
+            Err(err) => {
+                self.error = Some(
+                    getnotic_i18n::format(
+                        "Could not create document: {0}",
+                        &[("0", format!("{err:#}"))],
+                    )
+                    .into(),
+                );
+                cx.notify();
+            }
+        }
+    }
+
+    fn confirm_delete(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let page = cx.entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .w(px(420.))
+                .title(
+                    div()
+                        .text_size(ty::COLUMN_TITLE)
+                        .font_weight(FontWeight::BOLD)
+                        .child(getnotic_i18n::tr("Delete document?")),
+                )
+                .child(div().text_size(ty::BODY).child(getnotic_i18n::tr(
+                    "The document will be moved to the trash and can be restored for 30 days.",
+                )))
+                .footer(
+                    gpui_kit::component::h_flex()
+                        .w_full()
+                        .gap_2()
+                        .justify_end()
+                        .child(
+                            ui::controls::bordered(
+                                "document-delete-cancel",
+                                getnotic_i18n::tr("Cancel"),
+                            )
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("document-delete-confirm")
+                                .danger()
+                                .label(getnotic_i18n::tr("Delete"))
+                                .on_click({
+                                    let page = page.clone();
+                                    let id = id.clone();
+                                    move |_, window, cx| {
+                                        page.update(cx, |page, cx| page.delete(id.clone(), cx));
+                                        window.close_dialog(cx);
+                                    }
+                                }),
+                        ),
+                )
+        });
+    }
+
+    fn delete(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.rename.is_some() {
+            self.finish_rename(true, cx);
+        }
+        if self.selected.as_deref() == Some(&id) {
+            if let Err(err) = self.save_selected(cx) {
+                self.error = Some(
+                    getnotic_i18n::format(
+                        "Could not save document before deleting: {0}",
+                        &[("0", format!("{err:#}"))],
+                    )
+                    .into(),
+                );
+                cx.notify();
+                return;
+            }
+            self.save_generation = self.save_generation.wrapping_add(1);
+        }
+        let Some(store) = self.store.as_ref() else {
+            return;
+        };
+        if let Err(err) = store.borrow_mut().delete(&id, None) {
+            self.error = Some(
+                getnotic_i18n::format(
+                    "Could not delete document: {0}",
+                    &[("0", format!("{err:#}"))],
+                )
+                .into(),
+            );
+        } else {
+            if self.selected.as_deref() == Some(&id) {
+                self.selected = None;
+                self.editing = false;
+                self.editor = None;
+                self.editor_subscription = None;
+            }
+            self.reload();
+            self.sync_links(cx);
+        }
+        cx.notify();
+    }
+
+    fn restore(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(store) = self.store.clone() else {
+            return;
+        };
+        let result = store.borrow_mut().restore(&id);
+        match result {
+            Ok(moved) => {
+                if moved {
+                    self.error = Some(
+                        getnotic_i18n::tr(
+                            "The original location no longer exists; the document was restored to the top level.",
+                        )
+                        .into(),
+                    );
+                }
+                self.reload();
+                self.reload_trash();
+                self.sync_links(cx);
+            }
+            Err(err) => {
+                self.error = Some(
+                    getnotic_i18n::format(
+                        "Could not restore document: {0}",
+                        &[("0", format!("{err:#}"))],
+                    )
+                    .into(),
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    fn confirm_purge(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let page = cx.entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .w(px(420.))
+                .title(
+                    div()
+                        .text_size(ty::COLUMN_TITLE)
+                        .font_weight(FontWeight::BOLD)
+                        .child(getnotic_i18n::tr("Permanently delete this document?")),
+                )
+                .child(
+                    div()
+                        .text_size(ty::BODY)
+                        .child(getnotic_i18n::tr("This action cannot be undone.")),
+                )
+                .footer(
+                    gpui_kit::component::h_flex()
+                        .w_full()
+                        .gap_2()
+                        .justify_end()
+                        .child(
+                            ui::controls::bordered(
+                                "document-purge-cancel",
+                                getnotic_i18n::tr("Cancel"),
+                            )
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("document-purge-confirm")
+                                .danger()
+                                .label(getnotic_i18n::tr("Delete permanently"))
+                                .on_click({
+                                    let page = page.clone();
+                                    let id = id.clone();
+                                    move |_, window, cx| {
+                                        page.update(cx, |page, cx| page.purge(id.clone(), cx));
+                                        window.close_dialog(cx);
+                                    }
+                                }),
+                        ),
+                )
+        });
+    }
+
+    fn purge(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(store) = &self.store else { return };
+        if let Err(err) = store.borrow_mut().purge(&id) {
+            self.error = Some(
+                getnotic_i18n::format(
+                    "Could not permanently delete document: {0}",
+                    &[("0", format!("{err:#}"))],
+                )
+                .into(),
+            );
+        } else {
+            self.reload_trash();
+        }
+        cx.notify();
+    }
+
+    fn toggle_trash(&mut self, cx: &mut Context<Self>) {
+        if !self.show_trash {
+            if let Err(err) = self.save_selected(cx) {
+                self.save_error = Some(
+                    getnotic_i18n::format(
+                        "Could not save document before switching: {0}",
+                        &[("0", format!("{err:#}"))],
+                    )
+                    .into(),
+                );
+                cx.notify();
+                return;
+            }
+            self.reload_trash();
+        }
+        self.show_trash = !self.show_trash;
+        self.editing = false;
+        cx.notify();
+    }
+
+    pub(crate) fn show_list(&mut self, cx: &mut Context<Self>) {
+        if !self.editing {
+            if self.show_trash {
+                self.show_trash = false;
+                cx.notify();
+            }
+            return;
+        }
+        if let Err(err) = self.save_selected(cx) {
+            self.save_error = Some(
+                getnotic_i18n::format(
+                    "Could not save document before switching: {0}",
+                    &[("0", format!("{err:#}"))],
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
+        self.editing = false;
+        self.show_trash = false;
+        self.save_error = None;
+        cx.notify();
+    }
+
+    fn export_markdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected.is_none() {
+            return;
+        }
+        let Some(doc) = self
+            .editor
+            .as_ref()
+            .map(|editor| editor.read(cx).core.doc.clone())
+        else {
+            return;
+        };
+        let title = if doc.title.text.trim().is_empty() {
+            "Untitled"
+        } else {
+            doc.title.text.trim()
+        };
+        let file_name = title.replace(['/', '\\', ':'], "_");
+        let directory = std::env::var_os("HOME")
+            .map(|home| PathBuf::from(home).join("Downloads"))
+            .filter(|path| path.is_dir())
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let receiver = cx.prompt_for_new_path(&directory, Some(&format!("{file_name}.md")));
+        let library_root = Store::root_dir();
+        let data = self.data.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            let Ok(Ok(Some(path))) = receiver.await else {
+                return;
+            };
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("document");
+            let assets = format!("{stem}.assets");
+            let exported = getnotic_document_core::markdown::export(
+                &doc,
+                &getnotic_document_core::markdown::Options {
+                    library_root: Some(&library_root),
+                    assets: Some(&assets),
+                    ..Default::default()
+                },
+            );
+            let result = cx
+                .background_spawn(async move {
+                    let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+                    std::fs::write(&path, exported.text)?;
+                    for (source, relative) in &exported.files {
+                        let source = getnotic_document_core::store::export_path_in(
+                            &library_root,
+                            &source.to_string_lossy(),
+                        )
+                        .ok_or_else(|| anyhow::anyhow!("asset is outside the document library"))?;
+                        let bytes = getnotic_document_core::store::read_bounded(
+                            &source,
+                            getnotic_document_core::store::EXPORT_FILE_LIMIT,
+                        )?;
+                        let destination = parent.join(relative);
+                        if let Some(parent) = destination.parent() {
+                            std::fs::create_dir_all(parent)?;
+                        }
+                        std::fs::write(destination, bytes)?;
+                    }
+                    anyhow::Ok(exported.missing)
+                })
+                .await;
+            match result {
+                Err(err) => data.update(cx, |data, cx| {
+                    data.show_error(
+                        getnotic_i18n::format(
+                            "Could not export Markdown: {0}",
+                            &[("0", format!("{err:#}"))],
+                        ),
+                        cx,
+                    )
+                }),
+                Ok(missing) if missing > 0 => data.update(cx, |data, cx| {
+                    data.show_error(
+                        getnotic_i18n::format(
+                            "Exported with {0} missing assets.",
+                            &[("0", missing.to_string())],
+                        ),
+                        cx,
+                    )
+                }),
+                Ok(_) => {}
+            }
+        })
+        .detach();
+    }
+
+    // shortcut: PDF omits complex blocks/assets; port Quiet.md's HTML print path for full-fidelity export.
+    fn export_pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &self.editor else { return };
+        let doc = editor.read(cx).core.doc.clone();
+        let title = if doc.title.text.trim().is_empty() {
+            "Untitled".to_string()
+        } else {
+            doc.title.text.trim().to_string()
+        };
+        let file_name = title.replace(['/', '\\', ':'], "_");
+        let directory = std::env::var_os("HOME")
+            .map(|home| PathBuf::from(home).join("Downloads"))
+            .filter(|path| path.is_dir())
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let receiver = cx.prompt_for_new_path(&directory, Some(&format!("{file_name}.pdf")));
+        let markdown = getnotic_document_core::markdown::export(&doc, &Default::default()).text;
+        let data = self.data.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            let Ok(Ok(Some(path))) = receiver.await else {
+                return;
+            };
+            let document_title = title.clone();
+            let result = cx
+                .background_spawn(async move {
+                    let pdf = crate::pages::meetings::pdf::summary_pdf(&document_title, &markdown)?;
+                    std::fs::write(path, pdf)?;
+                    anyhow::Ok(())
+                })
+                .await;
+            if let Err(err) = result {
+                data.update(cx, |data, cx| {
+                    data.show_error(
+                        getnotic_i18n::format(
+                            "Could not export PDF: {0}",
+                            &[("0", format!("{err:#}"))],
+                        ),
+                        cx,
+                    )
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(store) = self.store.as_ref() else {
+            return;
+        };
+        let store = store.clone();
+        let receiver = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(getnotic_i18n::tr("Import document").into()),
+        });
+        cx.spawn_in(window, async move |page, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else {
+                return;
+            };
+            let _ = page.update_in(cx, |page, window, cx| {
+                for path in paths {
+                    let ext = path
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    let imported = if ext == "xml" {
+                        store.borrow_mut().import(&path)
+                    } else if matches!(ext.as_str(), "md" | "markdown" | "txt" | "mark") {
+                        getnotic_document_editor::import::markdown(&path)
+                            .and_then(|doc| store.borrow_mut().create_from(&doc))
+                    } else {
+                        page.error = Some(
+                            getnotic_i18n::format(
+                                "Unsupported document format: {0}",
+                                &[("0", path.display().to_string())],
+                            )
+                            .into(),
+                        );
+                        continue;
+                    };
+                    if let Err(err) = imported {
+                        page.error = Some(
+                            getnotic_i18n::format(
+                                "Could not import document: {0}",
+                                &[("0", format!("{err:#}"))],
+                            )
+                            .into(),
+                        );
+                    }
+                }
+                page.reload();
+                page.sync_links(cx);
+                cx.notify();
+                let _ = window;
+            });
+        })
+        .detach();
+    }
+
+    fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.show_trash {
+            return self.render_trash_list(cx);
+        }
+        let query = self.query.trim().to_lowercase();
+        let selected = self.selected.clone();
+        let entries: Vec<Entry> = self
+            .entries
+            .iter()
+            .filter(|entry| {
+                query.is_empty()
+                    || entry.title.to_lowercase().contains(&query)
+                    || entry.body.to_lowercase().contains(&query)
+            })
+            .cloned()
+            .collect();
+        let mono = cx.theme().mono_font_family.clone();
+        let page = cx.entity();
+        let rows = entries
+            .into_iter()
+            .enumerate()
+            .map(|(ix, entry)| {
+                let id = entry.id.clone();
+                let rename_id = id.clone();
+                let active = selected.as_deref() == Some(id.as_str());
+                let rename_input = self
+                    .rename
+                    .as_ref()
+                    .filter(|(rename_id, _)| rename_id == &id)
+                    .map(|(_, input)| input.clone());
+                let title: SharedString = if entry.title.trim().is_empty() {
+                    getnotic_i18n::tr("Untitled").into()
+                } else {
+                    entry.title.clone().into()
+                };
+                let title_cell = match rename_input {
+                    Some(input) => gpui_kit::component::v_flex()
+                        .w_full()
+                        .gap(px(4.))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(Input::new(&input).small())
+                        .child(
+                            gpui_kit::component::h_flex()
+                                .gap(px(4.))
+                                .child(
+                                    Button::new(format!("document-rename-save-{id}"))
+                                        .small()
+                                        .primary()
+                                        .label(getnotic_i18n::tr("Save"))
+                                        .on_click({
+                                            let page = page.clone();
+                                            move |_, _, cx| {
+                                                page.update(cx, |page, cx| {
+                                                    page.finish_rename(true, cx)
+                                                })
+                                            }
+                                        }),
+                                )
+                                .child(
+                                    Button::new(format!("document-rename-cancel-{id}"))
+                                        .small()
+                                        .outline()
+                                        .label(getnotic_i18n::tr("Cancel"))
+                                        .on_click({
+                                            let page = page.clone();
+                                            move |_, _, cx| {
+                                                page.update(cx, |page, cx| {
+                                                    page.finish_rename(false, cx)
+                                                })
+                                            }
+                                        }),
+                                ),
+                        )
+                        .into_any_element(),
+                    None => div()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(cx.lb().text)
+                        .child(title)
+                        .into_any_element(),
+                };
+                let modified = i64::try_from(entry.meta.modified)
+                    .ok()
+                    .and_then(|timestamp| chrono::DateTime::from_timestamp(timestamp, 0))
+                    .map(|date| {
+                        date.with_timezone(&chrono::Local)
+                            .format_localized("%m-%d %A, %H:%M", getnotic_i18n::date_locale())
+                            .to_string()
+                    })
+                    .unwrap_or_default();
+                let rename_page = page.clone();
+                let delete_page = page.clone();
+                let delete_id = id.clone();
+                let actions = crate::ui::list_table::more_actions_button(
+                    format!("document-more-{id}"),
+                    crate::ui::list_table::rename_delete_menu(
+                        move |_, window, cx| {
+                            rename_page.update(cx, |page, cx| {
+                                page.start_rename(rename_id.clone(), window, cx)
+                            })
+                        },
+                        move |_, window, cx| {
+                            delete_page.update(cx, |page, cx| {
+                                page.confirm_delete(delete_id.clone(), window, cx)
+                            })
+                        },
+                    ),
+                );
+                crate::ui::list_table::row(
+                    ("document-row", ix),
+                    title_cell,
+                    crate::ui::list_table::time_label(modified, mono.clone(), cx),
+                    actions,
+                    active,
+                    ix > 0,
+                    false,
+                    cx,
+                )
+                .cursor_pointer()
+                .on_click({
+                    let page = page.clone();
+                    move |_, window, cx| {
+                        page.update(cx, |page, cx| page.open(id.clone(), window, cx))
+                    }
+                })
+                .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        let header = crate::ui::list_table::header(cx);
+        let body: AnyElement = if rows.is_empty() {
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(ui::empty_state(
+                    Ico::FileText,
+                    getnotic_i18n::tr("No documents yet"),
+                    getnotic_i18n::tr("Create a document to start writing."),
+                    cx,
+                ))
+                .into_any_element()
+        } else {
+            gpui_kit::component::v_flex()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scrollbar()
+                .children(rows)
+                .into_any_element()
+        };
+        crate::ui::list_table::page_frame()
+            .child(crate::ui::list_table::surface(cx).child(header).child(body))
+            .into_any_element()
+    }
+
+    fn render_trash_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        let now = chrono::Utc::now().timestamp().max(0) as u64;
+        let mono = cx.theme().mono_font_family.clone();
+        let page = cx.entity();
+        let rows = self
+            .trash_entries
+            .iter()
+            .enumerate()
+            .map(|(ix, entry)| {
+                let id = entry.id.clone();
+                let title: SharedString = if entry.title.trim().is_empty() {
+                    getnotic_i18n::tr("Untitled").into()
+                } else {
+                    entry.title.clone().into()
+                };
+                let deleted = i64::try_from(entry.deleted)
+                    .ok()
+                    .and_then(|timestamp| chrono::DateTime::from_timestamp(timestamp, 0))
+                    .map(|date| date.format("%Y.%m.%d %H:%M").to_string())
+                    .unwrap_or_default();
+                let days_left = entry
+                    .deleted
+                    .saturating_add(TRASH_DAYS * 86_400)
+                    .saturating_sub(now)
+                    .div_ceil(86_400);
+                let restore_id = id.clone();
+                let purge_id = id.clone();
+                let restore_page = page.clone();
+                let purge_page = page.clone();
+                let actions = crate::ui::list_table::more_actions_button(
+                    format!("document-trash-more-{id}"),
+                    move |menu, _, _| {
+                        let restore_page = restore_page.clone();
+                        let purge_page = purge_page.clone();
+                        let restore_id = restore_id.clone();
+                        let purge_id = purge_id.clone();
+                        menu.item(
+                            PopupMenuItem::new(getnotic_i18n::tr("Restore"))
+                                .icon(ui::violet_icon(Ico::Undo2))
+                                .on_click(move |_, _, cx| {
+                                    restore_page
+                                        .update(cx, |page, cx| page.restore(restore_id.clone(), cx))
+                                }),
+                        )
+                        .separator()
+                        .item(
+                            PopupMenuItem::new(getnotic_i18n::tr("Delete permanently"))
+                                .icon(ui::violet_icon(Ico::Trash))
+                                .on_click(move |_, window, cx| {
+                                    purge_page.update(cx, |page, cx| {
+                                        page.confirm_purge(purge_id.clone(), window, cx)
+                                    })
+                                }),
+                        )
+                    },
+                );
+                crate::ui::list_table::row(
+                    ("document-trash-row", ix),
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(cx.lb().text)
+                        .child(title),
+                    crate::ui::list_table::time_label(
+                        getnotic_i18n::format(
+                            "Deleted {0} · {1} days left",
+                            &[("0", deleted), ("1", days_left.to_string())],
+                        ),
+                        mono.clone(),
+                        cx,
+                    ),
+                    actions,
+                    false,
+                    ix > 0,
+                    false,
+                    cx,
+                )
+                .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        let body = gpui_kit::component::v_flex()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .children(rows)
+            .when(self.trash_entries.is_empty(), |list| {
+                list.child(div().flex_1().child(ui::empty_state(
+                    Ico::Trash,
+                    getnotic_i18n::tr("Trash is empty"),
+                    getnotic_i18n::tr("Deleted documents stay here for 30 days."),
+                    cx,
+                )))
+            });
+        crate::ui::list_table::page_frame()
+            .child(
+                crate::ui::list_table::surface(cx)
+                    .child(crate::ui::list_table::header(cx))
+                    .child(body),
+            )
+            .into_any_element()
+    }
+}
+
+impl Page for DocumentsPage {
+    fn title(&self, _cx: &App) -> SharedString {
+        getnotic_i18n::tr("Text notes").into()
+    }
+
+    fn toolbar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let page = cx.entity();
+        let e = crate::ui::echo::echo(cx);
+        let toolbar = div().flex().items_center().gap(px(8.));
+        let toolbar = toolbar.when(!self.editing && !self.show_trash, |toolbar| {
+            toolbar.child(
+                Input::new(&self.search)
+                    .w(px(192.))
+                    .prefix(ui::icon(Ico::Search, px(14.), e.muted))
+                    .cleanable(true),
+            )
+        });
+        let toolbar = toolbar.when(!self.editing, |toolbar| {
+            toolbar
+                .child(
+                    Button::new("document-toggle-trash")
+                        .outline()
+                        .small()
+                        .border_color(e.border)
+                        .bg(e.card)
+                        .text_color(e.text)
+                        .label(getnotic_i18n::tr(if self.show_trash {
+                            "My documents"
+                        } else {
+                            "Trash"
+                        }))
+                        .on_click({
+                            let page = page.clone();
+                            move |_, _, cx| page.update(cx, |page, cx| page.toggle_trash(cx))
+                        }),
+                )
+                .when(!self.show_trash, |toolbar| {
+                    toolbar
+                        .child(
+                            Button::new("document-new")
+                                .outline()
+                                .small()
+                                .border_color(e.border)
+                                .bg(e.card)
+                                .text_color(e.text)
+                                .label(getnotic_i18n::tr("New document"))
+                                .on_click({
+                                    let page = page.clone();
+                                    move |_, window, cx| {
+                                        page.update(cx, |page, cx| page.create(window, cx))
+                                    }
+                                }),
+                        )
+                        .child(
+                            Button::new("document-import")
+                                .outline()
+                                .small()
+                                .border_color(e.border)
+                                .bg(e.card)
+                                .text_color(e.text)
+                                .label(getnotic_i18n::tr("Import"))
+                                .on_click({
+                                    let page = page.clone();
+                                    move |_, window, cx| {
+                                        page.update(cx, |page, cx| page.import(window, cx))
+                                    }
+                                }),
+                        )
+                })
+        });
+        let toolbar = toolbar.when(self.editing, |toolbar| {
+            toolbar.when(self.selected.is_some(), |toolbar| {
+                toolbar
+                    .child(
+                        Button::new("document-export")
+                            .outline()
+                            .small()
+                            .border_color(e.border)
+                            .bg(e.card)
+                            .text_color(e.text)
+                            .label(getnotic_i18n::tr("Export Markdown"))
+                            .on_click({
+                                let page = page.clone();
+                                move |_, window, cx| {
+                                    page.update(cx, |page, cx| page.export_markdown(window, cx))
+                                }
+                            }),
+                    )
+                    .child(
+                        Button::new("document-export-pdf")
+                            .outline()
+                            .small()
+                            .border_color(e.border)
+                            .bg(e.card)
+                            .text_color(e.text)
+                            .label(getnotic_i18n::tr("Export PDF"))
+                            .on_click({
+                                let page = page.clone();
+                                move |_, window, cx| {
+                                    page.update(cx, |page, cx| page.export_pdf(window, cx))
+                                }
+                            }),
+                    )
+            })
+        });
+        Some(toolbar.into_any_element())
+    }
+}
+
+impl Render for DocumentsPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if getnotic_document_editor::theme::set_dark(crate::theme::is_dark(
+            self.data.read(cx).settings.app_theme,
+            window.appearance(),
+        )) {
+            if let Some(editor) = &self.editor {
+                editor.update(cx, |editor, cx| editor.refresh_theme(cx));
+            }
+        }
+        let editing = !self.show_trash && self.editing && self.editor.is_some();
+        let content = if editing {
+            self.editor
+                .clone()
+                .expect("editing requires an open document")
+                .into_any_element()
+        } else {
+            self.render_list(cx)
+        };
+        let is_save_error = self.save_error.is_some();
+        let error = self.save_error.clone().or_else(|| self.error.clone());
+        let page = cx.entity();
+        let error_notice = error.map(|error| {
+            div()
+                .absolute()
+                .bottom(px(16.))
+                .left(px(280.))
+                .max_w(px(600.))
+                .bg(cx.lb().elevated)
+                .border_1()
+                .border_color(cx.lb().separator)
+                .rounded(px(8.))
+                .px(px(12.))
+                .py(px(8.))
+                .child(
+                    gpui_kit::component::h_flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(ty::SECONDARY)
+                                .text_color(cx.lb().attention_text)
+                                .child(error),
+                        )
+                        .when(is_save_error, |row| {
+                            row.child(
+                                Button::new("document-save-retry")
+                                    .small()
+                                    .primary()
+                                    .label(getnotic_i18n::tr("Retry"))
+                                    .on_click({
+                                        let page = page.clone();
+                                        move |_, _, cx| {
+                                            page.update(cx, |page, cx| {
+                                                if let Err(err) = page.save_selected(cx) {
+                                                    page.save_error = Some(
+                                                        getnotic_i18n::format(
+                                                            "Could not save document: {0}. Use Command/Ctrl+S to retry.",
+                                                            &[("0", format!("{err:#}"))],
+                                                        )
+                                                        .into(),
+                                                    );
+                                                }
+                                                cx.notify();
+                                            });
+                                        }
+                                    }),
+                            )
+                        })
+                        .when(!is_save_error, |row| {
+                            row.child(
+                                ui::controls::bordered("document-error-dismiss", "×").on_click(
+                                    move |_, _, cx| {
+                                        page.update(cx, |page, cx| {
+                                            page.error = None;
+                                            cx.notify();
+                                        });
+                                    },
+                                ),
+                            )
+                        }),
+                )
+        });
+        gpui_kit::component::v_flex()
+            .size_full()
+            .bg(cx.lb().window)
+            .child(content)
+            .when_some(error_notice, |d, error| d.child(error))
+    }
+}

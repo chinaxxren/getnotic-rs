@@ -15,6 +15,7 @@ use uuid::Uuid;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Section {
     Meetings,
+    Documents,
     LiveTranscription,
     Settings,
 }
@@ -172,8 +173,6 @@ pub struct AppData {
     pub recording_statuses: Option<(SharedString, SharedString)>,
     /// The opt-in live transcript preview of the meeting being recorded.
     pub live_preview: getnotic_engine::LivePreview,
-    /// Screen context capture, as the engine reports it.
-    pub screen: getnotic_engine::ScreenStatus,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -201,8 +200,6 @@ pub struct ModelStatus {
     pub transcription_ready: bool,
     pub think_ready: bool,
     pub embeddings_ready: bool,
-    /// The screen text recognition (OCR) models are downloaded.
-    pub screen_text_ready: bool,
     /// "CUDA", "Vulkan" or "CPU" for the selected built-in runtime, once installed.
     pub runtime_backend: Option<SharedString>,
     /// CUDA is downloaded, but its setup GPU check has not passed.
@@ -289,7 +286,6 @@ impl AppData {
             recording_statuses: None,
             live_preview: Default::default(),
             audio_inputs: Vec::new(),
-            screen: Default::default(),
             importing: Vec::new(),
         }
     }
@@ -816,8 +812,6 @@ pub enum AppEvent {
     DownloadModel(String),
     CancelDownload(String),
     DeleteModel(String),
-    /// Download every model the current settings need.
-    PrepareModels,
     /// Start, pause, resume or retry the live transcript preview.
     LivePreview(getnotic_engine::LivePreviewCommand),
     /// Store the API key for the OpenAI-compatible server in the system

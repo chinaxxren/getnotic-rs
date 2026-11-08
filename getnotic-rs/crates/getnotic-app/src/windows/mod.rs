@@ -1,5 +1,4 @@
-//! Windows besides the main one: onboarding and the
-//! onboarding and auxiliary windows.
+//! Windows besides the main one: onboarding and auxiliary windows.
 
 pub mod onboarding;
 

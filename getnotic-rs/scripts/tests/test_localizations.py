@@ -138,7 +138,6 @@ def source_keys():
     keys.update(json.loads(m[1]) for m in re.finditer(r'title:\s*("(?:[^"\\]|\\.)*")', catalog))
     for file, constant in [
         ("pages/people.rs", "PROVENANCE"),
-        ("pages/settings/meetings.rs", "DETECTED_APPS"),
         ("windows/screen_image.rs", "MISSING"),
         ("windows/screen_image.rs", "OTHER_KEY"),
     ]:

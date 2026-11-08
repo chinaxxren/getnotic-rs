@@ -93,10 +93,10 @@ pub fn echo(cx: &App) -> Echo {
         switch_off: if dark { hex(0x555559) } else { hex(0xC8C8CC) },
         wave_idle: palette.accent_text,
         wave_live: palette.accent_text,
-        // Keep the recording controls monochrome, with clear light/dark contrast.
-        primary: if dark { hex(0xF5F5F5) } else { hex(0x18181B) },
-        primary_hover: if dark { hex(0xE5E5E5) } else { hex(0x27272A) },
-        primary_text: if dark { hex(0x18181B) } else { hex(0xFFFFFF) },
+        // Recording controls use the current theme's surface and text colors.
+        primary: if dark { hex(0x18181B) } else { hex(0xF5F5F5) },
+        primary_hover: if dark { hex(0x27272A) } else { hex(0xE5E5E5) },
+        primary_text: if dark { hex(0xFFFFFF) } else { hex(0x18181B) },
         live: palette.accent_text,
         switch_on: palette.accent_fill,
         accent: palette.accent_text,

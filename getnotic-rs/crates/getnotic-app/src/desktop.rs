@@ -176,9 +176,6 @@ fn tray_state(data: &AppData, update: Option<TrayUpdate>) -> TrayMenuState {
         recording,
         timer,
         subtitle,
-        screen_capture: data.settings.tracking_enabled
-            && data.settings.screen_context_capture_mode
-                != getnotic_core::ScreenContextMode::ActivityOnly,
         update,
     }
 }
@@ -197,7 +194,6 @@ fn refresh_tray(data: &Entity<AppData>, cx: &mut App) {
         l.recording != state.recording
             || l.interface_language != state.interface_language
             || l.subtitle != state.subtitle
-            || l.screen_capture != state.screen_capture
             || l.update != state.update
     });
     if menu_changed {

@@ -15,6 +15,32 @@ if ($p.ExitCode -ne 0) { Get-Content $log -ErrorAction SilentlyContinue; throw "
 foreach ($file in 'getnotic.exe', 'getnotic-cli.exe', 'LICENSE.txt', 'THIRD_PARTY_NOTICES.md', 'LICENSES\rust-crates.md', 'LICENSES\Apache-2.0.txt', 'vc-runtime\msvcp140.dll', 'vc-runtime\vcruntime140.dll', 'vc-runtime\vcruntime140_1.dll') {
   if (-not (Test-Path (Join-Path $app $file))) { throw "the installer did not install $file" }
 }
+Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+
+public static class GetNoticResourceCheck {
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  private static extern IntPtr LoadLibraryEx(string path, IntPtr file, uint flags);
+
+  [DllImport("kernel32.dll", EntryPoint = "FindResourceW", SetLastError = true)]
+  private static extern IntPtr FindResource(IntPtr module, IntPtr name, IntPtr type);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern bool FreeLibrary(IntPtr module);
+
+  public static bool HasApplicationIcon(string path) {
+    IntPtr module = LoadLibraryEx(path, IntPtr.Zero, 0x00000002);
+    if (module == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+    try { return FindResource(module, new IntPtr(1), new IntPtr(14)) != IntPtr.Zero; }
+    finally { FreeLibrary(module); }
+  }
+}
+'@
+if (-not [GetNoticResourceCheck]::HasApplicationIcon((Join-Path $app 'getnotic.exe'))) {
+  throw 'the installed getnotic.exe has no application icon resource'
+}
 if (-not (Test-Path $shortcut)) { throw 'no Start menu shortcut' }
 $folder = (New-Object -ComObject Shell.Application).NameSpace((Split-Path $shortcut))
 $appId = $folder.ParseName('GetNotic.lnk').ExtendedProperty('System.AppUserModel.ID')

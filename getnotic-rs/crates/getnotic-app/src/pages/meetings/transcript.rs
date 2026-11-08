@@ -27,7 +27,7 @@ impl MeetingsPage {
                     ("total", format!("{}", total)),
                     (
                         "tab",
-                        crate::ui::echo::detail_tabs()
+                        crate::ui::echo::detail_tabs(self.official.meeting.is_some())
                             .get(self.shown_tab())
                             .map_or("", |(label, _)| *label)
                             .to_string(),

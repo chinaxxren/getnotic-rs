@@ -186,6 +186,12 @@ impl LiveTranscriber {
         *state = State::new();
         self.inner.publish(&state);
     }
+
+    /// Snapshot the preview before stopping so it can become the meeting's
+    /// persisted transcript instead of being transcribed a second time.
+    pub fn snapshot(&self) -> LivePreview {
+        self.inner.state.lock().preview.clone()
+    }
 }
 
 /// What the next chunk of one track holds.

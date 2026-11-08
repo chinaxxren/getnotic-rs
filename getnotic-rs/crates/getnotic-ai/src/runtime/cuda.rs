@@ -131,6 +131,7 @@ const OLDER: Build = Build {
 pub(super) static BUILDS: [Build; 2] = [NEWEST, OLDER];
 
 /// The server archives, for the platform's asset list.
+#[cfg(not(target_os = "macos"))]
 pub(super) const SERVERS: [RuntimeAsset; 2] = [NEWEST.server, OLDER.server];
 
 /// The build the last setup selected, for download estimates.

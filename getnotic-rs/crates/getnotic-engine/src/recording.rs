@@ -12,6 +12,7 @@ use crate::events::AudioSource;
 use chrono::{DateTime, Utc};
 use getnotic_audio::{Recorder, RecorderOptions};
 use getnotic_core::model::{AttributionSource, ChunkMetadata, Segment, Transcript};
+use getnotic_core::settings::{ModelSource, TranscriptionProviderConfig};
 use getnotic_core::{Library, Meeting, Settings};
 use uuid::Uuid;
 
@@ -302,8 +303,8 @@ impl Recording {
         Ok(())
     }
 
-    pub fn stop(&self) {
-        self.finish(true);
+    pub fn stop_with_local_preview(&self, preview: Option<LivePreview>) {
+        self.finish(true, preview);
     }
 
     pub fn pause(&self) -> bool {
@@ -371,10 +372,10 @@ impl Recording {
 
     /// On quit: save what was recorded and leave processing for the next launch.
     pub fn stop_for_shutdown(&self) {
-        self.finish(false);
+        self.finish(false, None);
     }
 
-    fn finish(&self, process_now: bool) {
+    fn finish(&self, process_now: bool, local_preview: Option<LivePreview>) {
         let Some(mut active) = self.active.lock().take() else {
             return;
         };
@@ -494,13 +495,36 @@ impl Recording {
                 let _ = library.reindex_meeting(&meeting);
             }
         }
+        if !realtime_saved
+            && let Some(preview) = local_preview
+            && let Some(transcript) = local_preview_transcript(&preview)
+        {
+            if let Err(err) = library.save_transcript(&meeting, &transcript) {
+                log::warn!("could not save local real-time transcript: {err:#}");
+            } else {
+                realtime_saved = true;
+                let _ = library.mark_transcription_completed(meeting.id);
+                let _ = library.reindex_meeting(&meeting);
+            }
+        }
         let settings = self.shared.settings();
         // The GetNotic server transcribes, summarizes and draws the mind map
         // of the meetings it recorded; the local pipeline leaves them alone.
         if meeting.getnotic_meeting_id().is_some() {
             return;
         }
-        let transcribe = settings.auto_transcribe && !realtime_saved;
+        // The live local preview is intentionally provisional. Re-run the
+        // complete local transcription after stopping so the final meeting
+        // includes the tail of the recording and persists even when automatic
+        // transcription was disabled for ordinary recordings.
+        let local_realtime = settings.model_source == ModelSource::Local
+            && matches!(
+                settings
+                    .transcription_config
+                    .resolve(&settings.transcription_language),
+                TranscriptionProviderConfig::Local { .. }
+            );
+        let transcribe = (settings.auto_transcribe || local_realtime) && !realtime_saved;
         if transcribe || settings.auto_summarize {
             if process_now {
                 self.pipeline
@@ -512,6 +536,49 @@ impl Recording {
             }
         }
     }
+}
+
+fn local_preview_transcript(preview: &LivePreview) -> Option<Transcript> {
+    // A latest-12-second preview is incomplete; keep the full transcription
+    // fallback for it. Only a preview started from the beginning is durable.
+    if preview.start != Some(0.0) || preview.lines.is_empty() {
+        return None;
+    }
+    let mut segments = Vec::with_capacity(preview.lines.len());
+    for (index, line) in preview.lines.iter().enumerate() {
+        let start = line.time.max(0.0);
+        let end = preview
+            .lines
+            .get(index + 1)
+            .map(|next| next.time.max(start))
+            .unwrap_or(start + 1.0);
+        let text = line.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        segments.push(Segment {
+            start,
+            end,
+            speaker: if line.mine { "local" } else { "them" }.into(),
+            text: text.into(),
+            confidence: None,
+            timing_precision: None,
+            attribution: Some(getnotic_core::SpeakerAttribution {
+                source: if line.mine {
+                    AttributionSource::Microphone
+                } else {
+                    AttributionSource::System
+                },
+                identity: getnotic_core::SpeakerIdentity::Unresolved,
+                method: getnotic_core::AttributionMethod::Track,
+            }),
+        });
+    }
+    (!segments.is_empty()).then_some(Transcript {
+        engine: "local-realtime".into(),
+        segments,
+        ..Default::default()
+    })
 }
 
 /// Closes recordings a crash or power loss left open. Their `meta.json` has no
@@ -653,6 +720,33 @@ mod tests {
         assert_eq!(saved[0].start, 2.0);
         assert_eq!(saved[0].speaker, "1");
         assert_eq!(saved[0].text, "Hello");
+    }
+
+    #[test]
+    fn only_full_recording_previews_become_transcripts() {
+        let preview = LivePreview {
+            start: Some(0.0),
+            lines: vec![LiveLine {
+                time: 1.0,
+                mine: true,
+                text: "hello".into(),
+                speaker: String::new(),
+                translation: String::new(),
+                live: false,
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            local_preview_transcript(&preview).unwrap().segments.len(),
+            1
+        );
+        assert!(
+            local_preview_transcript(&LivePreview {
+                start: Some(2.0),
+                ..preview
+            })
+            .is_none()
+        );
     }
 
     /// A meeting whose recording stopped without `finish`: no `endedAt`, and

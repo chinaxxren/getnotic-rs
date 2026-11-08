@@ -1,6 +1,8 @@
 //! The meeting detail page in EchoMind's layout: the transcript, translation
 //! and bilingual modes, the Apple Notes style summary and the mind map.
 
+use std::collections::HashMap;
+
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -744,22 +746,36 @@ fn server_turns(items: &[getnotic_ai::getnotic_transcript::TranscriptItem]) -> V
         .collect()
 }
 
-/// Turns from the local transcript, with live translations saved beside it
-/// matched to the turn they fall in by start time.
+/// Turns from the local transcript. The grouping is shared with the official
+/// transcript parser so both sources use the same speaker and sentence rules.
 fn local_turns(doc: &MeetingDoc) -> Vec<Turn> {
-    let mut turns: Vec<Turn> = Vec::new();
-    for row in &doc.rows {
-        match turns.last_mut() {
-            Some(last) if !row.begins_turn => join_text(&mut last.3, &row.text),
-            _ => turns.push((
-                row.start,
-                row.name.clone(),
-                row.color,
-                row.text.to_string(),
-                String::new(),
-            )),
-        }
-    }
+    let labels: HashMap<_, _> = doc
+        .rows
+        .iter()
+        .map(|row| (row.speaker.clone(), (row.name.clone(), row.color)))
+        .collect();
+    let messages = doc
+        .rows
+        .iter()
+        .map(|row| getnotic_ai::getnotic_transcript::TranscriptMessage {
+            text: Some(row.text.to_string()),
+            timestamp: Some(row.start * 1000.0),
+            speaker: Some(row.speaker.clone()),
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
+    let items = getnotic_ai::getnotic_transcript::build_items(&messages);
+    let mut turns: Vec<Turn> = items
+        .into_iter()
+        .map(|item| {
+            let key = item.speaker.trim().to_lowercase();
+            let (name, color) = labels
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| (super::model::display_label(&item.speaker, false).into(), 0));
+            (item.start, name, color, item.text, item.translation)
+        })
+        .collect();
     let saved = doc
         .transcript
         .as_ref()

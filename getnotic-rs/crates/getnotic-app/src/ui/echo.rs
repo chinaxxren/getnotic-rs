@@ -154,15 +154,18 @@ pub const SEGMENTED_HEIGHT: gpui_kit::Pixels = metric::CONTROL_HEIGHT;
 pub const DETAIL_TABS_WIDTH: gpui_kit::Pixels = px(520.);
 
 /// The meeting detail tabs; a divider follows 转录和翻译.
-pub fn detail_tabs() -> [(&'static str, Ico); 6] {
-    [
+pub fn detail_tabs(include_mindmap: bool) -> Vec<(&'static str, Ico)> {
+    let mut tabs = vec![
         (getnotic_i18n::tr("Transcript"), Ico::MessageSquare),
         (getnotic_i18n::tr("Translation"), Ico::Languages),
         (getnotic_i18n::tr("Transcript and translation"), Ico::Layers),
         (getnotic_i18n::tr("Manual notes"), Ico::PenLine),
         (getnotic_i18n::tr("Summary"), Ico::FileText),
-        (getnotic_i18n::tr("Mind map"), Ico::Network),
-    ]
+    ];
+    if include_mindmap {
+        tabs.push((getnotic_i18n::tr("Mind map"), Ico::Network));
+    }
+    tabs
 }
 
 /// EchoMind's segmented control, with the active tab on an elevated surface.

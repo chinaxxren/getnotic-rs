@@ -168,7 +168,7 @@ fn apply(data: &mut AppData, event: EngineEvent, cx: &mut Context<AppData>) {
                     data.show_error(first.clone(), cx);
                 }
                 crate::desktop::show_main_window(cx);
-                if session_uuid_received {
+                if session_uuid_received || !data.settings.model_source.is_official() {
                     data.reload_and_open_meeting(meeting_id, cx);
                 } else {
                     data.reload(cx);

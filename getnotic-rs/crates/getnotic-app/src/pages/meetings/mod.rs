@@ -1072,10 +1072,15 @@ impl MeetingsPage {
     /// The highlighted detail tab: the one last picked, unless navigation
     /// (a citation, Review Speakers) has moved to another tab since.
     fn shown_tab(&self) -> usize {
-        if tab_at(self.tab_ix) == self.tab {
+        let index = if tab_at(self.tab_ix) == self.tab {
             self.tab_ix
         } else {
             tab_index(self.tab)
+        };
+        if index == 5 && self.official.meeting.is_none() {
+            4
+        } else {
+            index
         }
     }
 
@@ -1092,7 +1097,7 @@ impl MeetingsPage {
         });
         let tabs = echo::segmented(
             "meeting-tabs",
-            &echo::detail_tabs(),
+            &echo::detail_tabs(self.official.meeting.is_some()),
             self.shown_tab(),
             Some(2),
             move |ix, window, cx| on_select(&ix, window, cx),
@@ -1342,14 +1347,10 @@ impl Page for MeetingsPage {
                             )
                         });
                         let menu = menu.when(!official_meeting, |menu| {
-                            menu.item(item(
-                                getnotic_i18n::tr("Transcribe & Summarize"),
-                                |this, _, cx| this.process(true, true, cx),
-                            ))
-                            .item(item(getnotic_i18n::tr("Transcribe only"), |this, _, cx| {
+                            menu.item(item(getnotic_i18n::tr("Retranscribe"), |this, _, cx| {
                                 this.process(true, false, cx)
                             }))
-                            .item(item(getnotic_i18n::tr("Summarize again"), |this, _, cx| {
+                            .item(item(getnotic_i18n::tr("Resummarize"), |this, _, cx| {
                                 this.process(false, true, cx)
                             }))
                             .separator()
@@ -1387,14 +1388,16 @@ impl Page for MeetingsPage {
                                 },
                             )
                         })
-                        .item({
-                            let share_page = more_page.clone();
-                            PopupMenuItem::new(getnotic_i18n::tr("Share")).on_click(
-                                move |_, _, cx| {
-                                    let _ =
-                                        share_page.update(cx, |this, cx| this.share_meeting(cx));
-                                },
-                            )
+                        .when(official_meeting, |menu| {
+                            menu.item({
+                                let share_page = more_page.clone();
+                                PopupMenuItem::new(getnotic_i18n::tr("Share")).on_click(
+                                    move |_, _, cx| {
+                                        let _ = share_page
+                                            .update(cx, |this, cx| this.share_meeting(cx));
+                                    },
+                                )
+                            })
                         })
                     }),
             )

@@ -370,7 +370,13 @@ impl AppData {
                         this.meetings = meetings;
                         this.meetings_loaded = true;
                         this.revision += 1;
-                        this.open_meeting(meeting_id, MeetingTab::Summary, None, cx);
+                        let tab = this
+                            .settings
+                            .model_source
+                            .is_official()
+                            .then_some(MeetingTab::Summary)
+                            .unwrap_or(MeetingTab::Transcript);
+                        this.open_meeting(meeting_id, tab, None, cx);
                     }
                     Err(err) => this.show_error(
                         getnotic_i18n::format(
@@ -798,7 +804,7 @@ pub enum AppEvent {
     StopRecording,
     SettingsChanged,
     AppearanceChanged,
-    /// Transcribe and/or summarize a meeting again (Retry, "Transcribe & Summarize", "Summarize again").
+    /// Transcribe and/or summarize a meeting again (Retry, "Retranscribe", "Resummarize").
     ProcessMeeting {
         meeting_id: Uuid,
         transcribe: bool,

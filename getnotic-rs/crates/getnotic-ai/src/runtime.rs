@@ -87,7 +87,7 @@ impl RuntimeAsset {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 const ASSETS: &[RuntimeAsset] = &[
     cuda::SERVERS[0],
     cuda::SERVERS[1],
@@ -107,7 +107,43 @@ const ASSETS: &[RuntimeAsset] = &[
     },
 ];
 
-#[cfg(not(windows))]
+#[cfg(all(windows, target_arch = "aarch64"))]
+const ASSETS: &[RuntimeAsset] = &[
+    RuntimeAsset {
+        backend: LlamaBackend::Vulkan,
+        tag: "win-vulkan-arm64",
+        name: "llama-b11669-bin-win-vulkan-arm64.zip",
+        size: 24_817_965,
+        sha256: "963d3b185362cadca3de643409f916a5ce95dd0f7fd8617ba9ee5d8833ac1ef3",
+    },
+    RuntimeAsset {
+        backend: LlamaBackend::Cpu,
+        tag: "win-cpu-arm64",
+        name: "llama-b11669-bin-win-cpu-arm64.zip",
+        size: 12_442_177,
+        sha256: "9cff39ffed17edcd03a7d876073f74d7b48cd43a1e5eafdd59ee094185ad871b",
+    },
+];
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const ASSETS: &[RuntimeAsset] = &[RuntimeAsset {
+    backend: LlamaBackend::Cpu,
+    tag: "macos-arm64",
+    name: "llama-b11669-bin-macos-arm64.tar.gz",
+    size: 12_191_582,
+    sha256: "dbed55493d72bc1ba2babc8770d669c2289b5bc4ee9fb2a4dfc158d45b7d13fd",
+}];
+
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+const ASSETS: &[RuntimeAsset] = &[RuntimeAsset {
+    backend: LlamaBackend::Cpu,
+    tag: "macos-x64",
+    name: "llama-b11669-bin-macos-x64.tar.gz",
+    size: 11_677_404,
+    sha256: "cab28238d78158109b48deb27b05d50e0dcef56275d2e76da9ca8281526c7532",
+}];
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const ASSETS: &[RuntimeAsset] = &[
     cuda::SERVERS[0],
     cuda::SERVERS[1],
@@ -124,6 +160,24 @@ const ASSETS: &[RuntimeAsset] = &[
         name: "llama-b11669-bin-ubuntu-x64.tar.gz",
         size: 17_851_611,
         sha256: "cf07c1c112d709bd67e522017471de57ed0ec8bea031d732c5422351c07f65ac",
+    },
+];
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const ASSETS: &[RuntimeAsset] = &[
+    RuntimeAsset {
+        backend: LlamaBackend::Vulkan,
+        tag: "ubuntu-vulkan-arm64",
+        name: "llama-b11669-bin-ubuntu-vulkan-arm64.tar.gz",
+        size: 24_187_561,
+        sha256: "d283522e479c0d532e3a04d715dd852ffb2d95925caa6d41ef2ba53a65e46a51",
+    },
+    RuntimeAsset {
+        backend: LlamaBackend::Cpu,
+        tag: "ubuntu-arm64",
+        name: "llama-b11669-bin-ubuntu-arm64.tar.gz",
+        size: 13_900_160,
+        sha256: "9ac6fda2058d35677608a06f751a50122ddfa4ce0ddb7f084466b8e79b6d4a99",
     },
 ];
 
@@ -2232,7 +2286,14 @@ mod tests {
 
     #[test]
     fn pinned_assets_exist_for_this_platform() {
-        assert_eq!(assets().len(), 4);
+        let expected = if cfg!(target_os = "macos") {
+            1
+        } else if cfg!(target_arch = "aarch64") {
+            2
+        } else {
+            4
+        };
+        assert_eq!(assets().len(), expected);
         for asset in assets() {
             assert_eq!(asset.sha256.len(), 64);
             assert!(
@@ -2290,6 +2351,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn cuda_download_size_includes_libraries_without_inflating_auto() {
         assert_eq!(
             download_bytes("cuda"),
@@ -2349,6 +2411,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn cuda_selection_keeps_the_automatic_backend_until_setup_succeeds() {
         let dir = tempfile::tempdir().unwrap();
         let manager = RuntimeManager::new(LibraryPaths::new(dir.path()), &Settings::default());
@@ -2393,6 +2456,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn choosing_cuda_requires_its_own_complete_installation() {
         let dir = tempfile::tempdir().unwrap();
         let manager = RuntimeManager::new(LibraryPaths::new(dir.path()), &Settings::default());
@@ -2438,6 +2502,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn changing_backend_invalidates_resolution_and_requires_next_lease_to_switch() {
         let dir = tempfile::tempdir().unwrap();
         let manager = RuntimeManager::new(LibraryPaths::new(dir.path()), &Settings::default());
@@ -2522,7 +2587,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     fn fresh_cuda_files_survive_a_failed_final_probe() {
         let dir = tempfile::tempdir().unwrap();
         let settings = Settings {
@@ -2806,6 +2871,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn intact_cuda_install_is_reused_without_probing_or_downloading() {
         let dir = tempfile::tempdir().unwrap();
         let manager = RuntimeManager::new(LibraryPaths::new(dir.path()), &Settings::default());
@@ -2914,6 +2980,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn storage_includes_unselected_and_incomplete_cuda_files() {
         let dir = tempfile::tempdir().unwrap();
         let manager = RuntimeManager::new(LibraryPaths::new(dir.path()), &Settings::default());

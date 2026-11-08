@@ -61,7 +61,6 @@ pub struct TranscriptRow {
     pub name: SharedString,
     pub color: usize,
     pub text: SharedString,
-    pub begins_turn: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -306,15 +305,13 @@ fn transcript_rows(transcript: &Transcript, speakers: &Speakers) -> Vec<Transcri
             continue;
         }
         let key = Transcript::canonical_speaker_key(&segment.speaker);
-        let begins_turn = rows.last().is_none_or(|last| last.speaker != key);
         rows.push(TranscriptRow {
             start: segment.start,
             end: segment.end,
+            speaker: key.clone(),
             name: speakers.name(&key).into(),
             color: speakers.color_index(&key),
-            speaker: key,
             text: text.into(),
-            begins_turn,
         });
     }
     rows

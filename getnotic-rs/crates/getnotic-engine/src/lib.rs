@@ -30,12 +30,13 @@ use getnotic_core::{Library, Settings};
 use recording::RecordingStart;
 
 fn uses_local_realtime(settings: &Settings) -> bool {
-    matches!(
-        settings
-            .transcription_config
-            .resolve(&settings.transcription_language),
-        getnotic_core::settings::TranscriptionProviderConfig::Local { .. }
-    )
+    settings.model_source == getnotic_core::settings::ModelSource::Local
+        && matches!(
+            settings
+                .transcription_config
+                .resolve(&settings.transcription_language),
+            getnotic_core::settings::TranscriptionProviderConfig::Local { .. }
+        )
 }
 
 pub use events::*;
@@ -220,10 +221,17 @@ fn dispatch(shared: Arc<Shared>, receiver: Receiver<Command>) {
                 }
             }
             Command::StopRecording => {
-                if !recording.uses_official_realtime() && uses_local_realtime(&shared.settings()) {
+                let local_preview = if !recording.uses_official_realtime()
+                    && uses_local_realtime(&shared.settings())
+                {
+                    Some(live.snapshot())
+                } else {
+                    None
+                };
+                if local_preview.is_some() {
                     live.stop();
                 }
-                recording.stop();
+                recording.stop_with_local_preview(local_preview);
             }
             Command::ProcessMeeting {
                 meeting_id,

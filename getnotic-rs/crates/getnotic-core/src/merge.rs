@@ -14,7 +14,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::library::{Library, TRANSCRIPT_FILE, read_json, write_json};
+use crate::library::{Library, read_json, write_json};
 use crate::model::{Meeting, Transcript};
 
 pub const MANIFEST_FILE: &str = "merge-manifest.json";
@@ -113,7 +113,6 @@ pub struct MergeResult {
 #[derive(Clone, Debug)]
 struct Source {
     meeting: Meeting,
-    folder: PathBuf,
     duration: f64,
     start: f64,
     end: f64,
@@ -210,14 +209,9 @@ fn build(
     // unrelated screen activity, so the merge stays imported.
     merged.imported_file_names = (!imported.is_empty()).then_some(imported);
 
-    let (transcript, transcript_sources) = merged_transcript(sources)?;
+    let (transcript, transcript_sources) = merged_transcript(library, sources)?;
     if let Some(transcript) = &transcript {
-        write_json(&folder.join(TRANSCRIPT_FILE), transcript).map_err(fail)?;
-        crate::library::write_atomic(
-            &folder.join(crate::library::TRANSCRIPT_MD_FILE),
-            transcript.markdown().as_bytes(),
-        )
-        .map_err(|e| fail(e.into()))?;
+        library.save_transcript(&merged, transcript).map_err(fail)?;
     }
 
     let mut audio_sources = BTreeSet::new();
@@ -321,10 +315,9 @@ fn prepare_sources(library: &Library, meetings: &[Meeting]) -> Result<Vec<Source
         if meeting.is_live() {
             return Err(MergeError::RecordingStillActive(title));
         }
-        let folder = library.meeting_dir(meeting);
         let audio = library.audio(meeting);
         let has_audio = audio.mic.is_some() || audio.system.is_some();
-        if !folder.join(TRANSCRIPT_FILE).is_file() && !has_audio {
+        if library.transcript(meeting).ok().flatten().is_none() && !has_audio {
             return Err(MergeError::NoUsableEvidence(title));
         }
         let raw = meeting.duration_seconds();
@@ -333,7 +326,6 @@ fn prepare_sources(library: &Library, meetings: &[Meeting]) -> Result<Vec<Source
         }
         sources.push(Source {
             meeting: meeting.clone(),
-            folder,
             duration: raw,
             start: 0.0,
             end: raw,
@@ -357,6 +349,7 @@ fn normalized_title(title: &str, sources: &[Source]) -> String {
 /// The sources' segments inside their ranges, shifted onto the merged
 /// timeline, with source-scoped speakers. Also returns which sources had any.
 fn merged_transcript(
+    library: &Library,
     sources: &[Source],
 ) -> Result<(Option<Transcript>, BTreeSet<usize>), MergeError> {
     let mut merged = Transcript {
@@ -366,13 +359,12 @@ fn merged_transcript(
     let mut covered = BTreeSet::new();
     let mut offset = 0.0;
     for (index, source) in sources.iter().enumerate() {
-        let transcript: Option<Transcript> = read_json(&source.folder.join(TRANSCRIPT_FILE))
-            .map_err(|_| {
-                MergeError::CannotCreateMeeting(format!(
-                    "the transcript for {} could not be read",
-                    source.meeting.display_title()
-                ))
-            })?;
+        let transcript = library.transcript(&source.meeting).map_err(|_| {
+            MergeError::CannotCreateMeeting(format!(
+                "the transcript for {} could not be read",
+                source.meeting.display_title()
+            ))
+        })?;
         if let Some(transcript) = transcript {
             let before = merged.segments.len();
             for segment in &transcript.segments {
@@ -699,7 +691,7 @@ mod tests {
         for source in all.iter().filter(|m| m.id != merged.id) {
             assert_eq!(source.merged_into_meeting_id, Some(merged.id));
             assert!(source.merged_source_meeting_ids.is_none());
-            assert!(library.meeting_dir(source).join(TRANSCRIPT_FILE).is_file());
+            assert!(library.transcript(source).unwrap().is_some());
         }
     }
 

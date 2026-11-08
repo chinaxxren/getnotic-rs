@@ -278,12 +278,9 @@ impl MergeSheet {
     ) {
         meetings.sort_by_key(|m| m.started_at);
         let library = data.read(cx).library.clone();
-        let has_transcript = meetings.iter().any(|m| {
-            library
-                .meeting_dir(m)
-                .join(getnotic_core::library::TRANSCRIPT_FILE)
-                .is_file()
-        });
+        let has_transcript = meetings
+            .iter()
+            .any(|meeting| library.transcript(meeting).ok().flatten().is_some());
         let first = meetings
             .first()
             .map(|m| m.display_title())

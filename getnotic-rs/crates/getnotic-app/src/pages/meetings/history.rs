@@ -17,7 +17,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
-use super::{Entry, MeetingsPage};
+use super::{Entry, MeetingListKind, MeetingsPage};
 use crate::i18n::h_flex;
 use crate::state::AppData;
 use crate::theme::{metric, ty};
@@ -72,7 +72,7 @@ impl MeetingsPage {
     /// The selected model source decides whether this list comes from the
     /// official server or the local library.
     fn history_meetings(&self) -> Vec<Meeting> {
-        if self.model_source.is_official() {
+        if self.list_kind == MeetingListKind::Official {
             let query = self.query.to_lowercase();
             return self
                 .remote_meetings
@@ -101,7 +101,7 @@ impl MeetingsPage {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if self.model_source.is_official() {
+        if self.list_kind == MeetingListKind::Official {
             self.load_remote_meetings(cx);
         }
         let e = echo::echo(cx);
@@ -113,7 +113,7 @@ impl MeetingsPage {
         let (loaded, importing) = {
             let data = self.data.read(cx);
             (
-                if self.model_source.is_official() {
+                if self.list_kind == MeetingListKind::Official {
                     self.remote_meetings.is_some()
                 } else {
                     data.meetings_loaded
@@ -147,21 +147,22 @@ impl MeetingsPage {
         let header = crate::ui::list_table::header(cx);
 
         let body: AnyElement = if rows.is_empty() {
-            let message =
-                if self.remote_meetings_error.is_some() && self.model_source.is_official() {
-                    self.remote_meetings_error.as_deref().unwrap_or_default()
-                } else if !loaded {
-                    if self.model_source.is_official() {
-                        getnotic_i18n::tr("Loading official meetings\u{2026}")
-                    } else {
-                        getnotic_i18n::tr("Loading my notes\u{2026}")
-                    }
-                } else if self.query.is_empty() {
-                    getnotic_i18n::tr("No notes yet")
+            let message = if self.remote_meetings_error.is_some()
+                && self.list_kind == MeetingListKind::Official
+            {
+                self.remote_meetings_error.as_deref().unwrap_or_default()
+            } else if !loaded {
+                if self.list_kind == MeetingListKind::Official {
+                    getnotic_i18n::tr("Loading official meetings\u{2026}")
                 } else {
-                    getnotic_i18n::tr("No matching notes found")
+                    getnotic_i18n::tr("Loading my notes\u{2026}")
                 }
-                .to_string();
+            } else if self.query.is_empty() {
+                getnotic_i18n::tr("No notes yet")
+            } else {
+                getnotic_i18n::tr("No matching notes found")
+            }
+            .to_string();
             v_flex()
                 .flex_1()
                 .min_h_0()
@@ -173,7 +174,8 @@ impl MeetingsPage {
                 .child(ui::icon(Ico::FileText, px(32.), e.muted.opacity(0.6)))
                 .child(message)
                 .when(
-                    self.model_source.is_official() && self.remote_meetings_error.is_some(),
+                    self.list_kind == MeetingListKind::Official
+                        && self.remote_meetings_error.is_some(),
                     |this| {
                         this.child(
                             Button::new("history-retry-official")

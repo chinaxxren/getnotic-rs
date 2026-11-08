@@ -1,4 +1,4 @@
-//! `transcript.json` (`GetNotic/Models/Transcript.swift`, `SpeakerAttribution.swift`).
+//! Structured transcript data stored in the local SQLite library.
 
 use std::collections::BTreeMap;
 
@@ -92,6 +92,54 @@ mod chunk_tests {
         chunk.succeeded("local", "model", Some("en".into()));
         assert_eq!(chunk.attempts, 3);
         assert!(chunk.last_error.is_none());
+    }
+}
+
+#[cfg(test)]
+mod markdown_tests {
+    use super::*;
+
+    #[test]
+    fn markdown_round_trips_display_turns_and_translation() {
+        let transcript = Transcript {
+            segments: vec![Segment {
+                start: 61.125,
+                end: 62.0,
+                speaker: "me".into(),
+                text: "你好，世界。".into(),
+                confidence: None,
+                timing_precision: None,
+                attribution: Some(SpeakerAttribution::microphone_user()),
+            }],
+            translations: vec![TurnTranslation {
+                start: 61.125,
+                speaker: "me".into(),
+                text: "Hello, world.".into(),
+                language: "en".into(),
+            }],
+            ..Default::default()
+        };
+        let markdown = transcript.markdown();
+        assert_eq!(
+            markdown,
+            "[00:01:01.125] **Me**: 你好，世界。\n  > Hello, world."
+        );
+        assert_eq!(
+            Transcript::markdown_turns(&markdown),
+            vec![MarkdownTurn {
+                start: 61.125,
+                speaker: "Me".into(),
+                text: "你好，世界。".into(),
+                translation: "Hello, world.".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn markdown_parser_accepts_legacy_second_precision() {
+        let turns = Transcript::markdown_turns("**[00:00:02] Me:** hello");
+        assert_eq!(turns[0].start, 2.0);
+        assert_eq!(turns[0].text, "hello");
     }
 }
 
@@ -333,11 +381,73 @@ impl Transcript {
             .cloned()
             .unwrap_or_else(|| Self::default_speaker_name(&segment.speaker));
         Some(format!(
-            "**[{}] {}:** {}",
-            crate::time::stamp(segment.start),
+            "[{}] **{}**: {}",
+            markdown_stamp(segment.start),
             name,
             text
         ))
+    }
+
+    /// The display turns stored in the canonical Markdown transcript.
+    /// End times are intentionally omitted from Markdown; callers derive them
+    /// from the next turn when they need a playback range.
+    pub fn markdown_turns(markdown: &str) -> Vec<MarkdownTurn> {
+        let mut turns = Vec::new();
+        for block in markdown.split("\n\n") {
+            let mut lines = block.lines();
+            let Some(header) = lines.next().map(str::trim) else {
+                continue;
+            };
+            let (start, speaker, text) = if let Some(close) = header.find("] **") {
+                let Some(start) = parse_markdown_stamp(header.get(1..close).unwrap_or_default())
+                else {
+                    continue;
+                };
+                let rest = &header[close + 4..];
+                let Some(separator) = rest.find("**: ") else {
+                    continue;
+                };
+                (
+                    start,
+                    rest[..separator].trim(),
+                    rest[separator + 4..].trim(),
+                )
+            } else if let Some(open) = header.find("**[") {
+                let Some(offset) = header[open + 3..].find(']') else {
+                    continue;
+                };
+                let close = open + 3 + offset;
+                let Some(start) = parse_markdown_stamp(&header[open + 3..close]) else {
+                    continue;
+                };
+                let rest = &header[close + 1..];
+                let Some(separator) = rest.find(":** ") else {
+                    continue;
+                };
+                (
+                    start,
+                    rest[..separator].trim(),
+                    rest[separator + 4..].trim(),
+                )
+            } else {
+                continue;
+            };
+            let translation = lines
+                .next()
+                .and_then(|line| line.trim().strip_prefix("> "))
+                .unwrap_or_default()
+                .trim();
+            if text.is_empty() && translation.is_empty() {
+                continue;
+            }
+            turns.push(MarkdownTurn {
+                start,
+                speaker: speaker.to_string(),
+                text: text.to_string(),
+                translation: translation.to_string(),
+            });
+        }
+        turns
     }
 
     /// `segment-%04d-%010lld-%010lld`: index, start ms, end ms.
@@ -367,12 +477,23 @@ impl Transcript {
         out.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
-    /// `transcript.md`: `**[HH:MM:SS] Name:** text`, blank-line separated.
+    /// `transcript.md`: `[HH:MM:SS.mmm] **Name**: text`, blank-line separated.
     pub fn markdown(&self) -> String {
         let roster = self.speaker_roster();
         self.segments
             .iter()
-            .filter_map(|segment| Self::markdown_line(segment, &roster))
+            .filter_map(|segment| {
+                let mut line = Self::markdown_line(segment, &roster)?;
+                for translation in self.translations.iter().filter(|translation| {
+                    (translation.start - segment.start).abs() <= 0.5
+                        && Self::canonical_speaker_key(&translation.speaker)
+                            == Self::canonical_speaker_key(&segment.speaker)
+                        && !translation.text.trim().is_empty()
+                }) {
+                    line.push_str(&format!("\n  > {}", Self::display_text(&translation.text)));
+                }
+                Some(line)
+            })
             .collect::<Vec<_>>()
             .join("\n\n")
     }
@@ -387,6 +508,37 @@ impl Transcript {
     pub fn duration(&self) -> f64 {
         self.segments.iter().map(|s| s.end).fold(0.0, f64::max)
     }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarkdownTurn {
+    pub start: f64,
+    pub speaker: String,
+    pub text: String,
+    pub translation: String,
+}
+
+fn parse_markdown_stamp(raw: &str) -> Option<f64> {
+    let parts: Vec<&str> = raw.trim().split(':').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let hours = parts[0].parse::<f64>().ok()?;
+    let minutes = parts[1].parse::<f64>().ok()?;
+    let seconds = parts[2].parse::<f64>().ok()?;
+    (hours >= 0.0 && (0.0..60.0).contains(&minutes) && (0.0..60.0).contains(&seconds))
+        .then_some(hours * 3600.0 + minutes * 60.0 + seconds)
+}
+
+fn markdown_stamp(seconds: f64) -> String {
+    let milliseconds = (seconds.max(0.0) * 1000.0).round() as u64;
+    format!(
+        "{:02}:{:02}:{:02}.{:03}",
+        milliseconds / 3_600_000,
+        (milliseconds / 60_000) % 60,
+        (milliseconds / 1_000) % 60,
+        milliseconds % 1_000
+    )
 }
 
 impl SpeakerAttribution {

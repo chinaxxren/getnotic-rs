@@ -1,8 +1,8 @@
 //! GetNotic's local library for Linux and Windows.
 //!
 //! The on-disk format follows the macOS app (`GetNotic/Services/StorageManager.swift`):
-//! one folder per meeting with `meta.json`, `transcript.json`, `summary.md`,
-//! `outcomes.json` and friends, plus `getnoticv3.sqlite` for search indexes,
+//! one folder per meeting with metadata, audio and notes, plus `getnoticv3.sqlite`
+//! for structured transcripts and search indexes,
 //! activity blocks and screen context. A library written by either app can be
 //! read by the other; audio tracks are the one difference (`mic.wav`/`system.wav`
 //! here, `mic.m4a`/`system.m4a` on macOS), and each app reads the other's.

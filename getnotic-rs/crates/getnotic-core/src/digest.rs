@@ -740,7 +740,6 @@ pub fn title_and_tag(title: &str) -> (&str, Option<&str>) {
 }
 
 const MEETING_ARTIFACTS: &[&str] = &[
-    "transcript.json",
     "summary.md",
     "notes.md",
     "outcomes.json",
@@ -811,6 +810,14 @@ impl Library {
                 .into_iter()
                 .flatten()
                 .max();
+            let transcript_at = self.transcript_updated_at(&meeting);
+            latest = [
+                latest,
+                (transcript_at > 0.0).then(|| crate::time::from_epoch(transcript_at)),
+            ]
+            .into_iter()
+            .flatten()
+            .max();
         }
         Ok(latest)
     }

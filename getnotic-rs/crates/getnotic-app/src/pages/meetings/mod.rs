@@ -71,6 +71,13 @@ pub(crate) enum Entry {
     Meeting { meeting: Box<Meeting>, live: bool },
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum MeetingListKind {
+    #[default]
+    Local,
+    Official,
+}
+
 /// Notes save state shown beside "Your notes".
 #[derive(Clone, PartialEq)]
 pub(crate) enum NotesStatus {
@@ -114,6 +121,7 @@ pub struct MeetingsPage {
     /// The meeting the workspace shows.
     selected: Option<Uuid>,
     model_source: ModelSource,
+    pub(crate) list_kind: MeetingListKind,
     /// Every selected meeting, for merging and deleting several at once;
     /// just `selected` unless Ctrl- or Shift-clicked.
     selection: Vec<Uuid>,
@@ -257,6 +265,7 @@ impl MeetingsPage {
             list_state: ListState::new(0, ListAlignment::Top, px(400.)),
             selected: None,
             model_source,
+            list_kind: MeetingListKind::Official,
             selection: Vec::new(),
             selection_anchor: None,
             doc: None,
@@ -319,6 +328,21 @@ impl MeetingsPage {
         };
         this.on_data_changed(window, cx);
         this
+    }
+
+    pub(crate) fn set_list_kind(&mut self, kind: MeetingListKind, cx: &mut Context<Self>) {
+        if self.list_kind == kind {
+            return;
+        }
+        self.flush_notes(cx);
+        self.stop_playback();
+        self.selected = None;
+        self.selection.clear();
+        self.doc = None;
+        self.history_page = 1;
+        self.remote_meetings_error = None;
+        self.list_kind = kind;
+        cx.notify();
     }
 
     // ------------------------------------------------------------ data flow
@@ -394,7 +418,7 @@ impl MeetingsPage {
         self.selection.retain(|id| {
             data.meeting(*id).is_some()
                 || Some(*id) == live
-                || (self.model_source.is_official()
+                || (self.list_kind == MeetingListKind::Official
                     && self
                         .remote_meetings
                         .as_ref()
@@ -403,7 +427,7 @@ impl MeetingsPage {
         let exists = self.selected.is_some_and(|id| {
             data.meeting(id).is_some()
                 || Some(id) == live
-                || (self.model_source.is_official()
+                || (self.list_kind == MeetingListKind::Official
                     && self
                         .remote_meetings
                         .as_ref()
@@ -428,15 +452,11 @@ impl MeetingsPage {
             .filter(|m| m.id == id)
             .cloned()
             .or_else(|| {
-                if self.model_source.is_official() {
-                    self.remote_meetings
-                        .as_ref()?
-                        .iter()
-                        .find(|meeting| meeting.id == id)
-                        .cloned()
-                } else {
-                    None
-                }
+                self.remote_meetings
+                    .as_ref()?
+                    .iter()
+                    .find(|meeting| meeting.id == id)
+                    .cloned()
             })
             .or_else(|| data.meeting(id).cloned())
     }
@@ -512,7 +532,7 @@ impl MeetingsPage {
 
     /// The selected meetings that exist, in list order.
     pub(crate) fn selected_meetings(&self, cx: &App) -> Vec<Meeting> {
-        if self.model_source.is_official() {
+        if self.list_kind == MeetingListKind::Official {
             return Vec::new();
         }
         let data = self.data.read(cx);

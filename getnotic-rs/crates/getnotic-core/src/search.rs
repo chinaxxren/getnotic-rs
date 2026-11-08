@@ -16,7 +16,6 @@ use crate::timeline::table_exists;
 /// Files whose contents become documents; any newer write reindexes.
 pub const SOURCE_FILES: &[&str] = &[
     "meta.json",
-    "transcript.json",
     "summary.md",
     "notes.md",
     "outcomes.json",
@@ -26,7 +25,6 @@ pub const SOURCE_FILES: &[&str] = &[
 /// Source file behind each removable document kind: deleting one cannot
 /// raise the newest modification time, so its rows are checked separately.
 const DOCUMENT_SOURCES: &[(DocKind, &str)] = &[
-    (DocKind::Segment, "transcript.json"),
     (DocKind::Summary, "summary.md"),
     (DocKind::Notes, "notes.md"),
     (DocKind::Outcome, "outcomes.json"),

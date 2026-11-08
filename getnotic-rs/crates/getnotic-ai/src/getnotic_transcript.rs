@@ -93,6 +93,94 @@ pub fn fetch(
     Ok(build_items(&parse_payload(&body)))
 }
 
+/// The stable local representation used by the official meeting detail page.
+/// Each turn is one original line followed by an optional translation quote.
+pub fn to_markdown(items: &[TranscriptItem]) -> String {
+    items
+        .iter()
+        .filter(|item| !item.text.trim().is_empty() || !item.translation.trim().is_empty())
+        .map(|item| {
+            let speaker = item.speaker.trim().replace(['\n', '\r'], " ");
+            let text = item.text.trim().replace(['\n', '\r'], " ");
+            let translation = item.translation.trim().replace(['\n', '\r'], " ");
+            let mut line = format!(
+                "[{}] **{}**: {}",
+                markdown_stamp(item.start),
+                if speaker.is_empty() {
+                    "Speaker"
+                } else {
+                    &speaker
+                },
+                text
+            );
+            if !translation.is_empty() {
+                line.push_str(&format!("\n  > {translation}"));
+            }
+            line
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn markdown_stamp(seconds: f64) -> String {
+    let milliseconds = (seconds.max(0.0) * 1000.0).round() as u64;
+    format!(
+        "{:02}:{:02}:{:02}.{:03}",
+        milliseconds / 3_600_000,
+        (milliseconds / 60_000) % 60,
+        (milliseconds / 1_000) % 60,
+        milliseconds % 1_000
+    )
+}
+
+fn parse_markdown_stamp(raw: &str) -> Option<f64> {
+    let parts: Vec<&str> = raw.trim().split(':').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let hours = parts[0].parse::<f64>().ok()?;
+    let minutes = parts[1].parse::<f64>().ok()?;
+    let seconds = parts[2].parse::<f64>().ok()?;
+    (hours >= 0.0 && (0.0..60.0).contains(&minutes) && (0.0..60.0).contains(&seconds))
+        .then_some(hours * 3600.0 + minutes * 60.0 + seconds)
+}
+
+/// Reads the deterministic Markdown written by [`to_markdown`].
+pub fn from_markdown(markdown: &str) -> Vec<TranscriptItem> {
+    let mut items = Vec::new();
+    for block in markdown.split("\n\n") {
+        let mut lines = block.lines();
+        let Some(header) = lines.next().map(str::trim) else {
+            continue;
+        };
+        let Some(close) = header.find("] **") else {
+            continue;
+        };
+        let Some(start) = header.get(1..close).and_then(parse_markdown_stamp) else {
+            continue;
+        };
+        let rest = &header[close + 4..];
+        let Some(separator) = rest.find("**: ") else {
+            continue;
+        };
+        let speaker = rest[..separator].trim().to_string();
+        let text = rest[separator + 4..].trim().to_string();
+        let translation = lines
+            .next()
+            .and_then(|line| line.trim().strip_prefix("> "))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        items.push(TranscriptItem {
+            speaker,
+            start,
+            text,
+            translation,
+        });
+    }
+    items
+}
+
 /// An array, `{transcription: […]}`, `{messages: […]}`, or one JSON per line.
 pub fn parse_payload(body: &str) -> Vec<TranscriptMessage> {
     let body = body.trim();
@@ -449,5 +537,21 @@ mod tests {
         ]);
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].text, "今天开会。");
+    }
+
+    #[test]
+    fn markdown_cache_round_trips_transcript_and_translation() {
+        let items = vec![TranscriptItem {
+            speaker: "Speaker 1".into(),
+            start: 61.125,
+            text: "你好，世界。".into(),
+            translation: "Hello, world.".into(),
+        }];
+        let markdown = to_markdown(&items);
+        assert_eq!(
+            markdown,
+            "[00:01:01.125] **Speaker 1**: 你好，世界。\n  > Hello, world."
+        );
+        assert_eq!(from_markdown(&markdown), items);
     }
 }

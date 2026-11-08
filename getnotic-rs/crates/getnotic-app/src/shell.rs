@@ -13,6 +13,7 @@ use gpui_kit::{
 };
 
 use crate::auth::LoginPage;
+use crate::pages::meetings::MeetingListKind;
 use crate::pages::{
     Page, documents::DocumentsPage, meetings::MeetingsPage, settings::SettingsPage,
 };
@@ -28,6 +29,7 @@ pub struct Workspace {
     live_transcription: Entity<crate::pages::live_transcription::LiveTranscriptionPage>,
     login: Entity<LoginPage>,
     sidebar_open: bool,
+    audio_notes_expanded: bool,
     _subscriptions: Vec<Subscription>,
 }
 impl Workspace {
@@ -48,6 +50,7 @@ impl Workspace {
             login: cx.new(|_| LoginPage::new()),
             data,
             sidebar_open: true,
+            audio_notes_expanded: true,
             _subscriptions: subscriptions,
         }
     }
@@ -119,6 +122,7 @@ impl Workspace {
     fn render_sidebar(&self, section: Section, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let e = echo::echo(cx);
         let documents = self.documents.clone();
+        let meetings = self.meetings.clone();
         let live = {
             let data = self.data.read(cx);
             data.recording.is_active() && data.live_preview.state != LivePreviewState::Paused
@@ -135,9 +139,7 @@ impl Workspace {
                 .cursor_pointer()
                 .text_size(ty::CONTROL)
                 .when(selected, |this| {
-                    this.bg(e.nav_selected)
-                        .text_color(e.text)
-                        .font_weight(FontWeight::SEMIBOLD)
+                    this.text_color(e.accent).font_weight(FontWeight::SEMIBOLD)
                 })
                 .when(!selected, |this| {
                     this.text_color(e.nav_text)
@@ -207,58 +209,143 @@ impl Workspace {
                             .child(getnotic_i18n::tr("Feature menu")),
                     )
                     .child(
-                        row(
-                            "sidebar-live-transcription",
-                            Ico::Radio,
-                            if live { e.recording } else { e.secondary },
-                            getnotic_i18n::tr("Live transcription"),
-                            section == Section::LiveTranscription,
-                        )
-                        .when(live, |this| {
-                            this.child(div().flex_1()).child(
-                                div()
-                                    .size(px(8.))
-                                    .rounded_full()
-                                    .bg(e.recording)
-                                    .with_animation(
-                                        "sidebar-recording",
-                                        Animation::new(std::time::Duration::from_millis(1000))
-                                            .repeat(),
-                                        |dot, delta| dot.opacity(1. - 0.75 * delta),
-                                    ),
+                        h_flex().w_full().child(
+                            row(
+                                "sidebar-live-transcription",
+                                Ico::Radio,
+                                if live { e.recording } else { e.secondary },
+                                getnotic_i18n::tr("Live transcription"),
+                                section == Section::LiveTranscription,
                             )
-                        })
-                        .on_click(navigate(Section::LiveTranscription)),
+                            .w_auto()
+                            .when(live, |this| {
+                                this.child(div().flex_1()).child(
+                                    div()
+                                        .size(px(8.))
+                                        .rounded_full()
+                                        .bg(e.recording)
+                                        .with_animation(
+                                            "sidebar-recording",
+                                            Animation::new(std::time::Duration::from_millis(1000))
+                                                .repeat(),
+                                            |dot, delta| dot.opacity(1. - 0.75 * delta),
+                                        ),
+                                )
+                            })
+                            .on_click(navigate(Section::LiveTranscription)),
+                        ),
                     )
                     .child(
-                        row(
-                            "sidebar-meetings",
-                            Ico::AudioLines,
-                            e.secondary,
-                            getnotic_i18n::tr("Voice notes"),
-                            section == Section::Meetings,
+                        h_flex().w_full().child(
+                            row(
+                                "sidebar-meetings",
+                                Ico::AudioLines,
+                                e.secondary,
+                                getnotic_i18n::tr("Audio notes"),
+                                false,
+                            )
+                            .w_auto()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.audio_notes_expanded = !this.audio_notes_expanded;
+                                this.data.update(cx, |data, cx| {
+                                    data.meeting_focus = None;
+                                    data.meeting_list_requested = true;
+                                    data.navigate(Section::Meetings, cx);
+                                });
+                            })),
+                        ),
+                    )
+                    .when(self.audio_notes_expanded, |this| {
+                        this.child(
+                            h_flex().w_full().child(
+                                row(
+                                    "sidebar-local-notes",
+                                    Ico::HardDrive,
+                                    e.secondary,
+                                    getnotic_i18n::tr("Local notes"),
+                                    false,
+                                )
+                                .ml(px(16.))
+                                .mr(px(8.))
+                                .w_auto()
+                                .pl(px(18.))
+                                .when(
+                                    section == Section::Meetings
+                                        && meetings.read(cx).list_kind == MeetingListKind::Local,
+                                    |this| {
+                                        this.text_color(e.accent).font_weight(FontWeight::SEMIBOLD)
+                                    },
+                                )
+                                .on_click({
+                                    let meetings = meetings.clone();
+                                    let navigate = navigate(Section::Meetings);
+                                    move |event, window, cx| {
+                                        meetings.update(cx, |page, cx| {
+                                            page.set_list_kind(MeetingListKind::Local, cx)
+                                        });
+                                        navigate(event, window, cx);
+                                    }
+                                }),
+                            ),
                         )
-                        .on_click(navigate(Section::Meetings)),
+                        .child(
+                            h_flex().w_full().child(
+                                row(
+                                    "sidebar-official-notes",
+                                    Ico::CloudUpload,
+                                    e.secondary,
+                                    getnotic_i18n::tr("Official notes"),
+                                    false,
+                                )
+                                .ml(px(16.))
+                                .mr(px(8.))
+                                .w_auto()
+                                .pl(px(18.))
+                                .when(
+                                    section == Section::Meetings
+                                        && meetings.read(cx).list_kind == MeetingListKind::Official,
+                                    |this| {
+                                        this.text_color(e.accent).font_weight(FontWeight::SEMIBOLD)
+                                    },
+                                )
+                                .on_click({
+                                    let meetings = meetings.clone();
+                                    let navigate = navigate(Section::Meetings);
+                                    move |event, window, cx| {
+                                        meetings.update(cx, |page, cx| {
+                                            page.set_list_kind(MeetingListKind::Official, cx)
+                                        });
+                                        navigate(event, window, cx);
+                                    }
+                                }),
+                            ),
+                        )
+                    })
+                    .child(
+                        h_flex().w_full().child(
+                            row(
+                                "sidebar-documents",
+                                Ico::FileText,
+                                e.secondary,
+                                getnotic_i18n::tr("Text notes"),
+                                section == Section::Documents,
+                            )
+                            .w_auto()
+                            .on_click(navigate(Section::Documents)),
+                        ),
                     )
                     .child(
-                        row(
-                            "sidebar-documents",
-                            Ico::FileText,
-                            e.secondary,
-                            getnotic_i18n::tr("Text notes"),
-                            section == Section::Documents,
-                        )
-                        .on_click(navigate(Section::Documents)),
-                    )
-                    .child(
-                        row(
-                            "sidebar-settings",
-                            Ico::Settings,
-                            e.secondary,
-                            getnotic_i18n::tr("Settings"),
-                            section == Section::Settings,
-                        )
-                        .on_click(navigate(Section::Settings)),
+                        h_flex().w_full().child(
+                            row(
+                                "sidebar-settings",
+                                Ico::Settings,
+                                e.secondary,
+                                getnotic_i18n::tr("Settings"),
+                                section == Section::Settings,
+                            )
+                            .w_auto()
+                            .on_click(navigate(Section::Settings)),
+                        ),
                     ),
             )
             .child(div().flex_1())

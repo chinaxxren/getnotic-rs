@@ -188,11 +188,12 @@ impl Library {
     /// Newest modification time of the files embeddings come from.
     pub fn embedding_source_mtime(&self, meeting: &Meeting) -> f64 {
         let dir = self.meeting_dir(meeting);
-        ["transcript.json", "summary.md", "notes.md"]
+        ["summary.md", "notes.md"]
             .iter()
             .filter_map(|f| std::fs::metadata(dir.join(f)).ok()?.modified().ok())
             .map(|m| crate::time::to_epoch(chrono::DateTime::<chrono::Utc>::from(m)))
             .fold(0.0, f64::max)
+            .max(self.transcript_updated_at(meeting))
     }
 
     /// The chunks to embed for one meeting.

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result, bail};
 use chrono::{DateTime, Datelike as _, Local, Utc};
 use parking_lot::Mutex;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension as _};
 use uuid::Uuid;
 
 use crate::ids;
@@ -20,8 +20,6 @@ use crate::model::*;
 use crate::paths::LibraryPaths;
 
 pub const META_FILE: &str = "meta.json";
-pub const TRANSCRIPT_FILE: &str = "transcript.json";
-pub const TRANSCRIPT_MD_FILE: &str = "transcript.md";
 pub const SUMMARY_FILE: &str = "summary.md";
 pub const NOTES_FILE: &str = "notes.md";
 const REMOVED_ACTION_FILES: &[&str] = &[
@@ -52,6 +50,16 @@ CREATE TABLE IF NOT EXISTS pipeline_jobs (meeting_id TEXT PRIMARY KEY, transcrib
     transcription_completed INTEGER NOT NULL DEFAULT 0, summarize INTEGER NOT NULL,
     summary_follows_setting INTEGER NOT NULL DEFAULT 1, attempts INTEGER NOT NULL DEFAULT 0,
     enqueued_at REAL NOT NULL, last_error TEXT);
+CREATE TABLE IF NOT EXISTS meeting_transcripts (
+    meeting_id TEXT PRIMARY KEY,
+    transcript_json TEXT NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS official_transcripts (
+    meeting_id TEXT PRIMARY KEY,
+    content TEXT NOT NULL,
+    updated_at REAL NOT NULL
+);
 "#;
 
 /// A cheap-to-clone handle on one library root.
@@ -401,6 +409,8 @@ impl Library {
                 db.execute("DELETE FROM embeddings WHERE meeting_id = ?1", [&id])?;
                 db.execute("DELETE FROM embedded_meetings WHERE meeting_id = ?1", [&id])?;
                 db.execute("DELETE FROM pipeline_jobs WHERE meeting_id = ?1", [&id])?;
+                db.execute("DELETE FROM meeting_transcripts WHERE meeting_id = ?1", [&id])?;
+                db.execute("DELETE FROM official_transcripts WHERE meeting_id = ?1", [&id])?;
             }
             Ok(())
         })
@@ -419,20 +429,84 @@ impl Library {
     // ------------------------------------------------------------- artifacts
 
     pub fn transcript(&self, meeting: &Meeting) -> Result<Option<Transcript>> {
-        read_json(&self.meeting_dir(meeting).join(TRANSCRIPT_FILE))
+        let id = crate::ids::uuid_upper(&meeting.id);
+        self.with_db(|db| {
+            let raw = db
+                .query_row(
+                    "SELECT transcript_json FROM meeting_transcripts WHERE meeting_id = ?1",
+                    [&id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?;
+            raw.map(|value| {
+                serde_json::from_str(&value)
+                    .with_context(|| format!("decoding transcript for {}", meeting.id))
+            })
+            .transpose()
+        })
     }
 
-    /// Writes `transcript.json` and the matching `transcript.md`, withdrawing
-    /// overnight memory built from the old transcript first.
-    pub fn save_transcript(&self, meeting: &Meeting, transcript: &Transcript) -> Result<()> {
-        let dir = self.meeting_dir(meeting);
-        crate::evidence::with_meeting_mutation(self.paths().root(), &[meeting], || {
-            write_json(&dir.join(TRANSCRIPT_FILE), transcript)?;
-            write_atomic(
-                &dir.join(TRANSCRIPT_MD_FILE),
-                transcript.markdown().as_bytes(),
+    pub(crate) fn transcript_updated_at(&self, meeting: &Meeting) -> f64 {
+        let id = crate::ids::uuid_upper(&meeting.id);
+        self.with_db(|db| {
+            Ok(db
+                .query_row(
+                    "SELECT updated_at FROM meeting_transcripts WHERE meeting_id = ?1",
+                    [&id],
+                    |row| row.get::<_, f64>(0),
+                )
+                .optional()?
+                .unwrap_or(0.0))
+        })
+        .unwrap_or(0.0)
+    }
+
+    pub fn official_transcript(&self, meeting: &Meeting) -> Result<Option<String>> {
+        let id = crate::ids::uuid_upper(&meeting.id);
+        self.with_db(|db| {
+            Ok(db
+                .query_row(
+                    "SELECT content FROM official_transcripts WHERE meeting_id = ?1",
+                    [&id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?)
+        })
+    }
+
+    pub fn save_official_transcript(&self, meeting: &Meeting, content: &str) -> Result<()> {
+        if self.is_read_only() {
+            bail!("the library is open read-only");
+        }
+        let id = crate::ids::uuid_upper(&meeting.id);
+        self.with_db(|db| {
+            db.execute(
+                "INSERT INTO official_transcripts(meeting_id, content, updated_at) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT(meeting_id) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at",
+                rusqlite::params![id, content, crate::time::to_epoch(chrono::Utc::now())],
             )?;
             Ok(())
+        })
+    }
+
+    /// Stores the structured transcript in SQLite. Markdown is generated only
+    /// in memory for presentation and is never persisted as a file.
+    pub fn save_transcript(&self, meeting: &Meeting, transcript: &Transcript) -> Result<()> {
+        let id = crate::ids::uuid_upper(&meeting.id);
+        let value = serde_json::to_string(transcript).context("encoding transcript")?;
+        crate::evidence::with_meeting_mutation(self.paths().root(), &[meeting], || {
+            self.with_db(|db| {
+                db.execute(
+                    "INSERT INTO meeting_transcripts(meeting_id, transcript_json, updated_at) VALUES (?1, ?2, ?3) \
+                     ON CONFLICT(meeting_id) DO UPDATE SET transcript_json = excluded.transcript_json, updated_at = excluded.updated_at",
+                    rusqlite::params![id, value, crate::time::to_epoch(chrono::Utc::now())],
+                )?;
+                db.execute(
+                    "UPDATE indexed_meetings SET source_mtime = 0 WHERE meeting_id = ?1",
+                    [&id],
+                )?;
+                Ok(())
+            })
         })
     }
 

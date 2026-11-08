@@ -749,6 +749,32 @@ fn server_turns(items: &[getnotic_ai::getnotic_transcript::TranscriptItem]) -> V
 /// Turns from the local transcript. The grouping is shared with the official
 /// transcript parser so both sources use the same speaker and sentence rules.
 fn local_turns(doc: &MeetingDoc) -> Vec<Turn> {
+    if let Some(markdown) = doc.transcript_markdown.as_deref() {
+        let parsed = getnotic_core::Transcript::markdown_turns(markdown);
+        if !parsed.is_empty() {
+            let mut speakers = Vec::<String>::new();
+            return parsed
+                .into_iter()
+                .map(|item| {
+                    let key = item.speaker.trim().to_lowercase();
+                    let color = match speakers.iter().position(|speaker| speaker == &key) {
+                        Some(ix) => ix,
+                        None => {
+                            speakers.push(key);
+                            speakers.len() - 1
+                        }
+                    };
+                    (
+                        item.start,
+                        super::model::display_label(&item.speaker, false).into(),
+                        color,
+                        item.text,
+                        item.translation,
+                    )
+                })
+                .collect();
+        }
+    }
     let labels: HashMap<_, _> = doc
         .rows
         .iter()

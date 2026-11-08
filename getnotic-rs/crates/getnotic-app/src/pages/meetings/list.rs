@@ -124,7 +124,7 @@ impl MeetingsPage {
             "up" => self.move_selection(-1, window, cx),
             "down" => self.move_selection(1, window, cx),
             "delete" => {
-                if self.model_source.is_official() {
+                if self.list_kind == super::MeetingListKind::Official {
                     cx.stop_propagation();
                     return;
                 }

@@ -4,8 +4,6 @@
 //! map (read, or generated when there is none). Each part arrives on its own
 //! so the tabs fill in as the server answers.
 
-use std::fs;
-use std::path::Path;
 use std::time::Duration;
 
 use getnotic_ai::getnotic_summary::{MindmapNode, SummaryClient, SummaryState};
@@ -17,14 +15,6 @@ use super::MeetingsPage;
 
 fn should_wait_for_auto_summary(opened_after_recording: bool, enabled: bool) -> bool {
     opened_after_recording && enabled
-}
-
-fn cache_transcript(path: &Path, items: &[TranscriptItem]) -> anyhow::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, serde_json::to_vec(items)?)?;
-    Ok(())
 }
 
 /// One part of an official meeting.
@@ -57,13 +47,11 @@ impl MeetingsPage {
     /// Starts loading the shown meeting from the server, or clears the
     /// official state for a meeting this computer transcribed.
     pub(super) fn load_official(&mut self, cx: &mut Context<Self>) {
-        let meeting = self
-            .doc
-            .as_ref()
-            .map(|d| (d.meeting.clone(), d.folder.clone()));
-        let server_id = meeting.as_ref().and_then(|(m, _)| m.getnotic_meeting_id());
+        let meeting = self.doc.as_ref().map(|d| d.meeting.clone());
+        let server_id = meeting.as_ref().and_then(|m| m.getnotic_meeting_id());
         let token = getnotic_engine::secrets::getnotic_token();
-        let (Some((meeting, folder)), Some(id), Some(token)) = (meeting, server_id, token) else {
+        let transcript_library = self.data.read(cx).library.clone();
+        let (Some(meeting), Some(id), Some(token)) = (meeting, server_id, token) else {
             self.official = Official::default();
             self.update_find_matches();
             return;
@@ -127,10 +115,6 @@ impl MeetingsPage {
         }
         let base = getnotic_core::config::Config::global().base_url();
         let local = meeting.id;
-        let transcript_cache = id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-')
-            .then(|| folder.join(format!("getnotic-transcript-{id}.json")));
         log::info!(
             "official meeting detail: loading server transcript and summary for {}",
             meeting.short_id()
@@ -158,24 +142,20 @@ impl MeetingsPage {
         let transcript = {
             let (base, token, id) = (base.clone(), token.clone(), id.clone());
             cx.spawn(async move |this, cx| {
+                let transcript_library = transcript_library.clone();
                 let result: Result<Vec<TranscriptItem>, TranscriptError> = cx.background_executor().spawn(async move {
-                    if let Some(path) = &transcript_cache {
-                        if let Ok(bytes) = fs::read(path) {
-                            if let Ok(items) = serde_json::from_slice::<Vec<TranscriptItem>>(&bytes)
-                                && !items.is_empty()
-                            {
-                                log::info!("official meeting detail: using cached server transcript local={local} turns={}", items.len());
-                                return Ok(items);
-                            }
+                    if let Ok(Some(markdown)) = transcript_library.official_transcript(&meeting) {
+                        let items = getnotic_transcript::from_markdown(&markdown);
+                        if !items.is_empty() {
+                            return Ok(items);
                         }
                     }
                     let items = getnotic_transcript::fetch(&base, &token, &id)?;
-                    if !items.is_empty()
-                        && let Some(path) = &transcript_cache
-                    {
-                        if let Err(err) = cache_transcript(path, &items) {
-                            log::warn!("could not cache server transcript local={local}: {err:#}");
-                        }
+                    if !items.is_empty() {
+                        let _ = transcript_library.save_official_transcript(
+                            &meeting,
+                            &getnotic_transcript::to_markdown(&items),
+                        );
                     }
                     Ok(items)
                 }).await;
@@ -317,22 +297,5 @@ mod tests {
         assert!(should_wait_for_auto_summary(true, true));
         assert!(!should_wait_for_auto_summary(true, false));
         assert!(!should_wait_for_auto_summary(false, true));
-    }
-
-    #[test]
-    fn transcript_cache_creates_missing_parent_directories() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("meeting/transcript.json");
-        let items = vec![TranscriptItem {
-            speaker: "Speaker 1".into(),
-            start: 1.0,
-            text: "Hello".into(),
-            translation: String::new(),
-        }];
-
-        cache_transcript(&path, &items).unwrap();
-
-        let cached: Vec<TranscriptItem> = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(cached, items);
     }
 }

@@ -62,9 +62,8 @@ impl Session {
     }
 
     pub fn transcript_markdown(&self, meeting: &Meeting) -> Option<String> {
-        getnotic_core::library::read_text(&self.folder(meeting).join("transcript.md"))
-            .ok()
-            .flatten()
+        self.transcript(meeting)
+            .map(|transcript| transcript.markdown())
     }
 
     pub fn transcript(&self, meeting: &Meeting) -> Option<Transcript> {

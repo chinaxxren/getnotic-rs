@@ -15,6 +15,9 @@ pub struct MeetingDoc {
     pub meeting: Meeting,
     pub folder: PathBuf,
     pub transcript: Option<Transcript>,
+    /// Canonical Markdown used by the detail view. The structured transcript
+    /// remains available for indexing and background processing.
+    pub transcript_markdown: Option<String>,
     pub summary: Option<String>,
     pub notes: String,
     pub has_audio: bool,
@@ -218,6 +221,7 @@ pub fn load(library: &Library, meeting: Meeting) -> MeetingDoc {
         log::warn!("transcript for {}: {err:#}", meeting.id);
         None
     });
+    let transcript_markdown = transcript.as_ref().map(Transcript::markdown);
     let summary = library.summary(&meeting).ok().flatten();
     let notes = library.notes(&meeting).unwrap_or_default();
     // The WAV tracks this app records, or the `.m4a` a macOS library keeps:
@@ -268,6 +272,7 @@ pub fn load(library: &Library, meeting: Meeting) -> MeetingDoc {
         meeting,
         folder,
         transcript,
+        transcript_markdown,
         summary,
         notes,
         has_audio,

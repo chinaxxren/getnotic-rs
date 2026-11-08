@@ -77,6 +77,7 @@ if $check; then
   fi
   echo "LICENSES/rust-crates.md is up to date."
 else
+  mkdir -p "$(dirname "$OUT")"
   cat "$new" > "$OUT"
   echo "Wrote LICENSES/rust-crates.md"
 fi

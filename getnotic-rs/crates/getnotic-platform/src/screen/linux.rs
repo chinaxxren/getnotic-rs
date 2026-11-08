@@ -26,7 +26,7 @@ pub(super) fn window_capture() -> Box<dyn WindowCapture> {
         Desktop::Gnome | Desktop::Kde | Desktop::OtherWayland(_) => {
             Box::new(super::wayland::Portal::new(desktop.clone()))
         }
-        Desktop::Headless | Desktop::Windows => Box::new(Unavailable(
+        Desktop::Headless | Desktop::Windows | Desktop::MacOS => Box::new(Unavailable(
             "No desktop session was found, so GetNotic cannot capture screen context.".into(),
         )),
     }

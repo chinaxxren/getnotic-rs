@@ -57,7 +57,7 @@ pub(super) fn source() -> Box<dyn ActivitySource> {
             "GetNotic cannot see which window is in front on {}. Day memory needs X11, GNOME, KDE Plasma, Hyprland or Sway.",
             desktop.label()
         )),
-        Desktop::Headless | Desktop::Windows => Err(anyhow::anyhow!(
+        Desktop::Headless | Desktop::Windows | Desktop::MacOS => Err(anyhow::anyhow!(
             "No desktop session was found, so GetNotic cannot see which app is in front."
         )),
     };

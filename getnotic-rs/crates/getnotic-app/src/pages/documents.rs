@@ -22,7 +22,7 @@ use gpui_kit::{
 
 use super::Page;
 use crate::state::AppData;
-use crate::theme::{LbThemeExt as _, ty};
+use crate::theme::{LbThemeExt as _, metric, ty};
 use crate::ui::{self, Ico};
 
 pub struct DocumentsPage {
@@ -1244,6 +1244,7 @@ impl Page for DocumentsPage {
                     Button::new("document-toggle-trash")
                         .outline()
                         .small()
+                        .h(metric::CONTROL_HEIGHT)
                         .border_color(e.border)
                         .bg(e.card)
                         .text_color(e.text)
@@ -1263,6 +1264,7 @@ impl Page for DocumentsPage {
                             Button::new("document-new")
                                 .outline()
                                 .small()
+                                .h(metric::CONTROL_HEIGHT)
                                 .border_color(e.border)
                                 .bg(e.card)
                                 .text_color(e.text)
@@ -1278,6 +1280,7 @@ impl Page for DocumentsPage {
                             Button::new("document-import")
                                 .outline()
                                 .small()
+                                .h(metric::CONTROL_HEIGHT)
                                 .border_color(e.border)
                                 .bg(e.card)
                                 .text_color(e.text)
@@ -1298,6 +1301,7 @@ impl Page for DocumentsPage {
                         Button::new("document-export")
                             .outline()
                             .small()
+                            .h(metric::CONTROL_HEIGHT)
                             .border_color(e.border)
                             .bg(e.card)
                             .text_color(e.text)
@@ -1313,6 +1317,7 @@ impl Page for DocumentsPage {
                         Button::new("document-export-pdf")
                             .outline()
                             .small()
+                            .h(metric::CONTROL_HEIGHT)
                             .border_color(e.border)
                             .bg(e.card)
                             .text_color(e.text)

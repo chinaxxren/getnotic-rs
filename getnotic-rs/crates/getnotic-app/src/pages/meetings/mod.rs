@@ -1192,6 +1192,7 @@ impl Page for MeetingsPage {
                     Ico::CircleStop,
                     getnotic_i18n::tr("Stop Recording"),
                 )
+                .h(metric::CONTROL_HEIGHT)
                 .text_color(red)
                 .on_click(move |_, _, cx| data.update(cx, |data, cx| data.stop_recording(cx)))
                 .into_any_element(),
@@ -1233,6 +1234,7 @@ impl Page for MeetingsPage {
             .child(
                 Button::new("meeting-more")
                     .ghost()
+                    .h(metric::CONTROL_HEIGHT)
                     .child(menu_glyph(Ico::Ellipsis, !compact, cx))
                     .tooltip(getnotic_i18n::tr("More meeting actions"))
                     .dropdown_menu(move |menu, _, _| {

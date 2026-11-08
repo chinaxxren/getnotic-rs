@@ -47,6 +47,7 @@ impl MeetingsPage {
                     .id("meeting-upload-file")
                     .gap(px(6.))
                     .items_center()
+                    .h(metric::CONTROL_HEIGHT)
                     .px(px(14.))
                     .py(px(6.))
                     .rounded(px(8.))

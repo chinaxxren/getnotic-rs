@@ -9,7 +9,7 @@ use getnotic_engine::{LivePreviewCommand, LivePreviewState};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FontWeight, Hsla,
@@ -22,7 +22,7 @@ use uuid::Uuid;
 use crate::i18n::{self, h_flex};
 use crate::pages::Page;
 use crate::state::{AppData, AppEvent, RecordingState};
-use crate::theme::ty;
+use crate::theme::{metric, ty};
 use crate::ui::echo;
 use crate::ui::{self, Ico};
 
@@ -387,6 +387,7 @@ impl LiveTranscriptionPage {
         let target_current = target.clone();
         let source_menu = Button::new("live-source-language")
             .outline()
+            .h(metric::CONTROL_HEIGHT)
             .disabled(recording_active)
             .label(i18n::content_language_label(&source))
             .dropdown_menu(move |mut menu, _, _| {
@@ -410,6 +411,7 @@ impl LiveTranscriptionPage {
             });
         let target_menu = Button::new("live-target-language")
             .outline()
+            .h(metric::CONTROL_HEIGHT)
             .disabled(recording_active)
             .label(i18n::content_language_label(&target))
             .dropdown_menu(move |mut menu, _, _| {
@@ -436,6 +438,7 @@ impl LiveTranscriptionPage {
             .gap(px(14.))
             .child(
                 h_flex()
+                    .h(metric::CONTROL_HEIGHT)
                     .items_center()
                     .gap(px(8.))
                     .child(
@@ -463,6 +466,7 @@ impl LiveTranscriptionPage {
             .child(
                 h_flex()
                     .id("live-languages")
+                    .h(metric::CONTROL_HEIGHT)
                     .items_center()
                     .gap(px(8.))
                     .when(!recording_active, |this| {
@@ -480,13 +484,14 @@ impl LiveTranscriptionPage {
                     .child(target_menu),
             )
             .child(
-                div()
-                    .id("show-live-hud")
-                    .px(px(8.))
-                    .py(px(4.))
-                    .cursor_pointer()
-                    .text_color(e.body)
-                    .child(getnotic_i18n::tr("Mini window"))
+                Button::new("show-live-hud")
+                    .outline()
+                    .small()
+                    .h(metric::CONTROL_HEIGHT)
+                    .border_color(e.border)
+                    .bg(e.card)
+                    .text_color(e.text)
+                    .label(getnotic_i18n::tr("Mini window"))
                     .on_click(move |_, window, cx| {
                         crate::hud::set_visible(true, cx);
                         window.remove_window();

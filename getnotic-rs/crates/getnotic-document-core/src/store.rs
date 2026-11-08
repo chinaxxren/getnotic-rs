@@ -29,6 +29,9 @@ pub struct Meta {
     /// 父文档: the page this one hangs under in the 我的文档库 tree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// One-level note folder; folders cannot contain other folders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
     /// Position among its siblings (milliseconds of the last move); 0 falls
     /// back to `created`.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -61,6 +64,7 @@ impl Default for Meta {
             width: PageWidth::default(),
             catalogue_closed: true,
             parent: None,
+            folder_id: None,
             order: 0,
             starred: 0,
             reading: false,
@@ -179,6 +183,15 @@ pub struct TrashEntry {
     pub parent: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Folder {
+    pub id: String,
+    pub name: String,
+    pub created: u64,
+    #[serde(default)]
+    pub order: u64,
+}
+
 /// The 回收站 is emptied after 30 days.
 pub const TRASH_DAYS: u64 = 30;
 
@@ -206,6 +219,7 @@ pub struct Store {
     root: PathBuf,
     index: HashMap<String, Meta>,
     trash: HashMap<String, Trashed>,
+    folders: HashMap<String, Folder>,
     /// Problems found while opening the library (a damaged index recovered
     /// from its backup …), for the window to tell the user once.
     pub warnings: Vec<String>,
@@ -418,10 +432,12 @@ impl Store {
             "回收站索引",
             &mut warnings,
         );
+        let folders = load_json(&root.join("folders.json"), "文件夹索引", &mut warnings);
         let mut store = Store {
             root,
             index,
             trash,
+            folders,
             warnings,
             loaded: Default::default(),
             parsed: HashMap::new(),
@@ -492,11 +508,81 @@ impl Store {
         if let Some(trash) = reread(&self.root.join("trash").join("index.json")) {
             self.trash = trash;
         }
+        if let Some(folders) = reread(&self.root.join("folders.json")) {
+            self.folders = folders;
+        }
         Ok(WriteLock(f))
     }
 
     fn save_index(&self) -> Result<()> {
         save_json(&self.root.join("index.json"), &self.index)
+    }
+
+    fn save_folders(&self) -> Result<()> {
+        save_json(&self.root.join("folders.json"), &self.folders)
+    }
+
+    pub fn list_folders(&self) -> Vec<Folder> {
+        let mut folders: Vec<_> = self.folders.values().cloned().collect();
+        folders.sort_by_key(|folder| (folder.order, folder.created, folder.name.to_lowercase()));
+        folders
+    }
+
+    pub fn create_folder(&mut self, name: &str) -> Result<Folder> {
+        let name = name.trim();
+        anyhow::ensure!(!name.is_empty(), "文件夹名称不能为空");
+        anyhow::ensure!(name.chars().count() <= 80, "文件夹名称过长");
+        let _lock = self.begin_write()?;
+        let created = now();
+        let folder = Folder {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: name.to_string(),
+            created,
+            order: created,
+        };
+        self.folders.insert(folder.id.clone(), folder.clone());
+        self.save_folders()?;
+        Ok(folder)
+    }
+
+    pub fn rename_folder(&mut self, id: &str, name: &str) -> Result<()> {
+        let name = name.trim();
+        anyhow::ensure!(!name.is_empty(), "文件夹名称不能为空");
+        let _lock = self.begin_write()?;
+        let folder = self
+            .folders
+            .get_mut(id)
+            .ok_or_else(|| anyhow::anyhow!("文件夹不存在"))?;
+        folder.name = name.to_string();
+        self.save_folders()
+    }
+
+    pub fn delete_folder(&mut self, id: &str) -> Result<()> {
+        let _lock = self.begin_write()?;
+        anyhow::ensure!(self.folders.remove(id).is_some(), "文件夹不存在");
+        for meta in self.index.values_mut() {
+            if meta.folder_id.as_deref() == Some(id) {
+                meta.folder_id = None;
+            }
+        }
+        self.save_index()?;
+        self.save_folders()
+    }
+
+    pub fn set_folder(&mut self, id: &str, folder_id: Option<&str>) -> Result<Meta> {
+        let _lock = self.begin_write()?;
+        if let Some(folder_id) = folder_id {
+            anyhow::ensure!(self.folders.contains_key(folder_id), "文件夹不存在");
+        }
+        let meta = self
+            .index
+            .get_mut(id)
+            .ok_or_else(|| anyhow::anyhow!("文档不存在"))?;
+        meta.folder_id = folder_id.map(str::to_string);
+        meta.order = now();
+        let meta = meta.clone();
+        self.save_index()?;
+        Ok(meta)
     }
 
     /// All documents found on disk. A `.xml` file dropped into `docs/` by hand
@@ -607,7 +693,12 @@ impl Store {
 
     /// `save` for callers that already hold the write lock.
     fn save_now(&mut self, id: &str, doc: &Document) -> Result<Meta> {
-        let xml = docxml::serialize(doc);
+        // Keep an empty document representable after a save/reload cycle.
+        let mut normalized = doc.clone();
+        if normalized.blocks.is_empty() {
+            normalized.blocks.push(crate::model::Block::text(""));
+        }
+        let xml = docxml::serialize(&normalized);
         if let Some(previous) = self.loaded.borrow().get(id) {
             let disk = std::fs::read_to_string(self.path(id))?;
             anyhow::ensure!(
@@ -1223,6 +1314,7 @@ mod tests {
         let mut s = Store {
             root: lib.0.clone(),
             index: HashMap::new(),
+            folders: HashMap::new(),
             trash: serde_json::from_slice(&index).unwrap(),
             warnings: vec![],
             loaded: Default::default(),
@@ -1230,6 +1322,33 @@ mod tests {
         };
         assert_eq!(s.list_trash().len(), 1);
         assert_eq!(s.trash.len(), 1);
+    }
+
+    #[test]
+    fn folders_move_notes_and_unfile_on_delete() {
+        let lib = Lib::new("folders");
+        let mut store = lib.open();
+        let id = store.create_from(&doc("笔记")).unwrap();
+        let folder = store.create_folder("项目").unwrap();
+        store.set_folder(&id, Some(&folder.id)).unwrap();
+        assert_eq!(store.list_folders()[0].name, "项目");
+        assert_eq!(
+            store.list()[0].meta.folder_id.as_deref(),
+            Some(folder.id.as_str())
+        );
+        store.delete_folder(&folder.id).unwrap();
+        assert!(store.list_folders().is_empty());
+        assert!(store.list()[0].meta.folder_id.is_none());
+    }
+
+    #[test]
+    fn empty_document_round_trips() {
+        let lib = Lib::new("empty-document");
+        let mut store = lib.open();
+        let id = store.create_from(&Document::default()).unwrap();
+        let loaded = store.load(&id).unwrap();
+        assert_eq!(loaded.blocks.len(), 1);
+        assert!(loaded.plain_text().is_empty());
     }
 
     /// Two copies of the app on one library: neither writes back a stale

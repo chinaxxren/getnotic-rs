@@ -3,6 +3,7 @@
 
 use crate::i18n::h_flex;
 use getnotic_engine::LivePreviewState;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::{TitleBar, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -15,7 +16,10 @@ use gpui_kit::{
 use crate::auth::LoginPage;
 use crate::pages::meetings::MeetingListKind;
 use crate::pages::{
-    Page, documents::DocumentsPage, meetings::MeetingsPage, settings::SettingsPage,
+    Page,
+    documents::{DocumentFilter, DocumentsPage},
+    meetings::MeetingsPage,
+    settings::SettingsPage,
 };
 use crate::state::{AppData, BackgroundKind, RecordingState, Section};
 use crate::theme::{LbThemeExt as _, metric, ty};
@@ -24,12 +28,13 @@ use crate::ui::{self, Ico, echo};
 pub struct Workspace {
     data: Entity<AppData>,
     meetings: Entity<MeetingsPage>,
-    documents: Option<Entity<DocumentsPage>>,
+    documents: Entity<DocumentsPage>,
     settings: Entity<SettingsPage>,
     live_transcription: Entity<crate::pages::live_transcription::LiveTranscriptionPage>,
     login: Entity<LoginPage>,
     sidebar_open: bool,
     audio_notes_expanded: bool,
+    documents_expanded: bool,
     _subscriptions: Vec<Subscription>,
 }
 impl Workspace {
@@ -38,7 +43,7 @@ impl Workspace {
         let subscriptions = vec![cx.observe(&data, |_, _, cx| cx.notify())];
         Self {
             meetings: cx.new(|cx| MeetingsPage::new(window, cx)),
-            documents: None,
+            documents: cx.new(|cx| DocumentsPage::new(window, cx)),
             settings: cx.new(|cx| SettingsPage::new(window, cx)),
             live_transcription: cx.new(|cx| {
                 crate::pages::live_transcription::LiveTranscriptionPage::new(
@@ -51,15 +56,15 @@ impl Workspace {
             data,
             sidebar_open: true,
             audio_notes_expanded: true,
+            documents_expanded: true,
             _subscriptions: subscriptions,
         }
     }
 
     pub fn save_documents_before_close(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(documents) = &self.documents else {
-            return true;
-        };
-        let saved = documents.update(cx, |page, cx| page.save_before_window_close(cx));
+        let saved = self
+            .documents
+            .update(cx, |page, cx| page.save_before_window_close(cx));
         if !saved {
             self.data.update(cx, |data, cx| {
                 data.section = Section::Documents;
@@ -102,16 +107,7 @@ impl Workspace {
         }
         match section {
             Section::Meetings => parts(&self.meetings, window, cx),
-            Section::Documents => {
-                if self.documents.is_none() {
-                    self.documents = Some(cx.new(|cx| DocumentsPage::new(window, cx)));
-                }
-                parts(
-                    self.documents.as_ref().expect("document page initialized"),
-                    window,
-                    cx,
-                )
-            }
+            Section::Documents => parts(&self.documents, window, cx),
             Section::LiveTranscription => parts(&self.live_transcription, window, cx),
             Section::Settings => parts(&self.settings, window, cx),
         }
@@ -123,6 +119,8 @@ impl Workspace {
         let e = echo::echo(cx);
         let documents = self.documents.clone();
         let meetings = self.meetings.clone();
+        let document_folders = documents.read(cx).folders.clone();
+        let document_filter = documents.read(cx).filter().clone();
         let live = {
             let data = self.data.read(cx);
             data.recording.is_active() && data.live_preview.state != LivePreviewState::Paused
@@ -153,9 +151,7 @@ impl Workspace {
             let data = self.data.clone();
             let documents = documents.clone();
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                if target == Section::Documents
-                    && let Some(documents) = &documents
-                {
+                if target == Section::Documents {
                     documents.update(cx, |page, cx| page.show_list(cx));
                 }
                 data.update(cx, |data, cx| {
@@ -328,12 +324,137 @@ impl Workspace {
                                 Ico::FileText,
                                 e.secondary,
                                 getnotic_i18n::tr("Text notes"),
-                                section == Section::Documents,
+                                section == Section::Documents && !self.documents_expanded,
                             )
                             .w_auto()
-                            .on_click(navigate(Section::Documents)),
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.documents_expanded = !this.documents_expanded;
+                                this.documents.update(cx, |page, cx| page.show_list(cx));
+                                this.data.update(cx, |data, cx| {
+                                    data.meeting_focus = None;
+                                    data.navigate(Section::Documents, cx);
+                                });
+                            }))
+                            .context_menu({
+                                let documents = documents.clone();
+                                move |menu, _, _| {
+                                    menu.item(
+                                        PopupMenuItem::new(getnotic_i18n::tr("New folder"))
+                                            .on_click({
+                                                let documents = documents.clone();
+                                                move |_, window, cx| {
+                                                    DocumentsPage::create_folder_dialog(
+                                                        documents.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }
+                                            }),
+                                    )
+                                }
+                            }),
                         ),
                     )
+                    .when(self.documents_expanded, |this| {
+                        let documents = documents.clone();
+                        this.child(
+                            v_flex()
+                                .ml(px(16.))
+                                .gap(px(1.))
+                                .child(document_filter_row(
+                                    "sidebar-all-documents",
+                                    getnotic_i18n::tr("All notes").into(),
+                                    section == Section::Documents
+                                        && matches!(document_filter, DocumentFilter::All),
+                                    e.accent,
+                                    e.nav_text,
+                                    e.nav_hover,
+                                    {
+                                        let documents = documents.clone();
+                                        let data = self.data.clone();
+                                        move |_, _, cx| {
+                                            documents.update(cx, |page, cx| {
+                                                page.set_filter(DocumentFilter::All, cx)
+                                            });
+                                            data.update(cx, |data, cx| {
+                                                data.navigate(Section::Documents, cx)
+                                            });
+                                        }
+                                    },
+                                ))
+                                .children(document_folders.iter().cloned().map(|folder| {
+                                    let selected = section == Section::Documents
+                                        && matches!(
+                                            &document_filter,
+                                            DocumentFilter::Folder(id) if id == &folder.id
+                                        );
+                                    let documents = documents.clone();
+                                    let data = self.data.clone();
+                                    let id = folder.id.clone();
+                                    let folder_for_menu = folder.clone();
+                                    let folder_documents = documents.clone();
+                                    h_flex()
+                                        .child(document_filter_row(
+                                            format!("sidebar-folder-{}", id),
+                                            folder.name.into(),
+                                            selected,
+                                            e.accent,
+                                            e.nav_text,
+                                            e.nav_hover,
+                                            move |_, _, cx| {
+                                                folder_documents.update(cx, |page, cx| {
+                                                    page.set_filter(
+                                                        DocumentFilter::Folder(id.clone()),
+                                                        cx,
+                                                    )
+                                                });
+                                                data.update(cx, |data, cx| {
+                                                    data.navigate(Section::Documents, cx)
+                                                });
+                                            },
+                                        ))
+                                        .context_menu({
+                                            let documents = documents.clone();
+                                            move |menu, _, _| {
+                                                let rename_folder = folder_for_menu.clone();
+                                                let delete_folder = folder_for_menu.clone();
+                                                menu.item(
+                                                    PopupMenuItem::new(getnotic_i18n::tr(
+                                                        "Rename folder",
+                                                    ))
+                                                    .on_click({
+                                                        let documents = documents.clone();
+                                                        move |_, window, cx| {
+                                                            DocumentsPage::rename_folder_dialog(
+                                                                documents.clone(),
+                                                                rename_folder.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        }
+                                                    }),
+                                                )
+                                                .item(
+                                                    PopupMenuItem::new(getnotic_i18n::tr(
+                                                        "Delete folder",
+                                                    ))
+                                                    .on_click({
+                                                        let documents = documents.clone();
+                                                        move |_, window, cx| {
+                                                            DocumentsPage::delete_folder(
+                                                                documents.clone(),
+                                                                delete_folder.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        }
+                                                    }),
+                                                )
+                                            }
+                                        })
+                                })),
+                        )
+                    })
                     .child(
                         h_flex().w_full().child(
                             row(
@@ -649,6 +770,36 @@ impl Workspace {
                 ),
         )
     }
+}
+
+fn document_filter_row(
+    id: impl Into<SharedString>,
+    label: SharedString,
+    selected: bool,
+    accent: Hsla,
+    nav_text: Hsla,
+    nav_hover: Hsla,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let id = id.into();
+    h_flex()
+        .id(id)
+        .ml(px(12.))
+        .min_h(px(32.))
+        .px(px(8.))
+        .items_center()
+        .rounded(px(6.))
+        .cursor_pointer()
+        .text_size(ty::CONTROL)
+        .text_color(if selected { accent } else { nav_text })
+        .font_weight(if selected {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .hover(move |style| style.bg(nav_hover))
+        .child(label)
+        .on_click(on_click)
 }
 
 impl Render for Workspace {

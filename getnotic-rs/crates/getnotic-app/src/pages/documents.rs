@@ -6,13 +6,13 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use getnotic_document_core::store::{Entry, Store, TRASH_DAYS, TrashEntry};
+use getnotic_document_core::store::{Entry, Folder, Store, TRASH_DAYS, TrashEntry};
 use getnotic_document_editor::{Editor, EditorEvent};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, Focusable as _, FontWeight,
@@ -29,6 +29,8 @@ pub struct DocumentsPage {
     data: Entity<AppData>,
     store: Option<Rc<RefCell<Store>>>,
     entries: Vec<Entry>,
+    pub(crate) folders: Vec<Folder>,
+    filter: DocumentFilter,
     trash_entries: Vec<TrashEntry>,
     show_trash: bool,
     editing: bool,
@@ -43,6 +45,12 @@ pub struct DocumentsPage {
     save_error: Option<SharedString>,
     save_generation: u64,
     _subscriptions: Vec<Subscription>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DocumentFilter {
+    All,
+    Folder(String),
 }
 
 impl DocumentsPage {
@@ -84,6 +92,8 @@ impl DocumentsPage {
             data,
             store,
             entries: Vec::new(),
+            folders: Vec::new(),
+            filter: DocumentFilter::All,
             trash_entries: Vec::new(),
             show_trash: false,
             editing: false,
@@ -119,12 +129,120 @@ impl DocumentsPage {
     }
 
     fn reload(&mut self) {
+        self.folders = self
+            .store
+            .as_ref()
+            .map_or_else(Vec::new, |store| store.borrow().list_folders());
         self.entries = self
             .store
             .as_ref()
             .map_or_else(Vec::new, |store| store.borrow_mut().list());
         self.entries
             .sort_by(|a, b| b.meta.modified.cmp(&a.meta.modified));
+        if let DocumentFilter::Folder(id) = &self.filter
+            && !self.folders.iter().any(|folder| &folder.id == id)
+        {
+            self.filter = DocumentFilter::All;
+        }
+    }
+
+    pub(crate) fn set_filter(&mut self, filter: DocumentFilter, cx: &mut Context<Self>) {
+        self.filter = filter;
+        self.reset_view(cx);
+    }
+
+    pub(crate) fn filter(&self) -> &DocumentFilter {
+        &self.filter
+    }
+
+    fn reset_view(&mut self, cx: &mut Context<Self>) {
+        self.show_trash = false;
+        self.editing = false;
+        self.selected = None;
+        self.editor = None;
+        self.reload();
+        cx.notify();
+    }
+
+    pub(crate) fn create_folder_dialog(page: Entity<Self>, window: &mut Window, cx: &mut App) {
+        let dialog = cx.new(|cx| CreateFolderDialog::new(page.clone(), None, window, cx));
+        window.open_dialog(cx, move |dialog_view, _, _| {
+            dialog_view
+                .w(px(420.))
+                .title(getnotic_i18n::tr("New folder"))
+                .child(dialog.clone())
+        });
+    }
+
+    pub(crate) fn rename_folder_dialog(
+        page: Entity<Self>,
+        folder: Folder,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let dialog = cx.new(|cx| CreateFolderDialog::new(page.clone(), Some(folder), window, cx));
+        window.open_dialog(cx, move |dialog_view, _, _| {
+            dialog_view
+                .w(px(420.))
+                .title(getnotic_i18n::tr("Rename folder"))
+                .child(dialog.clone())
+        });
+    }
+
+    pub(crate) fn delete_folder(
+        page: Entity<Self>,
+        folder: Folder,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let title = getnotic_i18n::format("Delete folder {0}?", &[("0", folder.name.clone())]);
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .w(px(420.))
+                .title(title.clone())
+                .child(div().child(getnotic_i18n::tr(
+                    "Notes in this folder will move to all notes.",
+                )))
+                .footer(
+                    h_flex()
+                        .justify_end()
+                        .gap(px(8.))
+                        .child(
+                            Button::new("folder-delete-cancel")
+                                .outline()
+                                .label(getnotic_i18n::tr("Cancel"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("folder-delete-confirm")
+                                .danger()
+                                .label(getnotic_i18n::tr("Delete folder"))
+                                .on_click({
+                                    let page = page.clone();
+                                    let folder_id = folder.id.clone();
+                                    move |_, window, cx| {
+                                        let result = page.update(cx, |page, _| {
+                                            page.store
+                                                .as_ref()
+                                                .ok_or_else(|| {
+                                                    anyhow::anyhow!(getnotic_i18n::tr(
+                                                        "Document library unavailable"
+                                                    ))
+                                                })?
+                                                .borrow_mut()
+                                                .delete_folder(&folder_id)
+                                        });
+                                        if let Err(err) = result {
+                                            log::error!("could not delete folder: {err:#}");
+                                        } else {
+                                            page.update(cx, |page, _| page.reload());
+                                        }
+                                        window.close_dialog(cx);
+                                    }
+                                }),
+                        ),
+                )
+        });
     }
 
     fn reload_trash(&mut self) {
@@ -530,9 +648,26 @@ impl DocumentsPage {
         let Some(store) = self.store.as_ref() else {
             return;
         };
+        let target_folder = match &self.filter {
+            DocumentFilter::Folder(id) => Some(id.clone()),
+            DocumentFilter::All => None,
+        };
         let created = store.borrow_mut().create();
         match created {
             Ok((id, _)) => {
+                if let Some(folder_id) = target_folder
+                    && let Err(err) = store
+                        .borrow_mut()
+                        .update_meta(&id, |meta| meta.folder_id = Some(folder_id))
+                {
+                    self.error = Some(
+                        getnotic_i18n::format(
+                            "Could not move document to folder: {0}",
+                            &[("0", format!("{err:#}"))],
+                        )
+                        .into(),
+                    );
+                }
                 self.reload();
                 self.open(id, window, cx);
             }
@@ -630,6 +765,19 @@ impl DocumentsPage {
             }
             self.reload();
             self.sync_links(cx);
+        }
+        cx.notify();
+    }
+
+    fn move_to_folder(&mut self, id: String, folder_id: Option<String>, cx: &mut Context<Self>) {
+        let Some(store) = &self.store else { return };
+        if let Err(err) = store.borrow_mut().set_folder(&id, folder_id.as_deref()) {
+            self.error = Some(
+                getnotic_i18n::format("Could not move document: {0}", &[("0", format!("{err:#}"))])
+                    .into(),
+            );
+        } else {
+            self.reload();
         }
         cx.notify();
     }
@@ -932,8 +1080,21 @@ impl DocumentsPage {
                     let imported = if ext == "xml" {
                         store.borrow_mut().import(&path)
                     } else if matches!(ext.as_str(), "md" | "markdown" | "txt" | "mark") {
-                        getnotic_document_editor::import::markdown(&path)
-                            .and_then(|doc| store.borrow_mut().create_from(&doc))
+                        match std::fs::read(&path) {
+                            Ok(bytes)
+                                if !String::from_utf8_lossy(&bytes)
+                                    .trim_start_matches('\u{feff}')
+                                    .trim()
+                                    .is_empty() =>
+                            {
+                                getnotic_document_editor::import::markdown(&path)
+                                    .and_then(|doc| store.borrow_mut().create_from(&doc))
+                            }
+                            Ok(_) => Err(anyhow::anyhow!(getnotic_i18n::tr(
+                                "Cannot import an empty Markdown file"
+                            ))),
+                            Err(err) => Err(err.into()),
+                        }
                     } else {
                         page.error = Some(
                             getnotic_i18n::format(
@@ -969,13 +1130,22 @@ impl DocumentsPage {
         }
         let query = self.query.trim().to_lowercase();
         let selected = self.selected.clone();
+        let filter = self.filter.clone();
         let entries: Vec<Entry> = self
             .entries
             .iter()
             .filter(|entry| {
-                query.is_empty()
-                    || entry.title.to_lowercase().contains(&query)
-                    || entry.body.to_lowercase().contains(&query)
+                if entry.body.trim().is_empty() {
+                    return false;
+                }
+                let in_filter = match &filter {
+                    DocumentFilter::All => true,
+                    DocumentFilter::Folder(id) => entry.meta.folder_id.as_deref() == Some(id),
+                };
+                in_filter
+                    && (query.is_empty()
+                        || entry.title.to_lowercase().contains(&query)
+                        || entry.body.to_lowercase().contains(&query))
             })
             .cloned()
             .collect();
@@ -1057,20 +1227,66 @@ impl DocumentsPage {
                 let rename_page = page.clone();
                 let delete_page = page.clone();
                 let delete_id = id.clone();
+                let move_page = page.clone();
+                let move_id = id.clone();
+                let folders = self.folders.clone();
                 let actions = crate::ui::list_table::more_actions_button(
                     format!("document-more-{id}"),
-                    crate::ui::list_table::rename_delete_menu(
-                        move |_, window, cx| {
-                            rename_page.update(cx, |page, cx| {
-                                page.start_rename(rename_id.clone(), window, cx)
-                            })
-                        },
-                        move |_, window, cx| {
-                            delete_page.update(cx, |page, cx| {
-                                page.confirm_delete(delete_id.clone(), window, cx)
-                            })
-                        },
-                    ),
+                    move |mut menu: PopupMenu, _, _| {
+                        let rename_page = rename_page.clone();
+                        let rename_id = rename_id.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(getnotic_i18n::tr("Rename"))
+                                .icon(ui::violet_icon(Ico::Pencil))
+                                .on_click(move |_, window, cx| {
+                                    rename_page.update(cx, |page, cx| {
+                                        page.start_rename(rename_id.clone(), window, cx)
+                                    })
+                                }),
+                        );
+                        for folder in folders.iter().cloned() {
+                            let page = move_page.clone();
+                            let document_id = move_id.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(format!(
+                                    "{} {}",
+                                    getnotic_i18n::tr("Move to"),
+                                    folder.name
+                                ))
+                                .on_click(move |_, _, cx| {
+                                    page.update(cx, |page, cx| {
+                                        page.move_to_folder(
+                                            document_id.clone(),
+                                            Some(folder.id.clone()),
+                                            cx,
+                                        )
+                                    })
+                                }),
+                            );
+                        }
+                        let page = move_page.clone();
+                        let document_id = move_id.clone();
+                        menu = menu.separator().item(
+                            PopupMenuItem::new(getnotic_i18n::tr("Move to uncategorized"))
+                                .on_click(move |_, _, cx| {
+                                    page.update(cx, |page, cx| {
+                                        page.move_to_folder(document_id.clone(), None, cx)
+                                    })
+                                }),
+                        );
+                        let page = delete_page.clone();
+                        let delete_id = delete_id.clone();
+                        menu = menu.separator().item(
+                            PopupMenuItem::new(getnotic_i18n::tr("Delete"))
+                                .icon(ui::violet_icon(Ico::Trash))
+                                .on_click(move |_, window, cx| {
+                                    page.update(cx, |page, cx| {
+                                        page.confirm_delete(delete_id.clone(), window, cx)
+                                    })
+                                }),
+                        );
+                        menu
+                    },
                 );
                 crate::ui::list_table::row(
                     ("document-row", ix),
@@ -1218,6 +1434,113 @@ impl DocumentsPage {
                     .child(body),
             )
             .into_any_element()
+    }
+}
+
+struct CreateFolderDialog {
+    page: Entity<DocumentsPage>,
+    folder_id: Option<String>,
+    name: Entity<InputState>,
+    error: Option<SharedString>,
+}
+
+impl CreateFolderDialog {
+    fn new(
+        page: Entity<DocumentsPage>,
+        folder: Option<Folder>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let default_name = folder
+            .as_ref()
+            .map(|folder| folder.name.clone())
+            .unwrap_or_default();
+        let name = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(getnotic_i18n::tr("Folder name"))
+                .default_value(default_name)
+        });
+        Self {
+            page,
+            folder_id: folder.map(|folder| folder.id),
+            name,
+            error: None,
+        }
+    }
+
+    fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.name.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            self.error = Some(getnotic_i18n::tr("Folder name cannot be empty").into());
+            cx.notify();
+            return;
+        }
+        let folder_id = self.folder_id.clone();
+        let result = self.page.update(cx, |page, _| {
+            let store = page.store.as_ref().ok_or_else(|| {
+                anyhow::anyhow!(getnotic_i18n::tr("Document library unavailable"))
+            })?;
+            if let Some(id) = folder_id {
+                store.borrow_mut().rename_folder(&id, &name)
+            } else {
+                store.borrow_mut().create_folder(&name).map(|_| ())
+            }
+        });
+        match result {
+            Ok(_) => {
+                self.page.update(cx, |page, _| page.reload());
+                window.close_dialog(cx);
+            }
+            Err(err) => {
+                self.error = Some(
+                    getnotic_i18n::format(
+                        if self.folder_id.is_some() {
+                            "Could not rename folder: {0}"
+                        } else {
+                            "Could not create folder: {0}"
+                        },
+                        &[("0", format!("{err:#}"))],
+                    )
+                    .into(),
+                );
+                cx.notify();
+            }
+        }
+    }
+}
+
+impl Render for CreateFolderDialog {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let error = self.error.clone();
+        v_flex()
+            .gap(px(14.))
+            .child(Input::new(&self.name))
+            .when_some(error, |this, error| {
+                this.child(div().text_color(cx.lb().attention_text).child(error))
+            })
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(
+                        Button::new("folder-cancel")
+                            .outline()
+                            .label(getnotic_i18n::tr("Cancel"))
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("folder-create")
+                            .primary()
+                            .label(getnotic_i18n::tr(if self.folder_id.is_some() {
+                                "Save"
+                            } else {
+                                "Create"
+                            }))
+                            .on_click(
+                                cx.listener(move |this, _, window, cx| this.create(window, cx)),
+                            ),
+                    ),
+            )
     }
 }
 

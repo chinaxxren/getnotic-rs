@@ -1431,5 +1431,22 @@
   "Meeting recording, processing, and summaries.": "会议录音、处理和摘要。",
   "Not checked": "未检查",
   "Set Up Audio": "设置音频",
-  "Start a recording to create your first meeting.": "开始录音以创建第一个会议。"
+  "Start a recording to create your first meeting.": "开始录音以创建第一个会议。",
+  "All notes": "全部笔记",
+  "New folder": "新建文件夹",
+  "Folder name": "文件夹名称",
+  "Folder name cannot be empty": "文件夹名称不能为空",
+  "Could not create folder: {0}": "无法创建文件夹：{0}",
+  "Create": "创建",
+  "Rename folder": "重命名文件夹",
+  "Delete folder": "删除文件夹",
+  "Delete folder {0}?": "删除文件夹“{0}”？",
+  "Notes in this folder will move to all notes.": "此文件夹中的笔记将移回全部笔记。",
+  "Could not rename folder: {0}": "无法重命名文件夹：{0}"
+  ,"Move to": "移动到",
+  "Move to uncategorized": "移动到未分类",
+  "Could not move document: {0}": "无法移动文档：{0}",
+  "Document library unavailable": "文档库不可用",
+  "Cannot import an empty Markdown file": "不能导入空 Markdown 文件",
+  "Could not move document to folder: {0}": "无法将文档移动到文件夹：{0}"
 }

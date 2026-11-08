@@ -1431,5 +1431,22 @@
   "Meeting recording, processing, and summaries.": "Meeting recording, processing, and summaries.",
   "Not checked": "Not checked",
   "Set Up Audio": "Set Up Audio",
-  "Start a recording to create your first meeting.": "Start a recording to create your first meeting."
+  "Start a recording to create your first meeting.": "Start a recording to create your first meeting.",
+  "All notes": "All notes",
+  "New folder": "New folder",
+  "Folder name": "Folder name",
+  "Folder name cannot be empty": "Folder name cannot be empty",
+  "Could not create folder: {0}": "Could not create folder: {0}",
+  "Create": "Create",
+  "Rename folder": "Rename folder",
+  "Delete folder": "Delete folder",
+  "Delete folder {0}?": "Delete folder {0}?",
+  "Notes in this folder will move to all notes.": "Notes in this folder will move to all notes.",
+  "Could not rename folder: {0}": "Could not rename folder: {0}"
+  ,"Move to": "Move to",
+  "Move to uncategorized": "Move to uncategorized",
+  "Could not move document: {0}": "Could not move document: {0}",
+  "Document library unavailable": "Document library unavailable",
+  "Cannot import an empty Markdown file": "Cannot import an empty Markdown file",
+  "Could not move document to folder: {0}": "Could not move document to folder: {0}"
 }

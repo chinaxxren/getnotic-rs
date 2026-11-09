@@ -46,7 +46,7 @@ pub(crate) fn northwind_meeting() -> (Meeting, Transcript) {
                 attribution: None,
             })
             .collect(),
-        engine: "on-device demo".into(),
+        engine: "on-device fixture".into(),
         ..Default::default()
     };
     (meeting, transcript)

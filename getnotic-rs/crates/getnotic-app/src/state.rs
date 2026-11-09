@@ -45,6 +45,7 @@ pub enum SettingsCategory {
     General,
     Meetings,
     Models,
+    AudioNotes,
     Privacy,
 }
 
@@ -149,6 +150,8 @@ pub struct AppData {
     pub recording: RecordingState,
     pub recording_audio_source: getnotic_engine::AudioSource,
     pub processing: HashMap<Uuid, ProcessingStage>,
+    /// Completed Ask AI requests for the open meeting panel.
+    pub ask_ai_results: Vec<(Uuid, Result<String, String>)>,
     /// File names waiting to be imported, the one in progress first.
     pub importing: Vec<SharedString>,
     /// Server import task and direct-upload percentage shown in the import sheet.
@@ -273,6 +276,7 @@ impl AppData {
             recording: RecordingState::Idle,
             recording_audio_source: getnotic_engine::AudioSource::Microphone,
             processing: HashMap::new(),
+            ask_ai_results: Vec::new(),
             import_task: None,
             import_progress: None,
             import_post_processing: false,
@@ -708,6 +712,13 @@ impl AppData {
     pub fn update_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
         let before = self.settings.clone();
         change(&mut self.settings);
+        if !self.settings.official_notes_enabled && !self.settings.local_notes_enabled {
+            if before.local_notes_enabled {
+                self.settings.local_notes_enabled = true;
+            } else {
+                self.settings.official_notes_enabled = true;
+            }
+        }
         if self.settings == before {
             return;
         }
@@ -805,6 +816,12 @@ pub enum AppEvent {
         meeting_id: Uuid,
         transcribe: bool,
         summarize: bool,
+    },
+    AskMeeting {
+        meeting_id: Uuid,
+        request_id: Uuid,
+        question: String,
+        history: Vec<(String, String)>,
     },
     /// Write or rewrite the day digest.
     /// Ask a question in a conversation (a new id starts a new conversation).

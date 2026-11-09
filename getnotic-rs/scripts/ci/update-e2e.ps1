@@ -100,9 +100,7 @@ if ($ownEntry) {
 
 $env:GETNOTIC_STORAGE_ROOT = $library
 try {
-    # A library for the MCP server, then the server itself, which keeps
-    # getnotic-cli.exe running for the whole update.
-    Start-Process -FilePath $exe -ArgumentList "--seed-demo" -Wait -NoNewWindow
+    # Start the MCP server against the empty test library; no meetings are seeded.
     $settingsPath = Join-Path $library "settings.json"
     $settings = if (Test-Path $settingsPath) { Get-Content $settingsPath -Raw | ConvertFrom-Json } else { [pscustomobject]@{} }
     $settings | Add-Member -NotePropertyName onboardingCompleted -NotePropertyValue $true -Force

@@ -22,8 +22,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use crate::i18n::h_flex;
-use getnotic_core::Meeting;
 use getnotic_core::settings::ModelSource;
+use getnotic_core::{Meeting, Settings};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -73,8 +73,8 @@ pub(crate) enum Entry {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum MeetingListKind {
-    #[default]
     Local,
+    #[default]
     Official,
 }
 
@@ -349,6 +349,14 @@ impl MeetingsPage {
 
     /// Applies navigation requests and reloads after library changes.
     fn on_data_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ask_results = self
+            .data
+            .update(cx, |data, _| std::mem::take(&mut data.ask_ai_results));
+        self.ask_ai.apply_results(ask_results, cx);
+        let settings = self.data.read(cx).settings.clone();
+        if let Some(kind) = available_note_kind(&settings, self.list_kind) {
+            self.set_list_kind(kind, cx);
+        }
         let model_source = self.data.read(cx).settings.model_source;
         if model_source != self.model_source {
             self.flush_notes(cx);
@@ -904,14 +912,14 @@ impl MeetingsPage {
     }
 
     fn ask_meeting(&mut self, cx: &mut Context<Self>) {
-        let Some(meeting_id) = self
-            .doc
-            .as_ref()
-            .and_then(|doc| doc.meeting.getnotic_meeting_id())
-        else {
+        let Some(doc) = self.doc.as_ref() else {
             return;
         };
-        self.ask_ai.open_for(meeting_id, cx);
+        if let Some(meeting_id) = doc.meeting.getnotic_meeting_id() {
+            self.ask_ai.open_for(meeting_id, cx);
+        } else if doc.has_transcript() {
+            self.ask_ai.open_local_for(doc.meeting.id, cx);
+        }
     }
 
     fn copy_text(&self, text: String, message: &str, cx: &mut Context<Self>) {
@@ -1127,6 +1135,20 @@ impl MeetingsPage {
     }
 }
 
+fn available_note_kind(settings: &Settings, current: MeetingListKind) -> Option<MeetingListKind> {
+    match current {
+        MeetingListKind::Official if settings.official_notes_enabled => {
+            Some(MeetingListKind::Official)
+        }
+        MeetingListKind::Official if settings.local_notes_enabled => Some(MeetingListKind::Local),
+        MeetingListKind::Local if settings.local_notes_enabled => Some(MeetingListKind::Local),
+        MeetingListKind::Local if settings.official_notes_enabled => {
+            Some(MeetingListKind::Official)
+        }
+        _ => None,
+    }
+}
+
 fn find_occurrences(text: &str, needle: &str) -> Vec<std::ops::Range<usize>> {
     if needle.is_empty() {
         return Vec::new();
@@ -1158,7 +1180,8 @@ fn find_occurrences(text: &str, needle: &str) -> Vec<std::ops::Range<usize>> {
 
 #[cfg(test)]
 mod find_tests {
-    use super::find_occurrences;
+    use super::{MeetingListKind, available_note_kind, find_occurrences};
+    use getnotic_core::Settings;
 
     #[test]
     fn maps_case_insensitive_matches_to_original_utf8_ranges() {
@@ -1168,6 +1191,23 @@ mod find_tests {
         );
         assert_eq!(find_occurrences("你好，会议记录", "会议"), [9..15]);
         assert_eq!(find_occurrences("İstanbul", "i"), [0..2]);
+    }
+
+    #[test]
+    fn switching_to_a_hidden_list_falls_back_to_the_enabled_source() {
+        let local_only = Settings {
+            official_notes_enabled: false,
+            local_notes_enabled: true,
+            ..Settings::default()
+        };
+        assert_eq!(
+            available_note_kind(&local_only, MeetingListKind::Official),
+            Some(MeetingListKind::Local)
+        );
+        assert_eq!(
+            available_note_kind(&Settings::default(), MeetingListKind::Local),
+            Some(MeetingListKind::Official)
+        );
     }
 }
 
@@ -1231,6 +1271,8 @@ impl Page for MeetingsPage {
             .as_ref()
             .is_some_and(|d| d.meeting.is_merged_meeting());
         let official_meeting = self.official.meeting.is_some();
+        let can_ask_ai =
+            official_meeting || self.doc.as_ref().is_some_and(|doc| doc.has_transcript());
         let summary_label = self.summary_menu_label();
         let summary_enabled = self.can_open_summary_dialog();
         let searchable_tab = self.tab != MeetingTab::Review && self.shown_tab() <= 4;
@@ -1288,11 +1330,10 @@ impl Page for MeetingsPage {
                                 ))
                                 .separator()
                             })
-                            .when(official_meeting, |menu| {
-                                menu.item(item(
-                                    getnotic_i18n::tr("Ask This Meeting"),
-                                    |this, _, cx| this.ask_meeting(cx),
-                                ))
+                            .when(can_ask_ai, |menu| {
+                                menu.item(item(getnotic_i18n::tr("Ask AI"), |this, _, cx| {
+                                    this.ask_meeting(cx)
+                                }))
                             })
                             .when(searchable_tab, |menu| {
                                 menu.item(item(

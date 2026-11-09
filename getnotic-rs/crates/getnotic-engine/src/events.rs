@@ -18,6 +18,14 @@ pub enum Command {
         transcribe: bool,
         summarize: bool,
     },
+    /// Ask the selected Think model about one non-official meeting. History is
+    /// supplied by the open panel and is not persisted by the engine.
+    AskMeeting {
+        meeting_id: Uuid,
+        request_id: Uuid,
+        question: String,
+        history: Vec<(String, String)>,
+    },
     RegenerateDigest(NaiveDate),
     DownloadModel(String),
     CancelDownload(String),
@@ -47,6 +55,11 @@ pub enum EngineEvent {
     },
     /// Files in the library changed; reload lists.
     LibraryChanged,
+    /// The response to a local meeting question.
+    AskMeetingResult {
+        request_id: Uuid,
+        result: Result<String, String>,
+    },
     Download(DownloadUpdate),
     Models(ModelStatus),
     Digest {

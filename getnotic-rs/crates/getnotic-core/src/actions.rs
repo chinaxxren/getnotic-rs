@@ -381,7 +381,7 @@ impl Library {
     }
 
     /// Every action from meetings started in the last `days` days (all when
-    /// `None`). The sample meeting's actions stay on its own page.
+    /// `None`).
     pub fn action_references(&self, days: Option<u32>) -> Result<Vec<ActionReference>> {
         let cutoff = days.map(|d| Utc::now() - chrono::Duration::days(i64::from(d.max(1))));
         let mut out = Vec::new();

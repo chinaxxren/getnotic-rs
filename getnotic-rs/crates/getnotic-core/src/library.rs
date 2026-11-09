@@ -845,7 +845,7 @@ mod tests {
         let root = dir.path();
         fs::create_dir_all(root.join("activity/2026-11-06/shots")).unwrap();
         fs::write(root.join("activity/2026-11-06/shots/frame.jpg.enc"), b"old").unwrap();
-        let meeting_dir = root.join("meetings/2026/11/demo");
+        let meeting_dir = root.join("meetings/2026/11/meeting");
         fs::create_dir_all(&meeting_dir).unwrap();
         fs::write(meeting_dir.join(META_FILE), b"{}\n").unwrap();
         for file in REMOVED_ACTION_FILES {

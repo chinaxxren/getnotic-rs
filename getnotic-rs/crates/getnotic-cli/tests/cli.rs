@@ -1,15 +1,61 @@
-//! The real binary against a seeded demo library and the macOS fixture.
+//! The real binary against a small isolated library and the macOS fixture.
 
+use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use getnotic_core::{LibraryPaths, access, demo};
+use chrono::{TimeZone as _, Utc};
+use getnotic_core::model::{Segment, Transcript};
+use getnotic_core::{Library, LibraryPaths, Meeting, access};
+use uuid::Uuid;
 
-fn seeded() -> (tempfile::TempDir, PathBuf) {
+fn test_library() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("library");
-    demo::seed(&LibraryPaths::new(&root), chrono::Utc::now()).unwrap();
+    let paths = LibraryPaths::new(&root);
+    let library = Library::open(paths).unwrap();
+    let started_at = Utc.with_ymd_and_hms(2026, 10, 15, 9, 47, 0).unwrap();
+    let relative_path = library
+        .reserve_meeting_folder("Product briefing", started_at)
+        .unwrap();
+    let mut meeting = Meeting::new(
+        "Product briefing",
+        "Microsoft Teams",
+        started_at,
+        &relative_path,
+    );
+    meeting.id = Uuid::from_u128(0x55555555_5555_4555_8555_555555555555);
+    meeting.ended_at = Some(started_at + chrono::Duration::minutes(20));
+    meeting.recorded_duration = Some(1_200.0);
+    meeting.has_system_track = true;
+    library.save_meeting(&meeting).unwrap();
+    library
+        .save_summary(
+            &meeting,
+            "## TL;DR\n- Reviewed the product briefing and captioned delivery.\n\n## Summary\nThe team discussed the photo studio and the captioned delivery schedule.\n",
+        )
+        .unwrap();
+    library
+        .save_transcript(
+            &meeting,
+            &Transcript {
+                segments: vec![Segment {
+                    start: 12.0,
+                    end: 24.0,
+                    speaker: "them".into(),
+                    text: "We should confirm the photo studio and captioned delivery.".into(),
+                    confidence: None,
+                    timing_precision: None,
+                    attribution: None,
+                }],
+                speaker_aliases: BTreeMap::from([("them".into(), "Maya Chen".into())]),
+                engine: "fixture".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    library.reindex_meeting(&meeting).unwrap();
     (dir, root)
 }
 
@@ -47,7 +93,7 @@ fn snapshot(root: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
 
 #[test]
 fn commands_honor_the_access_gate() {
-    let (_dir, root) = seeded();
+    let (_dir, root) = test_library();
     let output = cli(&root, &["list", "--table"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("External agent access is off"));
@@ -57,15 +103,15 @@ fn commands_honor_the_access_gate() {
 }
 
 #[test]
-fn list_get_search_and_actions() {
-    let (_dir, root) = seeded();
+fn list_get_search_and_read_only_access() {
+    let (_dir, root) = test_library();
     access::set_meetings_access(&LibraryPaths::new(&root), true).unwrap();
     let before = snapshot(&root);
 
     let table = stdout(&cli(&root, &["list", "--table"]));
     assert!(table.starts_with("ID        Date"), "{table}");
-    assert!(table.contains("Holiday shoot planning"));
-    assert_eq!(table.lines().count(), 2 + 17);
+    assert!(table.contains("Product briefing"));
+    assert_eq!(table.lines().count(), 3);
 
     let json: serde_json::Value =
         serde_json::from_str(&stdout(&cli(&root, &["get", "latest", "--format", "json"]))).unwrap();
@@ -76,24 +122,24 @@ fn list_get_search_and_actions() {
         json["transcript"]
             .as_str()
             .unwrap()
-            .contains("**[00:00:12] Maya Chen:**")
+            .contains("**Maya Chen**: We should confirm the photo studio")
     );
     assert!(
         json["folder"]
             .as_str()
             .unwrap()
-            .ends_with("holiday-shoot-planning")
+            .ends_with("product-briefing")
     );
 
     let markdown = stdout(&cli(
         &root,
         &["get", "5555", "--include", "metadata,transcript"],
     ));
-    assert!(markdown.starts_with("# Holiday shoot planning\n**Date:** "));
+    assert!(markdown.starts_with("# Product briefing\n**Date:** "));
     assert!(markdown.contains("## Transcript") && !markdown.contains("## Summary"));
 
     let hits: serde_json::Value =
-        serde_json::from_str(&stdout(&cli(&root, &["search", "softbox"]))).unwrap();
+        serde_json::from_str(&stdout(&cli(&root, &["search", "captioned"]))).unwrap();
     let hits = hits.as_array().unwrap();
     assert!(!hits.is_empty());
     assert!(
@@ -130,7 +176,7 @@ fn list_get_search_and_actions() {
 
 #[test]
 fn brief_names_cli_commands_where_get_briefing_names_tools() {
-    let (_dir, root) = seeded();
+    let (_dir, root) = test_library();
     let paths = LibraryPaths::new(&root);
     access::set_meetings_access(&paths, true).unwrap();
     let brief = stdout(&cli(&root, &["brief"]));
@@ -176,17 +222,13 @@ fn brief_names_cli_commands_where_get_briefing_names_tools() {
 
 #[test]
 fn list_includes_summaries_within_one_budget() {
-    let (_dir, root) = seeded();
+    let (_dir, root) = test_library();
     access::set_meetings_access(&LibraryPaths::new(&root), true).unwrap();
 
     let rows: serde_json::Value =
         serde_json::from_str(&stdout(&cli(&root, &["list", "--include", "summary"]))).unwrap();
     let rows = rows.as_array().unwrap();
-    assert_eq!(
-        rows.len(),
-        getnotic_cli::session::DEFAULT_SUMMARY_LIST_COUNT,
-        "summaries default to ten meetings"
-    );
+    assert_eq!(rows.len(), 1);
     let mut total = 0;
     for row in rows {
         assert_eq!(
@@ -230,7 +272,7 @@ fn list_includes_summaries_within_one_budget() {
         &["list", "--include", "metadata,summary", "--limit", "50"],
     )))
     .unwrap();
-    assert_eq!(all.as_array().unwrap().len(), 17);
+    assert_eq!(all.as_array().unwrap().len(), 1);
 
     let table = stdout(&cli(
         &root,
@@ -238,7 +280,7 @@ fn list_includes_summaries_within_one_budget() {
     ));
     assert!(table.starts_with("ID        Date"), "{table}");
     assert!(
-        table.contains("\n\n── 55555555 · Holiday shoot planning\n"),
+        table.contains("\n\n── 55555555 · Product briefing\n"),
         "{table}"
     );
 
@@ -263,7 +305,7 @@ fn list_includes_summaries_within_one_budget() {
 
 #[test]
 fn mcp_round_trip() {
-    let (_dir, root) = seeded();
+    let (_dir, root) = test_library();
     access::set_meetings_access(&LibraryPaths::new(&root), true).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_getnotic-cli"))
         .arg("mcp")
@@ -314,7 +356,7 @@ fn mcp_round_trip() {
     let listed: serde_json::Value =
         serde_json::from_str(lines[5]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     let listed = listed.as_array().unwrap();
-    assert_eq!(listed.len(), 2);
+    assert_eq!(listed.len(), 1);
     assert!(listed[0]["summary"].as_str().unwrap().contains("## TL;DR"));
     assert_eq!(
         lines[6]["result"]["content"][0]["text"],
@@ -338,7 +380,7 @@ fn settings_source() -> String {
 /// sharing toggle do not.
 #[test]
 fn agent_text_names_only_settings_this_app_has() {
-    let (_dir, root) = seeded();
+    let (_dir, root) = test_library();
     let mut texts = vec![
         stdout(&cli(&root, &["brief"])),
         String::from_utf8_lossy(&cli(&root, &["personal-context", "--task", "Plan a trip"]).stderr)

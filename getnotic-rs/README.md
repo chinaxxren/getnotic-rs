@@ -269,9 +269,6 @@ cargo run -p getnotic-engine --example process_meeting -- <library> mic.wav syst
   --prepare
 ```
 
-`cargo run -p getnotic-app -- --seed-demo --getnotic-storage-root <empty dir>` writes the fictional demo
-library used for the screenshots.
-
 ## Interface languages
 
 Choose **App language** in Settings → General → Appearance, or during setup.

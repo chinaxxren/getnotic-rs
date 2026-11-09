@@ -9,7 +9,6 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::model::activity::ScreenContextMode;
-use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RemoteTranscriptionProvider {
@@ -41,17 +40,11 @@ fn default_true() -> bool {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TranscriptionConfig {
     pub default: TranscriptionProviderConfig,
-    #[serde(default)]
-    pub per_language: BTreeMap<String, TranscriptionProviderConfig>,
 }
 
 impl TranscriptionConfig {
-    pub fn resolve(&self, language: &str) -> &TranscriptionProviderConfig {
-        if language.eq_ignore_ascii_case("auto") {
-            &self.default
-        } else {
-            self.per_language.get(language).unwrap_or(&self.default)
-        }
+    pub fn resolve(&self, _language: &str) -> &TranscriptionProviderConfig {
+        &self.default
     }
 }
 
@@ -60,35 +53,16 @@ mod transcription_config_tests {
     use super::*;
 
     #[test]
-    fn auto_and_unknown_languages_use_default() {
+    fn every_language_uses_the_single_selected_provider() {
         let config = TranscriptionConfig {
             default: TranscriptionProviderConfig::Local {
                 model: "local-model".into(),
                 use_gpu: true,
             },
-            per_language: [(
-                "en".into(),
-                TranscriptionProviderConfig::Remote {
-                    provider: RemoteTranscriptionProvider::Generic,
-                    model: "remote-model".into(),
-                    base_url: "https://stt.example".into(),
-                },
-            )]
-            .into_iter()
-            .collect(),
         };
-        assert!(matches!(
-            config.resolve("auto"),
-            TranscriptionProviderConfig::Local { .. }
-        ));
-        assert!(matches!(
-            config.resolve("fr"),
-            TranscriptionProviderConfig::Local { .. }
-        ));
-        assert!(matches!(
-            config.resolve("en"),
-            TranscriptionProviderConfig::Remote { .. }
-        ));
+        for language in ["auto", "en", "fr", "zh-CN"] {
+            assert_eq!(config.resolve(language), &config.default);
+        }
     }
 }
 
@@ -125,6 +99,10 @@ pub struct Settings {
     pub check_for_updates: bool,
     pub onboarding_completed: bool,
     pub getting_started_dismissed: bool,
+    /// Which meeting libraries are exposed in the audio-notes navigation.
+    #[serde(default = "default_official_notes_enabled")]
+    pub official_notes_enabled: bool,
+    pub local_notes_enabled: bool,
 
     // Meetings
     pub stop_debounce_seconds: f64,
@@ -216,6 +194,10 @@ pub struct Settings {
     pub llama_backend: String,
 }
 
+fn default_official_notes_enabled() -> bool {
+    true
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -227,6 +209,8 @@ impl Default for Settings {
             check_for_updates: true,
             onboarding_completed: false,
             getting_started_dismissed: false,
+            official_notes_enabled: true,
+            local_notes_enabled: false,
 
             stop_debounce_seconds: 15.0,
             record_system_audio: false,
@@ -272,7 +256,6 @@ impl Default for Settings {
                     model: "qwen3-asr-0.6b".into(),
                     use_gpu: true,
                 },
-                per_language: BTreeMap::new(),
             },
             remote_transcription_config: None,
             transcription_prompt: String::new(),
@@ -302,10 +285,14 @@ impl Settings {
         let Ok(bytes) = std::fs::read(path) else {
             return Self::default();
         };
-        match serde_json::from_slice::<Settings>(&bytes) {
+        let mut settings = match serde_json::from_slice::<Settings>(&bytes) {
             Ok(settings) => settings,
             Err(_) => Self::load_field_by_field(&bytes),
+        };
+        if !settings.official_notes_enabled && !settings.local_notes_enabled {
+            settings.official_notes_enabled = true;
         }
+        settings
     }
 
     fn load_field_by_field(bytes: &[u8]) -> Self {
@@ -769,6 +756,41 @@ mod tests {
         assert_eq!(settings.retention_days, 14);
         assert!(!settings.tracking_enabled);
         assert_eq!(settings.day_digest_hour, 9);
+    }
+
+    #[test]
+    fn official_notes_are_enabled_by_default_and_local_notes_are_opt_in() {
+        let settings = Settings::default();
+        assert!(settings.official_notes_enabled);
+        assert!(!settings.local_notes_enabled);
+
+        let value = serde_json::to_value(settings).unwrap();
+        assert_eq!(value["officialNotesEnabled"], true);
+        assert_eq!(value["localNotesEnabled"], false);
+
+        let mut old_settings = value;
+        old_settings
+            .as_object_mut()
+            .unwrap()
+            .remove("officialNotesEnabled");
+        old_settings
+            .as_object_mut()
+            .unwrap()
+            .remove("localNotesEnabled");
+        let restored: Settings = serde_json::from_value(old_settings).unwrap();
+        assert!(restored.official_notes_enabled);
+        assert!(!restored.local_notes_enabled);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"officialNotesEnabled":false,"localNotesEnabled":false}"#,
+        )
+        .unwrap();
+        let recovered = Settings::load(&path);
+        assert!(recovered.official_notes_enabled);
+        assert!(!recovered.local_notes_enabled);
     }
 
     #[test]

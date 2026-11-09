@@ -72,7 +72,6 @@ fn set_local_speech_model(settings: &mut Settings, model: &str) {
         use_gpu: true,
     };
     settings.transcription_model = model.to_string();
-    settings.transcription_config.per_language.clear();
     settings.model_source = ModelSource::Local;
 }
 
@@ -100,7 +99,6 @@ fn set_remote_speech_provider(settings: &mut Settings, provider: RemoteTranscrip
     };
     settings.remote_transcription_config = Some(config.clone());
     settings.transcription_config.default = config;
-    settings.transcription_config.per_language.clear();
 }
 
 fn is_remote_speech(settings: &Settings) -> bool {
@@ -498,6 +496,71 @@ impl SettingsPage {
         }
     }
 
+    pub(super) fn audio_notes_sections(&self, cx: &mut Context<Self>) -> Vec<Section> {
+        let settings = self.data.read(cx).settings.clone();
+        let data = self.data.clone();
+        let official = settings_row::row(
+            "settings.officialNotesEnabled",
+            getnotic_i18n::tr("Official notes"),
+            Some(
+                getnotic_i18n::tr(
+                    "At least one audio note library must remain enabled. Existing data is preserved.",
+                )
+                .into(),
+            ),
+            settings_row::switch(
+                "settings.officialNotesEnabled-switch",
+                settings.official_notes_enabled,
+                {
+                    let data = data.clone();
+                    move |checked, window, cx| {
+                        if checked {
+                            data.update(cx, |data, cx| {
+                                data.update_settings(|s| s.official_notes_enabled = true, cx)
+                            });
+                        } else {
+                            confirm_hide_note_source(data.clone(), true, window, cx);
+                        }
+                    }
+                },
+            )
+            .disabled(!settings.local_notes_enabled),
+            self.is_focused("settings.officialNotesEnabled"),
+            cx,
+        );
+        let local = settings_row::row(
+            "settings.localNotesEnabled",
+            getnotic_i18n::tr("Local notes"),
+            Some(
+                getnotic_i18n::tr(
+                    "At least one audio note library must remain enabled. Existing data is preserved.",
+                )
+                .into(),
+            ),
+            settings_row::switch(
+                "settings.localNotesEnabled-switch",
+                settings.local_notes_enabled,
+                move |checked, window, cx| {
+                    if checked {
+                        data.update(cx, |data, cx| {
+                            data.update_settings(|s| s.local_notes_enabled = true, cx)
+                        });
+                    } else {
+                        confirm_hide_note_source(data.clone(), false, window, cx);
+                    }
+                },
+            )
+            .disabled(!settings.official_notes_enabled),
+            self.is_focused("settings.localNotesEnabled"),
+            cx,
+        );
+        vec![
+            Section::new(None)
+                .row("settings.officialNotesEnabled", official)
+                .row("settings.localNotesEnabled", local),
+        ]
+    }
+
     pub(super) fn model_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
         let page = cx.entity();
         let selected = match self.models.page {
@@ -729,7 +792,6 @@ impl SettingsPage {
                                         let config = remote_speech_config(s);
                                         s.transcription_config.default = config.clone();
                                         s.remote_transcription_config = Some(config);
-                                        s.transcription_config.per_language.clear();
                                         s.model_source = ModelSource::Remote;
                                     }
                                 },
@@ -1604,7 +1666,6 @@ impl SettingsPage {
                                                         };
                                                     s.transcription_config.default = config.clone();
                                                     s.remote_transcription_config = Some(config);
-                                                    s.transcription_config.per_language.clear();
                                                 },
                                                 cx,
                                             );
@@ -1817,6 +1878,76 @@ impl SettingsPage {
         self.models.saved = Some(getnotic_i18n::tr("Saved").into());
         cx.notify();
     }
+}
+
+fn confirm_hide_note_source(
+    data: Entity<AppData>,
+    official: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let source = getnotic_i18n::tr(if official {
+        "Official notes"
+    } else {
+        "Local notes"
+    });
+    let title = getnotic_i18n::format("Hide {0}?", &[("0", source.to_string())]);
+    let message = getnotic_i18n::format(
+        "This hides {0} from Audio notes navigation. Existing data will be preserved.",
+        &[("0", source.to_string())],
+    );
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let lb = cx.lb().clone();
+        let data = data.clone();
+        let title = title.clone();
+        let message = message.clone();
+        dialog
+            .w(px(440.))
+            .title(
+                div()
+                    .text_size(ty::COLUMN_TITLE)
+                    .font_weight(FontWeight::BOLD)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(ty::BODY)
+                    .text_color(lb.text_secondary)
+                    .child(crate::ui::text::paragraph(message)),
+            )
+            .footer(
+                h_flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(
+                        crate::ui::controls::bordered(
+                            "hide-note-source-cancel",
+                            getnotic_i18n::tr("Cancel"),
+                        )
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("hide-note-source-confirm")
+                            .danger()
+                            .label(getnotic_i18n::tr("Hide"))
+                            .on_click(move |_, window, cx| {
+                                data.update(cx, |data, cx| {
+                                    data.update_settings(
+                                        |settings| {
+                                            if official {
+                                                settings.official_notes_enabled = false;
+                                            } else {
+                                                settings.local_notes_enabled = false;
+                                            }
+                                        },
+                                        cx,
+                                    );
+                                });
+                                window.close_dialog(cx);
+                            }),
+                    ),
+            )
+    });
 }
 
 /// "gpt-5.5 · ChatGPT plan", or the plan alone before a model is chosen.

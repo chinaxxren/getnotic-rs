@@ -20,7 +20,6 @@
 		0A2B7F8771E2E005A7DF809D /* test_support.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = test_support.rs; sourceTree = "<group>"; };
 		0A41AD66715038485F0E3958 /* embeddings.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = embeddings.rs; sourceTree = "<group>"; };
 		0A93F0EACE9F4F10671B0550 /* build.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = build.rs; sourceTree = "<group>"; };
-		11543A2F24EA47C403BA7DFB /* sample.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = sample.rs; sourceTree = "<group>"; };
 		1186E74B81082C0BD6917D11 /* project_status.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = project_status.rs; sourceTree = "<group>"; };
 		14D8BEAF7C98DB0696DF3758 /* process.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = process.rs; sourceTree = "<group>"; };
 		14F3518B5DB438186B3E791E /* getnotic-update-feed.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = "getnotic-update-feed.rs"; sourceTree = "<group>"; };
@@ -177,7 +176,6 @@
 		B9A50CC0636A9AD43FE21CFE /* upcoming.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = upcoming.rs; sourceTree = "<group>"; };
 		BA5A5DE0ECD660718C7D313A /* shell.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = shell.rs; sourceTree = "<group>"; };
 		BB0FDE32246EFE7479E9D70D /* chat.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = chat.rs; sourceTree = "<group>"; };
-		BBD6954E4F9C41BC2740F7A0 /* demo_library.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = demo_library.rs; sourceTree = "<group>"; };
 		BE23C0DC1A37C6D6974DAC14 /* libGetNoticMacBridge.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; path = libGetNoticMacBridge.a; sourceTree = "<group>"; };
 		BE3001B5DA062D0A1A86ED2E /* mod.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = mod.rs; sourceTree = "<group>"; };
 		BE9133C288121E188ED55EA5 /* outcomes.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = outcomes.rs; sourceTree = "<group>"; };
@@ -209,7 +207,6 @@
 		D592BD1096AA8F65406D72F2 /* getnotic-256.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "getnotic-256.png"; sourceTree = "<group>"; };
 		D7D1E14F922D5D1E6BBAA992 /* getnotic-512.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "getnotic-512.png"; sourceTree = "<group>"; };
 		D8EAED239E982A80A5D839F0 /* catalog.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = catalog.rs; sourceTree = "<group>"; };
-		D9B6906779D3551BAC8E238F /* demo.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = demo.rs; sourceTree = "<group>"; };
 		DA4C410ADDEF87655074F269 /* results.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = results.rs; sourceTree = "<group>"; };
 		DB8506FA8D69052767B962EB /* edge-cases.ics */ = {isa = PBXFileReference; lastKnownFileType = text; path = "edge-cases.ics"; sourceTree = "<group>"; };
 		DD36B8419F569424594D1E22 /* version.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = version.rs; sourceTree = "<group>"; };
@@ -387,7 +384,6 @@
 		2163CE818BBEFC554C4A175D /* tests */ = {
 			isa = PBXGroup;
 			children = (
-				BBD6954E4F9C41BC2740F7A0 /* demo_library.rs */,
 			);
 			path = tests;
 			sourceTree = "<group>";
@@ -413,7 +409,6 @@
 			children = (
 				658297D07A66E9BD3756730E /* access.rs */,
 				AE8BF45738F3A7FBA5ECFA15 /* actions.rs */,
-				D9B6906779D3551BAC8E238F /* demo.rs */,
 				1E5A51877B6F798C71F8D0D6 /* dictation_history.rs */,
 				C37D5B19DF556E2830358470 /* digest.rs */,
 				ECE9973D4FAA02DD66D7B4B1 /* due.rs */,
@@ -856,7 +851,6 @@
 				CD5EABDE8976895FC016FA08 /* hud.rs */,
 				7D84FF0D370C212A9D48F07B /* i18n.rs */,
 				28B87E2958844205264A0F9E /* main.rs */,
-				11543A2F24EA47C403BA7DFB /* sample.rs */,
 				BA5A5DE0ECD660718C7D313A /* shell.rs */,
 				6C4F7BB8B3CC7CE6539AFFE1 /* state.rs */,
 				EC1EA7A7F621BB7B665BF642 /* theme.rs */,

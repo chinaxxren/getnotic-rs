@@ -12,6 +12,7 @@ use gpui_kit::{
 };
 
 use super::MeetingsPage;
+use crate::state::{AppData, AppEvent};
 use crate::theme::{LbThemeExt as _, ty};
 use crate::ui::{self, Ico};
 use std::rc::Rc;
@@ -23,11 +24,17 @@ struct Message {
     content: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Target {
+    Official(String),
+    Local(uuid::Uuid),
+}
+
 pub(crate) struct Panel {
     open: bool,
     expanded: bool,
     width: f32,
-    meeting_id: Option<String>,
+    target: Option<Target>,
     messages: Vec<Message>,
     input: Entity<InputState>,
     scroll: ScrollHandle,
@@ -40,6 +47,7 @@ pub(crate) struct Panel {
     follow_latest: bool,
     copied_answer: Option<usize>,
     retry_question: Option<String>,
+    pending_request: Option<uuid::Uuid>,
 }
 
 impl Panel {
@@ -63,7 +71,7 @@ impl Panel {
             open: false,
             expanded: false,
             width: 420.,
-            meeting_id: None,
+            target: None,
             messages: Vec::new(),
             input,
             scroll: ScrollHandle::new(),
@@ -76,6 +84,7 @@ impl Panel {
             follow_latest: true,
             copied_answer: None,
             retry_question: None,
+            pending_request: None,
         }
     }
 
@@ -87,14 +96,30 @@ impl Panel {
     }
 
     pub fn open_for(&mut self, id: String, cx: &mut Context<MeetingsPage>) {
+        let changed = self.target != Some(Target::Official(id.clone()));
+        self.open_target(Target::Official(id.clone()), cx);
+        if changed {
+            self.load_history(id, None, cx);
+        }
+    }
+
+    pub fn open_local_for(&mut self, id: uuid::Uuid, cx: &mut Context<MeetingsPage>) {
+        self.open_target(Target::Local(id), cx);
+    }
+
+    fn open_target(&mut self, target: Target, cx: &mut Context<MeetingsPage>) {
         self.open = true;
         self.expanded = false;
-        if self.meeting_id.as_deref() != Some(id.as_str()) {
-            self.meeting_id = Some(id.clone());
+        if self.target.as_ref() != Some(&target) {
+            self.target = Some(target);
             self.messages.clear();
             self.history_before = None;
+            self.history_loading = false;
+            self.loading = false;
+            self.pending_request = None;
             self.generation = self.generation.wrapping_add(1);
-            self.load_history(id, None, cx);
+            self.error = None;
+            self.retry_question = None;
         }
         cx.notify();
     }
@@ -152,10 +177,20 @@ impl Panel {
         .detach();
     }
 
-    fn start_request(&mut self, id: String, question: String, cx: &mut Context<MeetingsPage>) {
+    fn start_request(&mut self, question: String, cx: &mut Context<MeetingsPage>) {
         if self.loading {
             return;
         }
+        let Some(target) = self.target.clone() else {
+            return;
+        };
+        if let Target::Local(meeting_id) = target {
+            self.start_local_request(meeting_id, question, cx);
+            return;
+        }
+        let Target::Official(id) = target else {
+            unreachable!();
+        };
         let Some(api) = Self::api() else { return };
         self.loading = true;
         self.error = None;
@@ -196,9 +231,9 @@ impl Panel {
         if self.loading {
             return;
         }
-        let Some(id) = self.meeting_id.clone() else {
+        if self.target.is_none() {
             return;
-        };
+        }
         let question = self.input.read(cx).value().trim().to_string();
         if question.is_empty() {
             return;
@@ -210,17 +245,79 @@ impl Panel {
             role: "user".into(),
             content: question.clone(),
         });
-        self.start_request(id, question, cx);
+        self.start_request(question, cx);
         cx.notify();
     }
 
     fn retry(&mut self, cx: &mut Context<MeetingsPage>) {
-        let (Some(id), Some(question)) = (self.meeting_id.clone(), self.retry_question.clone())
-        else {
+        let Some(question) = self.retry_question.clone() else {
             return;
         };
-        self.start_request(id, question, cx);
+        self.start_request(question, cx);
         cx.notify();
+    }
+
+    fn start_local_request(
+        &mut self,
+        meeting_id: uuid::Uuid,
+        question: String,
+        cx: &mut Context<MeetingsPage>,
+    ) {
+        self.loading = true;
+        self.error = None;
+        self.retry_question = None;
+        let request_id = uuid::Uuid::new_v4();
+        self.pending_request = Some(request_id);
+        let history = self
+            .messages
+            .iter()
+            .take(self.messages.len().saturating_sub(1))
+            .map(|message| (message.role.clone(), message.content.clone()))
+            .collect();
+        AppData::global(cx).update(cx, |data, cx| {
+            data.request(
+                AppEvent::AskMeeting {
+                    meeting_id,
+                    request_id,
+                    question,
+                    history,
+                },
+                cx,
+            );
+        });
+        cx.notify();
+    }
+
+    pub fn apply_results(
+        &mut self,
+        results: Vec<(uuid::Uuid, Result<String, String>)>,
+        cx: &mut Context<MeetingsPage>,
+    ) {
+        for (request_id, result) in results {
+            if self.pending_request != Some(request_id) {
+                continue;
+            }
+            self.pending_request = None;
+            self.loading = false;
+            match result {
+                Ok(answer) => self.messages.push(Message {
+                    id: 0,
+                    role: "assistant".into(),
+                    content: answer,
+                }),
+                Err(error) => {
+                    self.error = Some(error);
+                    self.retry_question = self
+                        .messages
+                        .last()
+                        .filter(|message| message.role == "user")
+                        .map(|message| message.content.clone());
+                }
+            }
+            self.follow_latest = true;
+            self.scroll.scroll_to_bottom();
+            cx.notify();
+        }
     }
 
     pub fn render(&mut self, cx: &mut Context<MeetingsPage>) -> Option<AnyElement> {
@@ -379,8 +476,8 @@ impl Panel {
                         let max = page.ask_ai.scroll.max_offset();
                         page.ask_ai.follow_latest = max.y + offset.y < px(96.);
                         if offset.y.abs() < px(96.) && !page.ask_ai.history_loading {
-                            if let (Some(before), Some(id)) =
-                                (page.ask_ai.history_before, page.ask_ai.meeting_id.clone())
+                            if let (Some(before), Some(Target::Official(id))) =
+                                (page.ask_ai.history_before, page.ask_ai.target.clone())
                             {
                                 page.ask_ai.load_history(id, Some(before), cx);
                             }
@@ -490,6 +587,7 @@ impl Panel {
     pub fn stop(&mut self, cx: &mut Context<MeetingsPage>) {
         if self.loading {
             self.loading = false;
+            self.pending_request = None;
             self.generation = self.generation.wrapping_add(1);
             cx.notify();
         }

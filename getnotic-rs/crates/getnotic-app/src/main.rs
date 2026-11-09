@@ -169,19 +169,6 @@ fn main() {
     }
     let options = parse_options();
     let paths = LibraryPaths::resolve(options.storage_root.as_deref());
-    if std::env::args().any(|arg| arg == "--seed-demo") {
-        // Writes the fictional demo library used for screenshots, then exits.
-        match getnotic_core::demo::seed(&paths, chrono::Utc::now()) {
-            Ok(()) => {
-                println!("Seeded the demo library at {}", paths.root().display());
-                return;
-            }
-            Err(err) => {
-                eprintln!("Could not seed the demo library: {err:#}");
-                std::process::exit(1);
-            }
-        }
-    }
     init_logging(&paths);
     // One GetNotic per library: a second launch hands its request to the first.
     let instance = match acquire_instance(&paths, options.after_update) {

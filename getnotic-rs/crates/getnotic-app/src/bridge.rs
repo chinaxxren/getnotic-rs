@@ -85,6 +85,17 @@ pub fn handle_request(event: &AppEvent, cx: &mut App) -> bool {
             transcribe: *transcribe,
             summarize: *summarize,
         },
+        AppEvent::AskMeeting {
+            meeting_id,
+            request_id,
+            question,
+            history,
+        } => Command::AskMeeting {
+            meeting_id: *meeting_id,
+            request_id: *request_id,
+            question: question.clone(),
+            history: history.clone(),
+        },
         AppEvent::DownloadModel(id) => Command::DownloadModel(id.clone()),
         AppEvent::CancelDownload(id) => Command::CancelDownload(id.clone()),
         AppEvent::DeleteModel(id) => Command::DeleteModel(id.clone()),
@@ -191,6 +202,9 @@ fn apply(data: &mut AppData, event: EngineEvent, cx: &mut Context<AppData>) {
             }
         },
         EngineEvent::LibraryChanged => data.reload(cx),
+        EngineEvent::AskMeetingResult { request_id, result } => {
+            data.ask_ai_results.push((request_id, result));
+        }
         EngineEvent::Download(update) => {
             if update.finished {
                 data.downloads.remove(&update.id);

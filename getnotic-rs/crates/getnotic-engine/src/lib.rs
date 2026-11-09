@@ -3,6 +3,7 @@
 //! The app sends [`Command`]s; the engine does the work on its own threads and
 //! reports back through [`EngineEvent`]s. Nothing here touches the UI.
 
+mod ask;
 pub mod cloud_transcription;
 pub mod events;
 mod getnotic_realtime;
@@ -201,7 +202,12 @@ fn dispatch(shared: Arc<Shared>, receiver: Receiver<Command>) {
     retention::start(shared.clone());
 
     while let Ok(command) = receiver.recv() {
-        log::debug!("engine command: {command:?}");
+        if matches!(&command, Command::AskMeeting { .. }) {
+            // The command carries meeting text; keep it out of debug logs.
+            log::debug!("engine command: AskMeeting");
+        } else {
+            log::debug!("engine command: {command:?}");
+        }
         match command {
             Command::StartRecording {
                 title,
@@ -238,6 +244,20 @@ fn dispatch(shared: Arc<Shared>, receiver: Receiver<Command>) {
                 transcribe,
                 summarize,
             } => pipeline.enqueue(meeting_id, transcribe, summarize, true),
+            Command::AskMeeting {
+                meeting_id,
+                request_id,
+                question,
+                history,
+            } => ask::start(
+                shared.clone(),
+                models.clone(),
+                shared.settings(),
+                meeting_id,
+                request_id,
+                question,
+                history,
+            ),
             // Legacy work-memory command retained for protocol compatibility.
             Command::RegenerateDigest(_) => shared.message("Daily digest is disabled."),
             Command::DownloadModel(id) => models.download(&id),

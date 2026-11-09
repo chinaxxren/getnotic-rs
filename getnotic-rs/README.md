@@ -265,6 +265,13 @@ from this directory:
 .\scripts\package-windows.ps1
 ```
 
+If PowerShell blocks the script because of the execution policy, run it with a process-scoped
+bypass instead. This does not change the system execution policy:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-windows.ps1
+```
+
 The script builds the app and CLI, stages the required runtime and license files, and creates
 `dist\GetNotic-<version>-windows-x86_64-setup.exe`. It does not create a ZIP or publish a release.
 Set `VC_REDIST_DIR` if the Visual C++ runtime cannot be located automatically, or `ISCC` if Inno

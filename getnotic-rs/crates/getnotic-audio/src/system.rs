@@ -349,10 +349,6 @@ mod platform {
 mod platform {
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Duration;
-    use std::time::Duration;
 
     use anyhow::{Result, anyhow};
     use cpal::traits::{DeviceTrait, HostTrait};

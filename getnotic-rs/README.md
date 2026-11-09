@@ -257,9 +257,20 @@ cargo test --workspace
 scripts/package.sh                   # release archive in dist/
 ```
 
-On Windows, install Visual Studio 2022 Build Tools (C++ workload, Windows 11 SDK) and CMake, then run
-the same `cargo` commands. Note that the repository's macOS test fixtures contain file names Windows
-cannot create; check out only `getnotic-rs/` there (see `.github/workflows/linux-windows.yml`).
+On Windows, install Rust 1.99.1 (the pinned toolchain), Visual Studio 2022 Build Tools (C++ workload
+and Windows 11 SDK), CMake, and Inno Setup 6. To build only the Windows installer, run PowerShell
+from this directory:
+
+```powershell
+.\scripts\package-windows.ps1
+```
+
+The script builds the app and CLI, stages the required runtime and license files, and creates
+`dist\GetNotic-<version>-windows-x86_64-setup.exe`. It does not create a ZIP or publish a release.
+Set `VC_REDIST_DIR` if the Visual C++ runtime cannot be located automatically, or `ISCC` if Inno
+Setup is installed outside its standard locations. Note that the repository's macOS test fixtures
+contain file names Windows cannot create; check out only `getnotic-rs/` there (see
+`.github/workflows/linux-windows.yml`).
 
 To check the whole pipeline without the UI (downloads the default models, transcribes, writes notes,
 then writes the transcript and notes):

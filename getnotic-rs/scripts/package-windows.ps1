@@ -45,6 +45,7 @@ if (Test-Path -LiteralPath $stage) {
 }
 New-Item -ItemType Directory -Path (Join-Path $stage 'vc-runtime') -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $target 'release\getnotic.exe'), (Join-Path $target 'release\getnotic-cli.exe') -Destination $stage
+Copy-Item -LiteralPath (Join-Path $root 'packaging\icons\getnotic.ico') -Destination $stage
 Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $root) 'LICENSE') -Destination (Join-Path $stage 'LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $root) 'THIRD_PARTY_NOTICES.md') -Destination $stage
 Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $root) 'LICENSES') -Destination $stage -Recurse

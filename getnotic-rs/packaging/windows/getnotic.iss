@@ -42,7 +42,7 @@ MinVersion=10.0
 OutputDir={#OutputDir}
 OutputBaseFilename=GetNotic-{#AppVersion}-windows-x86_64-setup
 SetupIconFile={#IconFile}
-UninstallDisplayIcon={app}\getnotic.exe
+UninstallDisplayIcon={app}\getnotic.ico
 UninstallDisplayName=GetNotic
 VersionInfoVersion={#AppVersion}
 VersionInfoProductName=GetNotic
@@ -58,6 +58,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "{#SourceDir}\getnotic.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\getnotic-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\getnotic.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\LICENSES\*"; DestDir: "{app}\LICENSES"; Flags: ignoreversion recursesubdirs
@@ -66,8 +67,8 @@ Source: "{#SourceDir}\vc-runtime\*"; DestDir: "{app}\vc-runtime"; Flags: ignorev
 
 [Icons]
 ; GetNotic looks for this exact shortcut to show notifications under its own name.
-Name: "{userprograms}\GetNotic"; Filename: "{app}\getnotic.exe"; AppUserModelID: "{#AppId}"
-Name: "{userdesktop}\GetNotic"; Filename: "{app}\getnotic.exe"; Tasks: desktopicon
+Name: "{userprograms}\GetNotic"; Filename: "{app}\getnotic.exe"; IconFilename: "{app}\getnotic.ico"; AppUserModelID: "{#AppId}"
+Name: "{userdesktop}\GetNotic"; Filename: "{app}\getnotic.exe"; IconFilename: "{app}\getnotic.ico"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\getnotic.exe"; Description: "{cm:LaunchProgram,GetNotic}"; Flags: nowait postinstall skipifsilent

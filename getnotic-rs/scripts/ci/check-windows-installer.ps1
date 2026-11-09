@@ -12,7 +12,7 @@ $log = Join-Path $tmp 'getnotic-setup.log'
 $p = Start-Process (Resolve-Path $Setup).Path -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$log" -Wait -PassThru
 if ($p.ExitCode -ne 0) { Get-Content $log -ErrorAction SilentlyContinue; throw "setup exited with $($p.ExitCode)" }
 
-foreach ($file in 'getnotic.exe', 'getnotic-cli.exe', 'LICENSE.txt', 'THIRD_PARTY_NOTICES.md', 'LICENSES\rust-crates.md', 'LICENSES\Apache-2.0.txt', 'vc-runtime\msvcp140.dll', 'vc-runtime\vcruntime140.dll', 'vc-runtime\vcruntime140_1.dll') {
+foreach ($file in 'getnotic.exe', 'getnotic-cli.exe', 'getnotic.ico', 'LICENSE.txt', 'THIRD_PARTY_NOTICES.md', 'LICENSES\rust-crates.md', 'LICENSES\Apache-2.0.txt', 'vc-runtime\msvcp140.dll', 'vc-runtime\vcruntime140.dll', 'vc-runtime\vcruntime140_1.dll') {
   if (-not (Test-Path (Join-Path $app $file))) { throw "the installer did not install $file" }
 }
 Add-Type -TypeDefinition @'
@@ -42,6 +42,8 @@ if (-not [GetNoticResourceCheck]::HasApplicationIcon((Join-Path $app 'getnotic.e
   throw 'the installed getnotic.exe has no application icon resource'
 }
 if (-not (Test-Path $shortcut)) { throw 'no Start menu shortcut' }
+$shortcutIcon = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).IconLocation
+if ($shortcutIcon -notlike "$(Join-Path $app 'getnotic.ico')*") { throw "the Start menu shortcut uses '$shortcutIcon' instead of getnotic.ico" }
 $folder = (New-Object -ComObject Shell.Application).NameSpace((Split-Path $shortcut))
 $appId = $folder.ParseName('GetNotic.lnk').ExtendedProperty('System.AppUserModel.ID')
 if ($appId -ne 'com.getnotic.desktopapp') { throw "the shortcut's app id is '$appId'" }

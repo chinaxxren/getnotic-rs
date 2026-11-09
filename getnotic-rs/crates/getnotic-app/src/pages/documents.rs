@@ -1232,7 +1232,7 @@ impl DocumentsPage {
                 let folders = self.folders.clone();
                 let actions = crate::ui::list_table::more_actions_button(
                     format!("document-more-{id}"),
-                    move |mut menu: PopupMenu, _, _| {
+                    move |mut menu: PopupMenu, window, cx| {
                         let rename_page = rename_page.clone();
                         let rename_id = rename_id.clone();
                         menu = menu.item(
@@ -1244,35 +1244,44 @@ impl DocumentsPage {
                                     })
                                 }),
                         );
-                        for folder in folders.iter().cloned() {
-                            let page = move_page.clone();
-                            let document_id = move_id.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(format!(
-                                    "{} {}",
-                                    getnotic_i18n::tr("Move to"),
-                                    folder.name
-                                ))
-                                .on_click(move |_, _, cx| {
-                                    page.update(cx, |page, cx| {
-                                        page.move_to_folder(
-                                            document_id.clone(),
-                                            Some(folder.id.clone()),
-                                            cx,
-                                        )
-                                    })
-                                }),
-                            );
-                        }
-                        let page = move_page.clone();
+                        let submenu_page = move_page.clone();
                         let document_id = move_id.clone();
-                        menu = menu.separator().item(
-                            PopupMenuItem::new(getnotic_i18n::tr("Move to uncategorized"))
-                                .on_click(move |_, _, cx| {
-                                    page.update(cx, |page, cx| {
-                                        page.move_to_folder(document_id.clone(), None, cx)
-                                    })
-                                }),
+                        let page_for_unfiled = move_page.clone();
+                        let folders = folders.clone();
+                        menu = menu.submenu_with_icon(
+                            Some(ui::violet_icon(Ico::Folder)),
+                            getnotic_i18n::tr("Move"),
+                            window,
+                            cx,
+                            move |mut submenu, _, _| {
+                                for folder in folders.iter().cloned() {
+                                    let page = submenu_page.clone();
+                                    let document_id = document_id.clone();
+                                    submenu = submenu.item(
+                                        PopupMenuItem::new(folder.name.clone()).on_click(
+                                            move |_, _, cx| {
+                                                page.update(cx, |page, cx| {
+                                                    page.move_to_folder(
+                                                        document_id.clone(),
+                                                        Some(folder.id.clone()),
+                                                        cx,
+                                                    )
+                                                })
+                                            },
+                                        ),
+                                    );
+                                }
+                                let page = page_for_unfiled.clone();
+                                let document_id = document_id.clone();
+                                submenu.separator().item(
+                                    PopupMenuItem::new(getnotic_i18n::tr("Uncategorized"))
+                                        .on_click(move |_, _, cx| {
+                                            page.update(cx, |page, cx| {
+                                                page.move_to_folder(document_id.clone(), None, cx)
+                                            })
+                                        }),
+                                )
+                            },
                         );
                         let page = delete_page.clone();
                         let delete_id = delete_id.clone();

@@ -1448,5 +1448,7 @@
   "Could not move document: {0}": "无法移动文档：{0}",
   "Document library unavailable": "文档库不可用",
   "Cannot import an empty Markdown file": "不能导入空 Markdown 文件",
-  "Could not move document to folder: {0}": "无法将文档移动到文件夹：{0}"
+  "Could not move document to folder: {0}": "无法将文档移动到文件夹：{0}",
+  "Move": "移动",
+  "Uncategorized": "未分类"
 }

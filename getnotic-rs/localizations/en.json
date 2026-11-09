@@ -1448,5 +1448,7 @@
   "Could not move document: {0}": "Could not move document: {0}",
   "Document library unavailable": "Document library unavailable",
   "Cannot import an empty Markdown file": "Cannot import an empty Markdown file",
-  "Could not move document to folder: {0}": "Could not move document to folder: {0}"
+  "Could not move document to folder: {0}": "Could not move document to folder: {0}",
+  "Move": "Move",
+  "Uncategorized": "Uncategorized"
 }

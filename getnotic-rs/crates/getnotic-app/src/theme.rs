@@ -212,7 +212,7 @@ pub fn is_dark(choice: AppTheme, appearance: WindowAppearance) -> bool {
 }
 
 /// Installs the palette and themes GPUI Kit's components to match.
-pub fn apply(dark: bool, text_scale: f32, window: Option<&mut Window>, cx: &mut App) {
+pub fn apply(dark: bool, window: Option<&mut Window>, cx: &mut App) {
     let palette = if dark {
         Palette::dark()
     } else {
@@ -231,7 +231,7 @@ pub fn apply(dark: bool, text_scale: f32, window: Option<&mut Window>, cx: &mut 
     // with these colors; editing through `global_mut` alone leaves them stale.
     Theme::update(cx, |theme| {
         theme.font_family = FONT_FAMILY.into();
-        theme.font_size = px(14. * text_scale);
+        theme.font_size = px(14.);
         theme.radius = px(8.);
         theme.radius_lg = px(10.);
         theme.shadow = false;

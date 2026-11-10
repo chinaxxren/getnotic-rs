@@ -420,7 +420,7 @@ mod platform {
     unsafe impl Send for Capture {}
 
     unsafe extern "C" {
-        fn getnotic_macos_screen_recording_granted() -> bool;
+        fn getnotic_macos_system_audio_access_granted() -> bool;
         fn getnotic_macos_audio_ring_create() -> *mut std::ffi::c_void;
         fn getnotic_macos_audio_ring_destroy(handle: *mut std::ffi::c_void);
         fn getnotic_macos_audio_ring_read(
@@ -435,12 +435,12 @@ mod platform {
 
     impl Capture {
         pub fn start(sink: ChunkSink, _flags: Arc<StreamFlags>) -> Result<Self> {
-            let permission_granted = unsafe { getnotic_macos_screen_recording_granted() };
+            let permission_granted = unsafe { getnotic_macos_system_audio_access_granted() };
             log::info!(
-                "audio: backend=ScreenCaptureKit screen_recording_permission_granted={permission_granted}"
+                "audio: backend=ScreenCaptureKit system_audio_access_granted={permission_granted}"
             );
             if !permission_granted {
-                bail!("macOS system audio capture requires Screen Recording permission");
+                bail!("macOS system audio capture access is not granted");
             }
             let ring = unsafe { getnotic_macos_audio_ring_create() };
             if ring.is_null() {

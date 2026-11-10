@@ -519,9 +519,7 @@ impl Recording {
         // transcription was disabled for ordinary recordings.
         let local_realtime = settings.model_source == ModelSource::Local
             && matches!(
-                settings
-                    .transcription_config
-                    .resolve(&settings.transcription_language),
+                settings.transcription_config.default,
                 TranscriptionProviderConfig::Local { .. }
             );
         let transcribe = (settings.auto_transcribe || local_realtime) && !realtime_saved;

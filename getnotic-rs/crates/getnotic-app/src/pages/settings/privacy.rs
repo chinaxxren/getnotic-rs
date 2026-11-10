@@ -2,7 +2,6 @@
 //! and capture exclusions.
 
 use crate::i18n::h_flex;
-use getnotic_core::access::ScreenScope;
 use getnotic_core::settings::SummarizerBackend;
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::v_flex;
@@ -11,26 +10,6 @@ use gpui_kit::{AppContext as _, Context, ParentElement as _, SharedString, Style
 use super::{Section, SettingsPage};
 use crate::theme::LbThemeExt as _;
 use crate::ui::{self, Ico, settings_row};
-
-const SCOPES: [ScreenScope; 3] = [
-    ScreenScope::Today,
-    ScreenScope::RecentWeek,
-    ScreenScope::RetainedHistory,
-];
-
-fn scope_detail(scope: ScreenScope) -> &'static str {
-    match scope {
-        ScreenScope::Today => {
-            getnotic_i18n::tr("Agents can read only context captured since local midnight.")
-        }
-        ScreenScope::RecentWeek => {
-            getnotic_i18n::tr("Agents can read context from the rolling last seven days.")
-        }
-        ScreenScope::RetainedHistory => getnotic_i18n::tr(
-            "Agents can read everything still inside the configured retention window.",
-        ),
-    }
-}
 
 fn days_label(days: u32) -> String {
     if days == 1 {
@@ -56,33 +35,6 @@ impl SettingsPage {
                     data.show_error(
                         getnotic_i18n::format(
                             "Could not change agent access: {err}",
-                            &[("err", format!("{}", err))],
-                        ),
-                        cx,
-                    )
-                });
-            }
-            let _ = this.update(cx, |this, cx| this.reload_access(cx));
-        })
-        .detach();
-        cx.notify();
-    }
-
-    fn set_screen_access(&mut self, scope: Option<ScreenScope>, cx: &mut Context<Self>) {
-        self.screen_access = Some(scope);
-        let paths = self.data.read(cx).library.paths().clone();
-        let data = self.data.clone();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(
-                    async move { getnotic_core::access::set_screen_access(&paths, scope) },
-                )
-                .await;
-            if let Err(err) = result {
-                data.update(cx, |data, cx| {
-                    data.show_error(
-                        getnotic_i18n::format(
-                            "Could not change screen memory access: {err}",
                             &[("err", format!("{}", err))],
                         ),
                         cx,
@@ -165,26 +117,15 @@ impl SettingsPage {
             );
 
         let days = settings.retention_days.clamp(1, 90);
-        let _retention = Section::new(getnotic_i18n::tr("Meeting data retention"))
+        let _retention = Section::new(getnotic_i18n::tr("Local memory retention"))
             .row(
                 "settings.retentionDays",
                 settings_row::stacked_row(
                     "settings.retentionDays",
-                    getnotic_i18n::format("Keep screen context {0}", &[("0", days_label(days).to_string())]),
-                    Some(getnotic_i18n::tr("Old images, screen text, screen titles, URLs, document names, and activity titles expire. App names and durations remain, and meetings are never removed. Saved moments stay until unsaved or deleted.").into()),
+                    getnotic_i18n::format("Keep local memory {0}", &[("0", days_label(days).to_string())]),
+                    Some(getnotic_i18n::tr("Local diagnostic and agent records expire after this period. Meetings are never removed.").into()),
                     Slider::new(&self.retention_slider).w_full(),
                     self.is_focused("settings.retentionDays"),
-                    cx,
-                ),
-            )
-            .row(
-                "settings.keepOCRTextForever",
-                self.toggle(
-                    "settings.keepOCRTextForever",
-                    getnotic_i18n::tr("Keep screen text forever"),
-                    Some(getnotic_i18n::tr("Images and activity titles still expire. Screen text, titles, URLs, and document names stay searchable.")),
-                    settings.keep_ocr_text_forever,
-                    |s, v| s.keep_ocr_text_forever = v,
                     cx,
                 ),
             )
@@ -200,10 +141,8 @@ impl SettingsPage {
 
         let page = cx.entity();
         let meetings_page = page.clone();
-        let screen_page = page.clone();
         let meetings_on = self.meetings_access.unwrap_or(false);
-        let screen_scope = self.screen_access.flatten();
-        let mut agents = Section::new(getnotic_i18n::tr("External agents"))
+        let agents = Section::new(getnotic_i18n::tr("External agents"))
             .row(
                 "settings.agentAccess",
                 settings_row::row(
@@ -216,76 +155,7 @@ impl SettingsPage {
                     self.is_focused("settings.agentAccess"),
                     cx,
                 ),
-            )
-            .row(
-                "settings.screenMemoryAccess",
-                settings_row::row(
-                    "settings.screenMemoryAccess",
-                    getnotic_i18n::tr("Allow external agents to read screen memory"),
-                    Some(getnotic_i18n::tr("Separate, scoped, read-only access to captured text and metadata. Screenshot pixels are never returned.").into()),
-                    settings_row::switch("settings.screenMemoryAccess", screen_scope.is_some(), move |on, _, cx| {
-                        screen_page.update(cx, |page, cx| page.set_screen_access(on.then_some(ScreenScope::RecentWeek), cx))
-                    }),
-                    self.is_focused("settings.screenMemoryAccess"),
-                    cx,
-                ),
             );
-        if let Some(scope) = screen_scope {
-            let scope_page = page.clone();
-            agents = agents.row(
-                "settings.screenMemoryScope",
-                settings_row::row(
-                    "settings.screenMemoryScope",
-                    getnotic_i18n::tr("Granted history"),
-                    Some(scope_detail(scope).into()),
-                    settings_row::picker(
-                        "settings-screen-scope",
-                        getnotic_i18n::tr(scope.label()),
-                        SCOPES
-                            .iter()
-                            .map(|s| {
-                                (
-                                    SharedString::from(getnotic_i18n::tr(s.label())),
-                                    *s == scope,
-                                )
-                            })
-                            .collect(),
-                        move |index, _, cx| {
-                            let scope = SCOPES[index];
-                            scope_page
-                                .update(cx, |page, cx| page.set_screen_access(Some(scope), cx))
-                        },
-                    ),
-                    false,
-                    cx,
-                ),
-            );
-        }
-
-        let _exclusions = Section::new(getnotic_i18n::tr("Capture exclusions"))
-            .row(
-                "settings.excludedApps",
-                settings_row::content_row("settings.excludedApps", self.excluded_apps.clone(), self.is_focused("settings.excludedApps"), cx),
-            )
-            .row(
-                "settings.excludedScreenDomains",
-                settings_row::content_row(
-                    "settings.excludedScreenDomains",
-                    self.excluded_sites.clone(),
-                    self.is_focused("settings.excludedScreenDomains"),
-                    cx,
-                ),
-            )
-            .row(
-                "settings.exclusionsHelp",
-                settings_row::content_row(
-                    "settings.exclusionsHelp",
-                    settings_row::help(getnotic_i18n::tr("Every app and window is tracked, including browsers. Add apps or sites here to keep them out: they are logged as “Private”, with the time only. Password managers (1Password, Bitwarden, KeePassXC, and others), focused password fields, private browser windows, and detected credentials are never captured. While any site is listed, a browser window whose address GetNotic cannot read keeps no title and no screen context."), cx),
-                    false,
-                    cx,
-                ),
-            );
-
         let links = Section::new(None).row(
             "settings.privacyLinks",
             settings_row::content_row(

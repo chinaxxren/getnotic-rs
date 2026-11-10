@@ -46,9 +46,6 @@ ring = "0.17"
 base64 = "0.22"
 # Claude plan requests run in a private, temporary working folder.
 tempfile.workspace = true
-# Screen text recognition (`ocr`): a pure-Rust engine and its ONNX models.
-ocrs = { version = "0.13", default-features = false, features = ["onnx"] }
-rten = { version = "0.26", default-features = false, features = ["onnx_format"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

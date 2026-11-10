@@ -40,10 +40,6 @@ pub fn start(data: &Entity<AppData>, cx: &mut App) -> anyhow::Result<()> {
     if cx.try_global::<EngineHandle>().is_some() {
         return Ok(());
     }
-    anyhow::ensure!(
-        getnotic_logged_in(),
-        "QR login required before starting GetNotic"
-    );
     let (library, settings) = {
         let data = data.read(cx);
         (data.library.clone(), data.settings.clone())

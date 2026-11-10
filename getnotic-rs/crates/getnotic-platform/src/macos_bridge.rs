@@ -2,9 +2,6 @@
 unsafe extern "C" {
     fn getnotic_macos_accessibility_granted() -> bool;
     fn getnotic_macos_request_accessibility() -> bool;
-    fn getnotic_macos_frontmost_bundle_id() -> *mut std::ffi::c_char;
-    fn getnotic_macos_frontmost_name() -> *mut std::ffi::c_char;
-    fn getnotic_macos_accessibility_snapshot() -> *mut std::ffi::c_char;
     fn getnotic_macos_ax_set_focused_value(text: *const std::ffi::c_char) -> bool;
     fn getnotic_macos_input_monitoring_granted() -> bool;
     fn getnotic_macos_request_input_monitoring() -> bool;
@@ -14,15 +11,6 @@ unsafe extern "C" {
     fn getnotic_macos_key_tap_start(callback: Option<extern "C" fn(u16) -> bool>) -> bool;
     fn getnotic_macos_key_tap_stop();
     fn getnotic_macos_post_key(key: u16);
-    fn getnotic_macos_focused_window_id() -> u32;
-    fn getnotic_macos_screen_recording_granted() -> bool;
-    fn getnotic_macos_request_screen_recording() -> bool;
-    fn getnotic_macos_capture_window_png(
-        window_id: u32,
-        bytes: *mut *mut u8,
-        length: *mut usize,
-    ) -> bool;
-    fn getnotic_macos_free_bytes(bytes: *mut u8);
     fn getnotic_macos_audio_ring_create() -> *mut std::ffi::c_void;
     fn getnotic_macos_audio_ring_destroy(handle: *mut std::ffi::c_void);
     fn getnotic_macos_audio_ring_push(
@@ -54,19 +42,6 @@ pub(crate) fn accessibility_granted() -> bool {
 
 pub(crate) fn request_accessibility() -> bool {
     unsafe { getnotic_macos_request_accessibility() }
-}
-
-pub(crate) fn frontmost() -> (Option<String>, Option<String>) {
-    unsafe {
-        (
-            take_string(getnotic_macos_frontmost_name()),
-            take_string(getnotic_macos_frontmost_bundle_id()),
-        )
-    }
-}
-
-pub(crate) fn accessibility_snapshot() -> Option<String> {
-    unsafe { take_string(getnotic_macos_accessibility_snapshot()) }
 }
 
 pub(crate) fn ax_set_focused_value(text: &str) -> bool {
@@ -104,18 +79,6 @@ pub(crate) fn post_key(key: u16) {
     unsafe { getnotic_macos_post_key(key) }
 }
 
-pub(crate) fn focused_window_id() -> u32 {
-    unsafe { getnotic_macos_focused_window_id() }
-}
-
-pub(crate) fn screen_recording_granted() -> bool {
-    unsafe { getnotic_macos_screen_recording_granted() }
-}
-
-pub(crate) fn request_screen_recording() -> bool {
-    unsafe { getnotic_macos_request_screen_recording() }
-}
-
 pub(crate) fn menu_bar_start(icon_png: &[u8]) -> bool {
     unsafe { getnotic_macos_menu_bar_start(icon_png.as_ptr(), icon_png.len()) }
 }
@@ -144,18 +107,6 @@ pub(crate) fn menu_bar_set_items(json: &str) {
 
 pub(crate) fn menu_bar_set_callback(callback: Option<extern "C" fn(*const std::ffi::c_char)>) {
     unsafe { getnotic_macos_menu_bar_set_callback(callback) }
-}
-
-pub(crate) fn capture_window_png(window_id: u32) -> Option<Vec<u8>> {
-    let mut bytes = std::ptr::null_mut();
-    let mut length = 0usize;
-    let ok = unsafe { getnotic_macos_capture_window_png(window_id, &mut bytes, &mut length) };
-    if !ok || bytes.is_null() {
-        return None;
-    }
-    let result = unsafe { std::slice::from_raw_parts(bytes, length) }.to_vec();
-    unsafe { getnotic_macos_free_bytes(bytes) };
-    Some(result)
 }
 
 pub(crate) struct AudioRing(*mut std::ffi::c_void);

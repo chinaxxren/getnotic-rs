@@ -33,9 +33,7 @@ use recording::RecordingStart;
 fn uses_local_realtime(settings: &Settings) -> bool {
     settings.model_source == getnotic_core::settings::ModelSource::Local
         && matches!(
-            settings
-                .transcription_config
-                .resolve(&settings.transcription_language),
+            settings.transcription_config.default,
             getnotic_core::settings::TranscriptionProviderConfig::Local { .. }
         )
 }

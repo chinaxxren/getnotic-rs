@@ -272,25 +272,18 @@ impl Inner {
         };
         if (job.transcribe && (has_audio || !has_transcript)) || !has_transcript {
             let remote_selected = matches!(
-                settings
-                    .transcription_config
-                    .resolve(&settings.transcription_language),
+                settings.transcription_config.default,
                 getnotic_core::settings::TranscriptionProviderConfig::Remote { .. }
             );
-            let cloud_configured = crate::cloud_transcription::from_config(
-                &settings.transcription_config,
-                &settings.transcription_language,
-            )
-            .is_some();
+            let cloud_adapter =
+                crate::cloud_transcription::from_config(&settings.transcription_config);
+            let cloud_configured = cloud_adapter.is_some();
             if remote_selected && !cloud_configured {
                 anyhow::bail!(
                     "Remote transcription provider is configured but its API key or provider is unavailable."
                 );
             }
-            if let Some(adapter) = crate::cloud_transcription::from_config(
-                &settings.transcription_config,
-                &settings.transcription_language,
-            ) {
+            if let Some(adapter) = cloud_adapter {
                 let audio = library.audio(&meeting);
                 let path = audio
                     .mic
@@ -335,10 +328,7 @@ impl Inner {
                             start_ms: segment.start_ms,
                             end_ms: segment.end_ms,
                             provider: "cloud".into(),
-                            model: match settings
-                                .transcription_config
-                                .resolve(&settings.transcription_language)
-                            {
+                            model: match &settings.transcription_config.default {
                                 getnotic_core::settings::TranscriptionProviderConfig::Local {
                                     model,
                                     ..
@@ -493,10 +483,7 @@ impl Inner {
                         .filter(|p| !p.trim().is_empty()),
                 };
                 self.stage(&meeting, Stage::Transcribing, "Transcribing", None);
-                let model = match settings
-                    .transcription_config
-                    .resolve(&settings.transcription_language)
-                {
+                let model = match &settings.transcription_config.default {
                     getnotic_core::settings::TranscriptionProviderConfig::Local {
                         model, ..
                     } => model.clone(),

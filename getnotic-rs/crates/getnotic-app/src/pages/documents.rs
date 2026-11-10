@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use chrono::Datelike as _;
 use getnotic_document_core::store::{Entry, Folder, Store, TRASH_DAYS, TrashEntry};
 use getnotic_document_editor::{Editor, EditorEvent};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -49,7 +50,7 @@ pub struct DocumentsPage {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DocumentFilter {
-    All,
+    Unfiled,
     Folder(String),
 }
 
@@ -93,7 +94,7 @@ impl DocumentsPage {
             store,
             entries: Vec::new(),
             folders: Vec::new(),
-            filter: DocumentFilter::All,
+            filter: DocumentFilter::Unfiled,
             trash_entries: Vec::new(),
             show_trash: false,
             editing: false,
@@ -142,7 +143,7 @@ impl DocumentsPage {
         if let DocumentFilter::Folder(id) = &self.filter
             && !self.folders.iter().any(|folder| &folder.id == id)
         {
-            self.filter = DocumentFilter::All;
+            self.filter = DocumentFilter::Unfiled;
         }
     }
 
@@ -650,7 +651,7 @@ impl DocumentsPage {
         };
         let target_folder = match &self.filter {
             DocumentFilter::Folder(id) => Some(id.clone()),
-            DocumentFilter::All => None,
+            DocumentFilter::Unfiled => None,
         };
         let created = store.borrow_mut().create();
         match created {
@@ -875,24 +876,37 @@ impl DocumentsPage {
         cx.notify();
     }
 
-    fn toggle_trash(&mut self, cx: &mut Context<Self>) {
-        if !self.show_trash {
-            if let Err(err) = self.save_selected(cx) {
-                self.save_error = Some(
-                    getnotic_i18n::format(
-                        "Could not save document before switching: {0}",
-                        &[("0", format!("{err:#}"))],
-                    )
-                    .into(),
-                );
-                cx.notify();
-                return;
-            }
+    pub(crate) fn open_trash(&mut self, cx: &mut Context<Self>) {
+        if self.show_trash {
             self.reload_trash();
+            cx.notify();
+            return;
         }
-        self.show_trash = !self.show_trash;
+        if let Err(err) = self.save_selected(cx) {
+            self.save_error = Some(
+                getnotic_i18n::format(
+                    "Could not save document before switching: {0}",
+                    &[("0", format!("{err:#}"))],
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
+        self.reload_trash();
+        self.show_trash = true;
         self.editing = false;
+        self.selected = None;
+        self.editor = None;
         cx.notify();
+    }
+
+    pub(crate) fn trash_content(&self, cx: &mut Context<Self>) -> AnyElement {
+        self.render_trash_list(cx)
+    }
+
+    pub(crate) fn is_showing_trash(&self) -> bool {
+        self.show_trash
     }
 
     pub(crate) fn show_list(&mut self, cx: &mut Context<Self>) {
@@ -1139,7 +1153,7 @@ impl DocumentsPage {
                     return false;
                 }
                 let in_filter = match &filter {
-                    DocumentFilter::All => true,
+                    DocumentFilter::Unfiled => entry.meta.folder_id.is_none(),
                     DocumentFilter::Folder(id) => entry.meta.folder_id.as_deref() == Some(id),
                 };
                 in_filter
@@ -1218,6 +1232,7 @@ impl DocumentsPage {
                 let modified = i64::try_from(entry.meta.modified)
                     .ok()
                     .and_then(|timestamp| chrono::DateTime::from_timestamp(timestamp, 0))
+                    .map(|date| date.with_timezone(&chrono::Local))
                     .map(|date| {
                         date.with_timezone(&chrono::Local)
                             .format_localized("%m-%d %A, %H:%M", getnotic_i18n::date_locale())
@@ -1360,7 +1375,13 @@ impl DocumentsPage {
                 let deleted = i64::try_from(entry.deleted)
                     .ok()
                     .and_then(|timestamp| chrono::DateTime::from_timestamp(timestamp, 0))
-                    .map(|date| date.format("%Y.%m.%d %H:%M").to_string())
+                    .map(|date| {
+                        if getnotic_i18n::current().code == "zh-Hans" {
+                            format!("{}月{}日", date.month(), date.day())
+                        } else {
+                            format!("{}-{}", date.month(), date.day())
+                        }
+                    })
                     .unwrap_or_default();
                 let days_left = entry
                     .deleted
@@ -1408,7 +1429,7 @@ impl DocumentsPage {
                         .child(title),
                     crate::ui::list_table::time_label(
                         getnotic_i18n::format(
-                            "Deleted {0} · {1} days left",
+                            "{0} · {1} days left",
                             &[("0", deleted), ("1", days_left.to_string())],
                         ),
                         mono.clone(),
@@ -1436,11 +1457,23 @@ impl DocumentsPage {
                     cx,
                 )))
             });
-        crate::ui::list_table::page_frame()
+        v_flex()
+            .size_full()
+            .items_center()
+            .overflow_y_scrollbar()
             .child(
-                crate::ui::list_table::surface(cx)
-                    .child(crate::ui::list_table::header(cx))
-                    .child(body),
+                v_flex()
+                    .w_full()
+                    .max_w(metric::READING_MAX_WIDTH + px(56.))
+                    .h_full()
+                    .min_h_0()
+                    .px(metric::DETAIL_PADDING)
+                    .py(metric::DETAIL_PADDING)
+                    .child(
+                        crate::ui::list_table::surface(cx)
+                            .child(crate::ui::list_table::header(cx))
+                            .child(body),
+                    ),
             )
             .into_any_element()
     }
@@ -1572,24 +1605,22 @@ impl Page for DocumentsPage {
         });
         let toolbar = toolbar.when(!self.editing, |toolbar| {
             toolbar
-                .child(
-                    Button::new("document-toggle-trash")
-                        .outline()
-                        .small()
-                        .h(metric::CONTROL_HEIGHT)
-                        .border_color(e.border)
-                        .bg(e.card)
-                        .text_color(e.text)
-                        .label(getnotic_i18n::tr(if self.show_trash {
-                            "My documents"
-                        } else {
-                            "Trash"
-                        }))
-                        .on_click({
-                            let page = page.clone();
-                            move |_, _, cx| page.update(cx, |page, cx| page.toggle_trash(cx))
-                        }),
-                )
+                .when(self.show_trash, |toolbar| {
+                    toolbar.child(
+                        Button::new("document-return-from-trash")
+                            .outline()
+                            .small()
+                            .h(metric::CONTROL_HEIGHT)
+                            .border_color(e.border)
+                            .bg(e.card)
+                            .text_color(e.text)
+                            .label(getnotic_i18n::tr("My documents"))
+                            .on_click({
+                                let page = page.clone();
+                                move |_, _, cx| page.update(cx, |page, cx| page.show_list(cx))
+                            }),
+                    )
+                })
                 .when(!self.show_trash, |toolbar| {
                     toolbar
                         .child(

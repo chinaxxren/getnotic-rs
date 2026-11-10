@@ -20,15 +20,12 @@ pub struct CloudTranscriptionAdapter {
     pub base_url: String,
 }
 
-pub fn from_config(
-    config: &TranscriptionConfig,
-    language: &str,
-) -> Option<CloudTranscriptionAdapter> {
+pub fn from_config(config: &TranscriptionConfig) -> Option<CloudTranscriptionAdapter> {
     let TranscriptionProviderConfig::Remote {
         provider: configured,
         model,
         base_url,
-    } = config.resolve(language)
+    } = &config.default
     else {
         return None;
     };

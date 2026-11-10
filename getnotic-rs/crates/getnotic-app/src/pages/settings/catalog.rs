@@ -2,7 +2,7 @@
 //! words to match, and the current value shown in results.
 
 use getnotic_core::Settings;
-use getnotic_core::settings::{AppTheme, TextSize};
+use getnotic_core::settings::AppTheme;
 
 use crate::state::SettingsCategory::{self, AudioNotes, General, Meetings, Models, Privacy};
 
@@ -31,16 +31,6 @@ pub fn theme_label(theme: AppTheme) -> &'static str {
         AppTheme::System => getnotic_i18n::tr("Match System"),
         AppTheme::Light => getnotic_i18n::tr("Light"),
         AppTheme::Dark => getnotic_i18n::tr("Dark"),
-    }
-}
-
-pub fn text_size_label(size: TextSize) -> &'static str {
-    match size {
-        TextSize::Small => getnotic_i18n::tr("Small"),
-        TextSize::Standard => getnotic_i18n::tr("Default"),
-        TextSize::Large => getnotic_i18n::tr("Large"),
-        TextSize::Larger => getnotic_i18n::tr("Larger"),
-        TextSize::Largest => getnotic_i18n::tr("Largest"),
     }
 }
 
@@ -81,13 +71,6 @@ pub const ENTRIES: &[Entry] = &[
         value: |s| theme_label(s.app_theme).into(),
     },
     Entry {
-        id: "settings.textSize",
-        title: "Text size",
-        category: General,
-        aliases: "font scale bigger smaller zoom",
-        value: |s| text_size_label(s.text_size).into(),
-    },
-    Entry {
         id: "settings.checkForUpdates",
         title: "Check for updates automatically",
         category: General,
@@ -106,7 +89,7 @@ pub const ENTRIES: &[Entry] = &[
         title: "Transcription provider",
         category: Meetings,
         aliases: "transcribe transcription local remote Deepgram Groq provider speech",
-        value: |s| match s.transcription_config.resolve(&s.transcription_language) {
+        value: |s| match &s.transcription_config.default {
             getnotic_core::settings::TranscriptionProviderConfig::Local { .. } => "Local".into(),
             getnotic_core::settings::TranscriptionProviderConfig::Remote { base_url, .. } => {
                 base_url.clone()
@@ -118,7 +101,7 @@ pub const ENTRIES: &[Entry] = &[
         title: "Transcription model",
         category: Meetings,
         aliases: "transcribe transcription model whisper Deepgram Groq speech",
-        value: |s| match s.transcription_config.resolve(&s.transcription_language) {
+        value: |s| match &s.transcription_config.default {
             getnotic_core::settings::TranscriptionProviderConfig::Local { model, .. }
             | getnotic_core::settings::TranscriptionProviderConfig::Remote { model, .. } => {
                 model.clone()

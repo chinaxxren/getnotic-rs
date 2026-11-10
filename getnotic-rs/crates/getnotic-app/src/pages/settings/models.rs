@@ -36,20 +36,14 @@ type ModelChoice = (SharedString, bool, Box<dyn Fn(&mut Settings)>);
 pub const RUNTIME_ID: &str = "llama-runtime";
 
 fn configured_speech_model(settings: &Settings) -> Option<String> {
-    match settings
-        .transcription_config
-        .resolve(&settings.transcription_language)
-    {
+    match &settings.transcription_config.default {
         TranscriptionProviderConfig::Local { model, .. } => Some(model.clone()),
         TranscriptionProviderConfig::Remote { .. } => None,
     }
 }
 
 fn configured_speech_label(settings: &Settings) -> String {
-    match settings
-        .transcription_config
-        .resolve(&settings.transcription_language)
-    {
+    match &settings.transcription_config.default {
         TranscriptionProviderConfig::Local { model, .. } => model_name(model),
         TranscriptionProviderConfig::Remote {
             model, base_url, ..
@@ -149,9 +143,6 @@ pub fn model_name(id: &str) -> String {
     if id == RUNTIME_ID {
         return "llama.cpp runtime".into();
     }
-    if id == getnotic_ai::ocr::OCR_MODEL_ID {
-        return getnotic_ai::ocr::OCR_DISPLAY_NAME.into();
-    }
     getnotic_speech::models::find(id)
         .map(|m| m.display_name.to_string())
         .unwrap_or_else(|| id.to_string())
@@ -165,9 +156,6 @@ pub fn model_bytes(id: &str, settings: &Settings) -> u64 {
     }
     if id == RUNTIME_ID {
         return getnotic_ai::runtime::download_bytes(&settings.llama_backend);
-    }
-    if id == getnotic_ai::ocr::OCR_MODEL_ID {
-        return getnotic_ai::ocr::total_size();
     }
     getnotic_speech::models::find(id)
         .map(|m| m.archive.size)
@@ -212,9 +200,6 @@ fn model_purpose(id: &str) -> &'static str {
     }
     if id == getnotic_ai::catalog::EMBEDDING_MODEL_ID {
         return getnotic_i18n::tr("Search by meaning");
-    }
-    if id == getnotic_ai::ocr::OCR_MODEL_ID {
-        return getnotic_i18n::tr("Reads screen text");
     }
     if let Some(entry) = getnotic_ai::catalog::entry(id) {
         return if entry.think {
@@ -812,10 +797,7 @@ impl SettingsPage {
                     RoleRow {
                         id: "settings.transcriptionModel",
                         model: configured_speech_label(&settings),
-                        remote: match settings
-                            .transcription_config
-                            .resolve(&settings.transcription_language)
-                        {
+                        remote: match &settings.transcription_config.default {
                             TranscriptionProviderConfig::Remote { base_url, .. } => {
                                 Some(base_url.clone())
                             }

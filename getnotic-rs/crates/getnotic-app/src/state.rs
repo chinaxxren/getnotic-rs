@@ -217,6 +217,14 @@ impl Global for AppHandle {}
 impl AppData {
     pub fn mark_logged_in(&mut self, cx: &mut Context<Self>) {
         self.auth_state = AuthState::LoggedIn;
+        self.update_settings(
+            |settings| {
+                settings.model_source = getnotic_core::settings::ModelSource::Official;
+                settings.official_notes_enabled = true;
+                settings.local_notes_enabled = false;
+            },
+            cx,
+        );
         self.official_auto_summary_loaded = false;
         self.load_official_auto_summary_setting(cx);
         cx.notify();
@@ -235,6 +243,14 @@ impl AppData {
             );
             return;
         }
+        self.update_settings(
+            |settings| {
+                settings.model_source = getnotic_core::settings::ModelSource::Local;
+                settings.official_notes_enabled = false;
+                settings.local_notes_enabled = true;
+            },
+            cx,
+        );
         self.auth_state = AuthState::LoggedOut;
         self.login_generation += 1;
         self.official_auto_summary_enabled = None;
@@ -736,9 +752,7 @@ impl AppData {
             }
         })
         .detach();
-        if before.app_theme != self.settings.app_theme
-            || before.text_size != self.settings.text_size
-        {
+        if before.app_theme != self.settings.app_theme {
             cx.emit(AppEvent::AppearanceChanged);
         }
         cx.emit(AppEvent::SettingsChanged);

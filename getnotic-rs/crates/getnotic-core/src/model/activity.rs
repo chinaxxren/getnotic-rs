@@ -23,18 +23,6 @@ impl ActivityBlock {
     }
 }
 
-/// What the sampler saw at one instant, before blocks are formed.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ActivitySample {
-    pub at: DateTime<Utc>,
-    pub app: String,
-    /// Executable or desktop-file id, used for exclusion rules.
-    pub app_id: String,
-    pub title: String,
-    pub url: Option<String>,
-    pub idle_seconds: f64,
-}
-
 /// A retained screen context moment (`screenshots` row). Pixels, when kept,
 /// are encrypted on disk and never leave the app.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -109,28 +97,4 @@ pub struct DayActivity {
     pub tracked_seconds: f64,
     pub moment_count: usize,
     pub meeting_count: usize,
-}
-
-/// How much screen context day memory keeps (`screenContextCaptureMode`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ScreenContextMode {
-    #[default]
-    #[serde(rename = "Activity only")]
-    ActivityOnly,
-    #[serde(rename = "Text context")]
-    Text,
-    #[serde(rename = "Text + visual context")]
-    TextAndVisual,
-}
-
-impl ScreenContextMode {
-    pub const ALL: [ScreenContextMode; 3] = [Self::ActivityOnly, Self::Text, Self::TextAndVisual];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::ActivityOnly => "Activity only",
-            Self::Text => "Text context",
-            Self::TextAndVisual => "Text + visual context",
-        }
-    }
 }

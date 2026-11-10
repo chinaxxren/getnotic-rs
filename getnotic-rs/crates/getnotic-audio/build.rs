@@ -50,7 +50,6 @@ fn main() {
         "AppKit",
         "ApplicationServices",
         "CoreGraphics",
-        "ImageIO",
         "UserNotifications",
     ] {
         println!("cargo:rustc-link-lib=framework={framework}");

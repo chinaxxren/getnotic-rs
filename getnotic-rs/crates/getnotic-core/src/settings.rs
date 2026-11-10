@@ -8,8 +8,6 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::activity::ScreenContextMode;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RemoteTranscriptionProvider {
     Deepgram,
@@ -42,30 +40,6 @@ pub struct TranscriptionConfig {
     pub default: TranscriptionProviderConfig,
 }
 
-impl TranscriptionConfig {
-    pub fn resolve(&self, _language: &str) -> &TranscriptionProviderConfig {
-        &self.default
-    }
-}
-
-#[cfg(test)]
-mod transcription_config_tests {
-    use super::*;
-
-    #[test]
-    fn every_language_uses_the_single_selected_provider() {
-        let config = TranscriptionConfig {
-            default: TranscriptionProviderConfig::Local {
-                model: "local-model".into(),
-                use_gpu: true,
-            },
-        };
-        for language in ["auto", "en", "fr", "zh-CN"] {
-            assert_eq!(config.resolve(language), &config.default);
-        }
-    }
-}
-
 /// 选择模型: 官方 sends recordings to the GetNotic server, which transcribes,
 /// translates and summarizes them; 本地 and 远程 use this computer's models or
 /// a server the user configured.
@@ -95,7 +69,6 @@ pub struct Settings {
     pub app_theme: AppTheme,
     /// Interface only; compatible with macOS's appLanguage preference.
     pub app_language: String,
-    pub text_size: TextSize,
     pub check_for_updates: bool,
     pub onboarding_completed: bool,
     pub getting_started_dismissed: bool,
@@ -124,10 +97,7 @@ pub struct Settings {
     pub meeting_note_export_format: ExportFormat,
     pub meeting_note_export_includes_transcript: bool,
 
-    // Day memory
-    pub tracking_enabled: bool,
-    pub screen_context_capture_mode: ScreenContextMode,
-    pub screenshot_interval_minutes: f64,
+    // Day digest
     pub day_digest_auto_enabled: bool,
     pub day_digest_hour: u32,
     pub day_digest_custom_prompt: String,
@@ -136,9 +106,8 @@ pub struct Settings {
     pub coding_agent_reads_codex: bool,
 
     // Privacy
-    pub excluded_apps: String,
-    pub excluded_screen_domains: String,
     pub retention_days: u32,
+    // Retained only to preserve the cleanup policy for legacy screen records.
     #[serde(rename = "keepOCRTextForever")]
     pub keep_ocr_text_forever: bool,
     /// Subscription plan consent keys only; configured API endpoints do not use this list.
@@ -205,7 +174,6 @@ impl Default for Settings {
             run_in_tray: true,
             app_theme: AppTheme::System,
             app_language: "zh-Hans".into(),
-            text_size: TextSize::Standard,
             check_for_updates: true,
             onboarding_completed: false,
             getting_started_dismissed: false,
@@ -229,9 +197,6 @@ impl Default for Settings {
             meeting_note_export_format: ExportFormat::Markdown,
             meeting_note_export_includes_transcript: true,
 
-            tracking_enabled: true,
-            screen_context_capture_mode: ScreenContextMode::ActivityOnly,
-            screenshot_interval_minutes: 3.0,
             day_digest_auto_enabled: true,
             day_digest_hour: 18,
             day_digest_custom_prompt: String::new(),
@@ -239,8 +204,6 @@ impl Default for Settings {
             coding_agent_reads_claude_code: true,
             coding_agent_reads_codex: true,
 
-            excluded_apps: "1Password, Bitwarden, KeePassXC, KeePass".into(),
-            excluded_screen_domains: String::new(),
             retention_days: 14,
             keep_ocr_text_forever: false,
             approved_remote_inference_origins: Vec::new(),
@@ -285,12 +248,25 @@ impl Settings {
         let Ok(bytes) = std::fs::read(path) else {
             return Self::default();
         };
+        let had_legacy_text_size = serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .and_then(|value| {
+                value
+                    .as_object()
+                    .map(|object| object.contains_key("textSize"))
+            })
+            .unwrap_or(false);
         let mut settings = match serde_json::from_slice::<Settings>(&bytes) {
             Ok(settings) => settings,
             Err(_) => Self::load_field_by_field(&bytes),
         };
         if !settings.official_notes_enabled && !settings.local_notes_enabled {
             settings.official_notes_enabled = true;
+        }
+        if had_legacy_text_size {
+            if let Err(error) = settings.save(path) {
+                log::warn!("settings.json: could not remove legacy textSize: {error}");
+            }
         }
         settings
     }
@@ -349,14 +325,6 @@ impl Settings {
     pub fn think_plan(&self) -> Option<SubscriptionPlan> {
         SubscriptionPlan::for_backend(self.summarizer_backend)
     }
-
-    pub fn excluded_app_list(&self) -> Vec<String> {
-        split_list(&self.excluded_apps)
-    }
-
-    pub fn excluded_domain_list(&self) -> Vec<String> {
-        split_list(&self.excluded_screen_domains)
-    }
 }
 
 pub fn split_list(raw: &str) -> Vec<String> {
@@ -374,30 +342,6 @@ pub enum AppTheme {
     System,
     Light,
     Dark,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum TextSize {
-    Small,
-    #[default]
-    Standard,
-    Large,
-    Larger,
-    Largest,
-}
-
-impl TextSize {
-    /// Multiplier on the base type scale (Small 1.0 … Largest 1.45).
-    pub fn scale(self) -> f32 {
-        match self {
-            TextSize::Small => 0.93,
-            TextSize::Standard => 1.0,
-            TextSize::Large => 1.1,
-            TextSize::Larger => 1.2,
-            TextSize::Largest => 1.35,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -749,13 +693,25 @@ mod tests {
         let path = dir.path().join("settings.json");
         std::fs::write(
             &path,
-            r#"{"retentionDays": "fourteen", "trackingEnabled": false, "dayDigestHour": 9}"#,
+            r#"{"retentionDays": "fourteen", "dayDigestHour": 9}"#,
         )
         .unwrap();
         let settings = Settings::load(&path);
         assert_eq!(settings.retention_days, 14);
-        assert!(!settings.tracking_enabled);
         assert_eq!(settings.day_digest_hour, 9);
+    }
+
+    #[test]
+    fn load_removes_legacy_text_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, r#"{"textSize":"largest","appTheme":"dark"}"#).unwrap();
+
+        let settings = Settings::load(&path);
+        assert_eq!(settings.app_theme, AppTheme::Dark);
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(saved.get("textSize").is_none());
     }
 
     #[test]
@@ -800,22 +756,24 @@ mod tests {
         // The same preference key is used by the macOS app. Changing the
         // interface must not change the language of generated meeting notes,
         // shortcuts or any capture/consent choice.
-        std::fs::write(&path, r#"{"appLanguage":"sr-Latn","summaryLanguage":"de","trackingEnabled":false,"recordSystemAudio":false}"#).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"appLanguage":"sr-Latn","summaryLanguage":"de","recordSystemAudio":false}"#,
+        )
+        .unwrap();
         let settings = Settings::load(&path);
         settings.save(&path).unwrap();
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved["appLanguage"], "sr-Latn");
         assert_eq!(saved["summaryLanguage"], "de");
-        assert_eq!(saved["trackingEnabled"], false);
         assert_eq!(saved["recordSystemAudio"], false);
 
-        std::fs::write(&path, r#"{"summaryLanguage":"ja","trackingEnabled":false}"#).unwrap();
+        std::fs::write(&path, r#"{"summaryLanguage":"ja"}"#).unwrap();
         let older = Settings::load(&path);
         let upgraded = serde_json::to_value(&older).unwrap();
         assert_eq!(upgraded["appLanguage"], "zh-Hans");
         assert_eq!(upgraded["summaryLanguage"], "ja");
-        assert_eq!(upgraded["trackingEnabled"], false);
         assert_eq!(
             Settings::load(&path),
             older,

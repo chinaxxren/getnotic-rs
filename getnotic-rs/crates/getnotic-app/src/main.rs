@@ -196,7 +196,12 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let settings = Settings::load(&paths.settings_file());
+    let mut settings = Settings::load(&paths.settings_file());
+    if !bridge::getnotic_logged_in() {
+        settings.model_source = getnotic_core::settings::ModelSource::Local;
+        settings.official_notes_enabled = false;
+        settings.local_notes_enabled = true;
+    }
     log::info!("library: {}", paths.root().display());
     // Only the instance that owns the library may decide a recording was
     // abandoned, and before its engine starts processing.
@@ -435,7 +440,7 @@ mod window_size_tests {
 fn apply_appearance(data: &Entity<AppData>, window: &mut Window, cx: &mut App) {
     let settings = data.read(cx).settings.clone();
     let dark = theme::is_dark(settings.app_theme, window.appearance());
-    theme::apply(dark, settings.text_size.scale(), Some(window), cx);
+    theme::apply(dark, Some(window), cx);
 }
 
 fn handle_event(data: &Entity<AppData>, event: &AppEvent, window: &mut Window, cx: &mut App) {

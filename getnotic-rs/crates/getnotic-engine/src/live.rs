@@ -327,10 +327,7 @@ impl Inner {
         }
         let language =
             Some(settings.transcription_language.clone()).filter(|l| l != "auto" && !l.is_empty());
-        let model = match settings
-            .transcription_config
-            .resolve(&settings.transcription_language)
-        {
+        let model = match settings.transcription_config.default {
             getnotic_core::settings::TranscriptionProviderConfig::Local { model, .. } => {
                 model.clone()
             }

@@ -3,6 +3,7 @@
 
 use crate::i18n::h_flex;
 use getnotic_engine::LivePreviewState;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::{TitleBar, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -33,6 +34,7 @@ pub struct Workspace {
     live_transcription: Entity<crate::pages::live_transcription::LiveTranscriptionPage>,
     login: Entity<LoginPage>,
     sidebar_open: bool,
+    login_open: bool,
     audio_notes_expanded: bool,
     documents_expanded: bool,
     _subscriptions: Vec<Subscription>,
@@ -40,11 +42,23 @@ pub struct Workspace {
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let data = AppData::global(cx);
-        let subscriptions = vec![cx.observe(&data, |_, _, cx| cx.notify())];
+        let subscriptions = vec![cx.observe(&data, |this, _, cx| {
+            if this.data.read(cx).auth_state == crate::state::AuthState::LoggedIn {
+                this.login_open = false;
+            }
+            if this.data.read(cx).section != Section::Settings
+                && this.documents.read(cx).is_showing_trash()
+            {
+                this.documents
+                    .update(cx, |documents, cx| documents.show_list(cx));
+            }
+            cx.notify();
+        })];
+        let documents = cx.new(|cx| DocumentsPage::new(window, cx));
         Self {
             meetings: cx.new(|cx| MeetingsPage::new(window, cx)),
-            documents: cx.new(|cx| DocumentsPage::new(window, cx)),
-            settings: cx.new(|cx| SettingsPage::new(window, cx)),
+            documents: documents.clone(),
+            settings: cx.new(|cx| SettingsPage::new(window, documents.clone(), cx)),
             live_transcription: cx.new(|cx| {
                 crate::pages::live_transcription::LiveTranscriptionPage::new(
                     data.clone(),
@@ -55,6 +69,7 @@ impl Workspace {
             login: cx.new(|_| LoginPage::new()),
             data,
             sidebar_open: true,
+            login_open: false,
             audio_notes_expanded: true,
             documents_expanded: true,
             _subscriptions: subscriptions,
@@ -409,10 +424,10 @@ impl Workspace {
                                 .ml(px(16.))
                                 .gap(px(1.))
                                 .child(document_filter_row(
-                                    "sidebar-all-documents",
-                                    getnotic_i18n::tr("All notes").into(),
+                                    "sidebar-unfiled-documents",
+                                    getnotic_i18n::tr("Uncategorized").into(),
                                     section == Section::Documents
-                                        && matches!(document_filter, DocumentFilter::All),
+                                        && matches!(document_filter, DocumentFilter::Unfiled),
                                     e.accent,
                                     e.nav_text,
                                     e.nav_hover,
@@ -421,7 +436,7 @@ impl Workspace {
                                         let data = self.data.clone();
                                         move |_, _, cx| {
                                             documents.update(cx, |page, cx| {
-                                                page.set_filter(DocumentFilter::All, cx)
+                                                page.set_filter(DocumentFilter::Unfiled, cx)
                                             });
                                             data.update(cx, |data, cx| {
                                                 data.navigate(Section::Documents, cx)
@@ -532,9 +547,9 @@ impl Workspace {
             _ => None,
         };
         let background = data.background.clone();
-        let inference_label = data.inference_label.clone();
-        let remote_hosts = data.remote_hosts.clone();
+        let logged_in = matches!(data.auth_state, crate::state::AuthState::LoggedIn);
         let data_entity = self.data.clone();
+        let login = self.login.clone();
 
         v_flex()
             .p(px(10.))
@@ -641,38 +656,40 @@ impl Workspace {
                         }),
                 )
             })
-            // Where AI runs stays visible (PRIVACY.md), as one quiet line
-            // instead of the storage card.
-            .child(
-                v_flex()
-                    .px(px(6.))
-                    .gap(px(2.))
-                    .child(
-                        h_flex()
-                            .gap(px(6.))
-                            .items_center()
-                            .child(ui::icon(Ico::ShieldCheck, px(12.), lb.text_tertiary))
-                            .child(
+            .when(!logged_in, |this| {
+                this.child(
+                    h_flex()
+                        .w_full()
+                        .justify_center()
+                        .relative()
+                        .child(
+                            Button::new("sidebar-login")
+                                .primary()
+                                .w(px(120.))
+                                .label(getnotic_i18n::tr("Sign in to GetNotic"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.login_open = !this.login_open;
+                                    cx.notify();
+                                })),
+                        )
+                        .when(self.login_open, |this| {
+                            this.child(
                                 div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(ty::SMALL)
-                                    .text_color(lb.text_tertiary)
-                                    .child(inference_label),
+                                    .absolute()
+                                    .bottom(px(48.))
+                                    .left(px(0.))
+                                    .w(px(320.))
+                                    .h(px(420.))
+                                    .rounded(metric::GROUP_RADIUS)
+                                    .bg(lb.window)
+                                    .border_1()
+                                    .border_color(lb.group_stroke)
+                                    .shadow_lg()
+                                    .child(login),
                             )
-                            .when(!remote_hosts.is_empty(), |this| {
-                                this.child(ui::status_dot(lb.attention, px(5.)))
-                            }),
-                    )
-                    .children(remote_hosts.into_iter().map(|host| {
-                        div()
-                            .pl(px(18.))
-                            .truncate()
-                            .text_size(ty::SMALL)
-                            .text_color(lb.text_tertiary)
-                            .child(host)
-                    })),
-            )
+                        }),
+                )
+            })
     }
 
     /// EchoMind's 56 px page header. It is also the window's title bar, so the
@@ -851,12 +868,6 @@ fn document_filter_row(
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if matches!(
-            self.data.read(cx).auth_state,
-            crate::state::AuthState::LoggedOut
-        ) {
-            return self.login.clone().into_any_element();
-        }
         let section = self.data.read(cx).section;
         let (title, leading, toolbar, page) = self.page_parts(section, window, cx);
         let lb = cx.lb().clone();

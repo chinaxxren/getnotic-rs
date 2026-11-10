@@ -48,7 +48,6 @@ fn main() {
         "AppKit",
         "ApplicationServices",
         "CoreGraphics",
-        "ImageIO",
         "EventKit",
         "UserNotifications",
         "Network",

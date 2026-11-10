@@ -2,24 +2,17 @@
 
 use crate::i18n::h_flex;
 use crate::updates;
-use getnotic_core::settings::{AppTheme, TextSize};
+use getnotic_core::settings::AppTheme;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{Context, IntoElement as _, ParentElement as _, Styled as _, div, px};
 
 use super::{Section, SettingsPage, catalog};
-use crate::theme::{LbThemeExt as _, ty};
+use crate::theme::LbThemeExt as _;
 use crate::ui::settings_row;
 
 const THEMES: [AppTheme; 3] = [AppTheme::System, AppTheme::Light, AppTheme::Dark];
-const SIZES: [TextSize; 5] = [
-    TextSize::Small,
-    TextSize::Standard,
-    TextSize::Large,
-    TextSize::Larger,
-    TextSize::Largest,
-];
 pub const REPOSITORY: &str = "https://github.com/stevyhacker/GetNotic";
 
 impl SettingsPage {
@@ -30,10 +23,6 @@ impl SettingsPage {
             .iter()
             .position(|t| *t == settings.app_theme)
             .unwrap_or(0);
-        let size_index = SIZES
-            .iter()
-            .position(|t| *t == settings.text_size)
-            .unwrap_or(1);
 
         let mut general = Section::new(getnotic_i18n::tr("GetNotic"))
             .row(
@@ -60,7 +49,6 @@ impl SettingsPage {
             );
 
         let theme_data = data.clone();
-        let size_data = data.clone();
         let appearance = Section::new(getnotic_i18n::tr("Appearance"))
             .row(
                 "settings.appLanguage",
@@ -97,40 +85,6 @@ impl SettingsPage {
                     self.is_focused("settings.appTheme"),
                     cx,
                 ),
-            )
-            .row(
-                "settings.textSize",
-                settings_row::row(
-                    "settings.textSize",
-                    getnotic_i18n::tr("Text size"),
-                    Some(getnotic_i18n::tr("Scales text across GetNotic's windows.").into()),
-                    settings_row::segmented(
-                        "settings-text-size",
-                        &SIZES.map(catalog::text_size_label),
-                        size_index,
-                        move |index, _, cx| {
-                            let size = SIZES[index];
-                            size_data.update(cx, |data, cx| {
-                                data.update_settings(|s| s.text_size = size, cx)
-                            });
-                        },
-                        cx,
-                    ),
-                    self.is_focused("settings.textSize"),
-                    cx,
-                ),
-            )
-            .row(
-                "settings.textPreview",
-                settings_row::content_row(
-                    "settings.textPreview",
-                    div()
-                        .text_size(ty::BODY)
-                        .text_color(cx.lb().text_secondary)
-                        .child(crate::ui::text::paragraph(getnotic_i18n::tr("Meeting notes, transcripts, and actions will look like this."))),
-                    false,
-                    cx,
-                ),
             );
 
         let updates = self.updates_section(&settings, cx);
@@ -139,6 +93,7 @@ impl SettingsPage {
         // still streams with the current login.
         let recording = self.data.read(cx).recording.is_active();
         let logout_data = self.data.clone();
+        let login = self.login.clone();
         let (
             auto_summary_enabled,
             auto_summary_loading,
@@ -198,6 +153,34 @@ impl SettingsPage {
         } else {
             getnotic_i18n::tr("Controls automatic summaries for official meetings.").into()
         };
+        let account_control: gpui_kit::AnyElement = if logged_in {
+            Button::new("settings-getnotic-logout")
+                .outline()
+                .small()
+                .text_color(cx.lb().accent_text)
+                .label(getnotic_i18n::tr("Sign out"))
+                .disabled(recording)
+                .on_click(move |_, _, cx| logout_data.update(cx, |data, cx| data.log_out(cx)))
+                .into_any_element()
+        } else {
+            h_flex()
+                .gap(px(8.))
+                .items_center()
+                .child(
+                    Button::new("settings-getnotic-login")
+                        .primary()
+                        .small()
+                        .label(getnotic_i18n::tr("Log in"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.login_open = !this.login_open;
+                            cx.notify();
+                        })),
+                )
+                .when(self.login_open, |this| {
+                    this.child(div().w(px(360.)).h(px(420.)).child(login))
+                })
+                .into_any_element()
+        };
         general = general
             .row(
                 "settings.officialAutoSummary",
@@ -211,28 +194,25 @@ impl SettingsPage {
                 ),
             )
             .row(
-                "settings.getnoticLogout",
+                "settings.getnoticAccount",
                 settings_row::row(
-                    "settings.getnoticLogout",
-                    getnotic_i18n::tr("Sign out"),
+                    "settings.getnoticAccount",
+                    if logged_in {
+                        getnotic_i18n::tr("Sign out")
+                    } else {
+                        getnotic_i18n::tr("Sign in to GetNotic")
+                    },
                     Some(
-                        if recording {
+                        if logged_in && recording {
                             getnotic_i18n::tr("Stop the recording before signing out.")
-                        } else {
+                        } else if logged_in {
                             getnotic_i18n::tr("Remove the sign-in saved on this PC and return to QR sign-in. Meeting records stay on this PC.")
+                        } else {
+                            getnotic_i18n::tr("Sign in to use official audio notes and real-time transcription.")
                         }
                         .into(),
                     ),
-                    Button::new("settings-getnotic-logout")
-                        .outline()
-                        .small()
-                        .text_color(cx.lb().accent_text)
-                        .label(getnotic_i18n::tr("Sign out"))
-                        .disabled(recording)
-                        .on_click(move |_, _, cx| {
-                            logout_data.update(cx, |data, cx| data.log_out(cx))
-                        })
-                        .into_any_element(),
+                    account_control,
                     false,
                     cx,
                 ),

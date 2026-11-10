@@ -1,8 +1,8 @@
 //! Delivering dictated text to the focused app,
 //! `DictationModels.swift`).
 //!
-//! [`InsertMethod::Paste`] puts the text on the clipboard, presses Ctrl+V
-//! (Shift+Insert in terminals), and puts the previous clipboard back 300 ms
+//! [`InsertMethod::Paste`] puts the text on the clipboard, presses Ctrl+V,
+//! and puts the previous clipboard back 300 ms
 //! later if nothing else changed it. [`InsertMethod::Type`] types Unicode
 //! keystrokes. On Wayland keystrokes need `wtype` (wlroots compositors) or
 //! `ydotool`; without them the text is left on the clipboard and the call
@@ -105,11 +105,9 @@ fn fallback(text: &str) -> anyhow::Result<InsertOutcome> {
 }
 
 fn paste(text: &str) -> anyhow::Result<InsertOutcome> {
-    let combo = paste_combo(crate::activity::focused_app_hint().as_deref());
+    let combo = PasteCombo::CtrlV;
     let saved = save_clipboard();
     copy_to_clipboard(text)?;
-    #[cfg(target_os = "linux")]
-    let saved_primary = (combo == PasteCombo::ShiftInsert).then(|| primary::replace(text));
     match keys::send_paste(combo) {
         Ok(true) => {}
         Ok(false) => return Ok(InsertOutcome::CopiedToClipboard),
@@ -131,82 +129,12 @@ fn paste(text: &str) -> anyhow::Result<InsertOutcome> {
             log::debug!("clipboard restore failed: {err:#}");
         }
     }
-    #[cfg(target_os = "linux")]
-    if let Some(Some(previous)) = saved_primary {
-        primary::restore(text, previous);
-    }
     Ok(InsertOutcome::Inserted)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PasteCombo {
     CtrlV,
-    /// Terminals: Ctrl+V is a control character there.
-    ShiftInsert,
-}
-
-/// Terminal emulators by executable, `WM_CLASS` or app id (lowercase).
-pub(crate) const TERMINALS: &[&str] = &[
-    "gnome-terminal",
-    "gnome-terminal-server",
-    "org.gnome.terminal",
-    "ptyxis",
-    "org.gnome.ptyxis",
-    "kgx",
-    "org.gnome.console",
-    "konsole",
-    "org.kde.konsole",
-    "xterm",
-    "uxterm",
-    "urxvt",
-    "rxvt",
-    "alacritty",
-    "kitty",
-    "foot",
-    "footclient",
-    "wezterm",
-    "wezterm-gui",
-    "org.wezfurlong.wezterm",
-    "tilix",
-    "com.gexperts.tilix",
-    "terminator",
-    "xfce4-terminal",
-    "lxterminal",
-    "mate-terminal",
-    "qterminal",
-    "terminology",
-    "st",
-    "st-256color",
-    "sakura",
-    "guake",
-    "yakuake",
-    "tilda",
-    "ghostty",
-    "com.mitchellh.ghostty",
-    "blackbox",
-    "com.raggesilver.blackbox",
-    "windowsterminal.exe",
-    "openconsole.exe",
-    "conhost.exe",
-    "cmd.exe",
-    "powershell.exe",
-    "pwsh.exe",
-    "mintty.exe",
-    "putty.exe",
-    "alacritty.exe",
-    "wezterm-gui.exe",
-    "tabby.exe",
-    "conemu.exe",
-    "conemu64.exe",
-    "com.apple.terminal",
-    "com.googlecode.iterm2",
-];
-
-pub(crate) fn paste_combo(app: Option<&str>) -> PasteCombo {
-    match app {
-        Some(app) if TERMINALS.contains(&app.to_lowercase().as_str()) => PasteCombo::ShiftInsert,
-        _ => PasteCombo::CtrlV,
-    }
 }
 
 /// Why inserting into other apps cannot work here, worded for Settings.
@@ -641,24 +569,6 @@ mod keys {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn terminals_paste_with_shift_insert() {
-        assert_eq!(
-            paste_combo(Some("gnome-terminal-server")),
-            PasteCombo::ShiftInsert
-        );
-        assert_eq!(
-            paste_combo(Some("WindowsTerminal.exe")),
-            PasteCombo::ShiftInsert
-        );
-        assert_eq!(
-            paste_combo(Some("org.wezfurlong.wezterm")),
-            PasteCombo::ShiftInsert
-        );
-        assert_eq!(paste_combo(Some("firefox")), PasteCombo::CtrlV);
-        assert_eq!(paste_combo(None), PasteCombo::CtrlV);
-    }
 
     #[test]
     fn empty_text_is_a_no_op() {

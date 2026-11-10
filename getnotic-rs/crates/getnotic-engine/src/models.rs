@@ -1,8 +1,7 @@
 //! Which models are installed, and downloading the ones a feature needs.
 //!
 //! Ids are shared with the UI: GGUF catalog ids (`qwen3.5-4b`), speech model
-//! ids (`qwen3-asr-0.6b`), `llama-runtime` for the llama.cpp binaries and
-//! `ocrs-text` for the screen text recognition models.
+//! ids (`qwen3-asr-0.6b`) and `llama-runtime` for the llama.cpp binaries.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -24,10 +23,7 @@ pub struct Models {
 }
 
 fn configured_speech_model(settings: &getnotic_core::Settings) -> Option<String> {
-    match settings
-        .transcription_config
-        .resolve(&settings.transcription_language)
-    {
+    match &settings.transcription_config.default {
         getnotic_core::settings::TranscriptionProviderConfig::Local { model, .. } => {
             Some(model.clone())
         }
@@ -39,7 +35,6 @@ enum ModelRef {
     Gguf(&'static getnotic_ai::catalog::ModelEntry),
     Speech(&'static getnotic_speech::models::SpeechModel),
     Runtime,
-    Ocr,
 }
 
 impl Models {
@@ -54,9 +49,6 @@ impl Models {
         if id == RUNTIME_ID {
             return Some(ModelRef::Runtime);
         }
-        if id == getnotic_ai::ocr::OCR_MODEL_ID {
-            return Some(ModelRef::Ocr);
-        }
         if let Some(entry) = getnotic_ai::catalog::entry(id) {
             return Some(ModelRef::Gguf(entry));
         }
@@ -69,7 +61,6 @@ impl Models {
             Some(ModelRef::Gguf(entry)) => getnotic_ai::catalog::is_downloaded(paths, entry),
             Some(ModelRef::Speech(model)) => getnotic_speech::models::is_installed(paths, model),
             Some(ModelRef::Runtime) => self.shared.runtime.usable_backend().is_some(),
-            Some(ModelRef::Ocr) => getnotic_ai::ocr::is_installed(paths),
             None => false,
         }
     }
@@ -143,9 +134,6 @@ impl Models {
         let runtime_backend = self.shared.runtime.installed_backend();
         if self.shared.runtime.usable_backend().is_some() {
             installed.push(RUNTIME_ID.to_string());
-        }
-        if getnotic_ai::ocr::is_installed(self.shared.library.paths()) {
-            installed.push(getnotic_ai::ocr::OCR_MODEL_ID.to_string());
         }
         let ready = |ids: Vec<String>| ids.iter().all(|id| installed.contains(id));
         let status = ModelStatus {
@@ -231,7 +219,6 @@ impl Models {
             }
             Some(ModelRef::Speech(model)) => getnotic_speech::models::uninstall(&paths, model),
             Some(ModelRef::Runtime) => self.shared.runtime.uninstall(),
-            Some(ModelRef::Ocr) => getnotic_ai::ocr::delete(&paths).map_err(anyhow::Error::from),
             None => Err(anyhow!("unknown model {id}")),
         };
         if let Err(err) = result {
@@ -271,7 +258,6 @@ impl Models {
             ModelRef::Gguf(entry) => entry.display_name.to_string(),
             ModelRef::Speech(model) => model.display_name.to_string(),
             ModelRef::Runtime => "the llama.cpp runtime".to_string(),
-            ModelRef::Ocr => getnotic_ai::ocr::OCR_DISPLAY_NAME.to_string(),
         };
         let shared = self.shared.clone();
         let id_owned = id.to_string();
@@ -331,7 +317,6 @@ impl Models {
                     .runtime
                     .ensure_runtime(&settings, cancel, &mut progress)
             }
-            ModelRef::Ocr => getnotic_ai::ocr::download(&paths, cancel, &mut progress),
         }
     }
 }

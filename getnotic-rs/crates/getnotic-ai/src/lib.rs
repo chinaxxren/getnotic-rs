@@ -6,7 +6,6 @@
 //! - [`think`]: chat, embedding and raw-completion clients with the consent gate.
 //! - [`anthropic`]: Claude through Anthropic's Messages API.
 //! - [`plans`]: Think on the user's ChatGPT or Claude plan.
-//! - [`ocr`]: on-device screen text recognition (ocrs).
 //!
 //! Errors are `anyhow::Error`; the ones callers act on are [`AiError`] values
 //! inside it (`err.downcast_ref::<AiError>()`).
@@ -26,7 +25,6 @@ mod http;
 pub mod json;
 pub mod language;
 pub mod notes;
-pub mod ocr;
 pub mod plans;
 mod process;
 pub mod prompts;

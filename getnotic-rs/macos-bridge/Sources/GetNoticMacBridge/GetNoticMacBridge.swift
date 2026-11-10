@@ -1,7 +1,6 @@
 import AppKit
 import ApplicationServices
 import CoreGraphics
-import ImageIO
 import ScreenCaptureKit
 import Network
 
@@ -488,52 +487,6 @@ public func getnotic_macos_request_accessibility() -> Bool {
     ] as CFDictionary)
 }
 
-@_cdecl("getnotic_macos_frontmost_bundle_id")
-public func getnotic_macos_frontmost_bundle_id() -> UnsafeMutablePointer<CChar>? {
-    copyCString(NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
-}
-
-@_cdecl("getnotic_macos_frontmost_name")
-public func getnotic_macos_frontmost_name() -> UnsafeMutablePointer<CChar>? {
-    copyCString(NSWorkspace.shared.frontmostApplication?.localizedName)
-}
-
-/// Returns a privacy-filterable snapshot as UTF-8 JSON. Values are intentionally
-/// limited to the focused window and control; no full accessibility tree is read.
-@_cdecl("getnotic_macos_accessibility_snapshot")
-public func getnotic_macos_accessibility_snapshot() -> UnsafeMutablePointer<CChar>? {
-    guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication else {
-        return copyCString("{\"available\":false}")
-    }
-    let element = AXUIElementCreateApplication(app.processIdentifier)
-    var window: CFTypeRef?
-    var focused: CFTypeRef?
-    AXUIElementCopyAttributeValue(element, kAXFocusedWindowAttribute as CFString, &window)
-    AXUIElementCopyAttributeValue(element, kAXFocusedUIElementAttribute as CFString, &focused)
-    let windowElement = window.map { unsafeBitCast($0, to: AXUIElement.self) } ?? element
-    let focusedElement = focused.map { unsafeBitCast($0, to: AXUIElement.self) } ?? element
-    let title = stringAttribute(windowElement, kAXTitleAttribute)
-    let role = stringAttribute(focusedElement, kAXRoleAttribute)
-    let value = stringAttribute(focusedElement, kAXValueAttribute)
-    let secure = stringAttribute(focusedElement, kAXSubroleAttribute) == kAXSecureTextFieldSubrole
-    var textParts: [String] = []
-    var seen = Set<String>()
-    collectText(windowElement, parts: &textParts, seen: &seen, nodes: 0)
-    let object: [String: Any] = [
-        "available": true,
-        "app": app.localizedName ?? "",
-        "bundle_id": app.bundleIdentifier ?? "",
-        "window_title": title ?? "",
-        "focused_role": role ?? "",
-        "focused_value": secure ? "" : (value ?? ""),
-        "focused_secure": secure,
-        "visible_text": textParts.joined(separator: "\n"),
-    ]
-    guard let data = try? JSONSerialization.data(withJSONObject: object),
-          let json = String(data: data, encoding: .utf8) else { return nil }
-    return copyCString(json)
-}
-
 @_cdecl("getnotic_macos_ax_set_focused_value")
 public func getnotic_macos_ax_set_focused_value(_ text: UnsafePointer<CChar>?) -> Bool {
     guard AXIsProcessTrusted(), let text,
@@ -614,87 +567,9 @@ public func getnotic_macos_request_notifications() {
     UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
 }
 
-@_cdecl("getnotic_macos_screen_recording_granted")
-public func getnotic_macos_screen_recording_granted() -> Bool {
+@_cdecl("getnotic_macos_system_audio_access_granted")
+public func getnotic_macos_system_audio_access_granted() -> Bool {
     CGPreflightScreenCaptureAccess()
-}
-
-@_cdecl("getnotic_macos_screen_capturekit_available")
-public func getnotic_macos_screen_capturekit_available() -> Bool {
-    if #available(macOS 13.0, *) {
-        return true
-    }
-    return false
-}
-
-@_cdecl("getnotic_macos_screen_capturekit_has_content")
-public func getnotic_macos_screen_capturekit_has_content() -> Bool {
-    if #available(macOS 13.0, *) {
-        let semaphore = DispatchSemaphore(value: 0)
-        var available = false
-        Task {
-            if let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) {
-                available = !content.displays.isEmpty
-            }
-            semaphore.signal()
-        }
-        _ = semaphore.wait(timeout: .now() + 5)
-        return available
-    }
-    return false
-}
-
-@_cdecl("getnotic_macos_request_screen_recording")
-public func getnotic_macos_request_screen_recording() -> Bool {
-    CGRequestScreenCaptureAccess()
-}
-
-@_cdecl("getnotic_macos_focused_window_id")
-public func getnotic_macos_focused_window_id() -> UInt32 {
-    guard let app = NSWorkspace.shared.frontmostApplication else { return 0 }
-    guard let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID)
-            as? [[String: Any]] else { return 0 }
-    for window in windows {
-        guard let owner = window[kCGWindowOwnerPID as String] as? Int,
-              owner == Int(app.processIdentifier),
-              let layer = window[kCGWindowLayer as String] as? Int,
-              layer == 0,
-              let number = window[kCGWindowNumber as String] as? UInt32 else { continue }
-        return number
-    }
-    return 0
-}
-
-@_cdecl("getnotic_macos_capture_window_png")
-public func getnotic_macos_capture_window_png(
-    _ windowID: UInt32,
-    _ bytes: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>,
-    _ length: UnsafeMutablePointer<Int>
-) -> Bool {
-    guard windowID != 0,
-          let image = CGWindowListCreateImage(
-            .null,
-            .optionIncludingWindow,
-            CGWindowID(windowID),
-            [.bestResolution, .boundsIgnoreFraming]
-          ),
-          let data = CFDataCreateMutable(nil, 0),
-          let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil) else {
-        return false
-    }
-    CGImageDestinationAddImage(destination, image, nil)
-    guard CGImageDestinationFinalize(destination), let source = CFDataGetBytePtr(data) else { return false }
-    let count = CFDataGetLength(data)
-    let output = UnsafeMutablePointer<UInt8>.allocate(capacity: count)
-    output.initialize(from: source, count: count)
-    bytes.pointee = output
-    length.pointee = count
-    return true
-}
-
-@_cdecl("getnotic_macos_free_bytes")
-public func getnotic_macos_free_bytes(_ bytes: UnsafeMutablePointer<UInt8>?) {
-    bytes?.deallocate()
 }
 
 @_cdecl("getnotic_macos_free_string")
@@ -719,27 +594,6 @@ private func stringAttribute(_ element: AXUIElement, _ attribute: String) -> Str
         return nil
     }
     return value as? String
-}
-
-private func collectText(
-    _ element: AXUIElement,
-    parts: inout [String],
-    seen: inout Set<String>,
-    nodes: Int
-) {
-    guard nodes < 320, parts.joined().count < 24_000 else { return }
-    for attribute in [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute] {
-        guard let raw = stringAttribute(element, attribute), !raw.isEmpty,
-              raw.count <= 8_000, seen.insert(raw).inserted else { continue }
-        parts.append(raw)
-    }
-    var children: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &children) == .success,
-          let array = children as? [AXUIElement] else { return }
-    for child in array {
-        collectText(child, parts: &parts, seen: &seen, nodes: nodes + 1)
-        if parts.joined().count >= 24_000 { return }
-    }
 }
 
 // MARK: - Network reachability (NWPathMonitor)

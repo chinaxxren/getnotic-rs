@@ -169,7 +169,6 @@
 		B215DE9A572AA3AA45CA873B /* upcoming_tests.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = upcoming_tests.rs; sourceTree = "<group>"; };
 		B222136984AD69F032DDD377 /* evidence.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = evidence.rs; sourceTree = "<group>"; };
 		B5C9CDC76E025A56AD584A04 /* ids.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = ids.rs; sourceTree = "<group>"; };
-		B6348BDA6B01E7E2D7F9B19B /* ocr.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = ocr.rs; sourceTree = "<group>"; };
 		B80D172B156ED8A79F5DBBC4 /* threads.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = threads.rs; sourceTree = "<group>"; };
 		B8148D2491A0008A0862DAFF /* follow_up.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = follow_up.rs; sourceTree = "<group>"; };
 		B85A82EDA88EE289B0CEAB54 /* manifest.pif */ = {isa = PBXFileReference; lastKnownFileType = text; path = manifest.pif; sourceTree = "<group>"; };
@@ -349,7 +348,6 @@
 				5B62EBFE6AEE30CB11C4E00E /* json.rs */,
 				73F47BCBD5DB71DC2FC8DF43 /* language.rs */,
 				863C1353C1AD0D80C81D3575 /* lib.rs */,
-				B6348BDA6B01E7E2D7F9B19B /* ocr.rs */,
 				14D8BEAF7C98DB0696DF3758 /* process.rs */,
 				1186E74B81082C0BD6917D11 /* project_status.rs */,
 				15465DDB1826BAF932B99E85 /* prompts.rs */,

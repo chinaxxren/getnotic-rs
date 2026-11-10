@@ -12,7 +12,6 @@ let package = Package(
             .linkedFramework("AppKit"),
             .linkedFramework("ApplicationServices"),
             .linkedFramework("CoreGraphics"),
-            .linkedFramework("ImageIO"),
             .linkedFramework("UserNotifications"),
         ]),
         .testTarget(name: "GetNoticMacBridgeTests", dependencies: ["GetNoticMacBridge"]),

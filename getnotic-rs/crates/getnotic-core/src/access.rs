@@ -13,8 +13,6 @@ use serde::{Deserialize, Serialize};
 use crate::paths::LibraryPaths;
 
 pub const MEETINGS_MARKER: &str = "agent-access-enabled";
-pub const SCREEN_MARKER: &str = "screen-memory-access-enabled";
-
 pub const PERSONAL_MARKER: &str = "personal-context-access-enabled";
 pub const PERSONAL_PROJECTION: &str = "personal-context.json";
 /// Environment variable carrying an Agent Mode capability token.
@@ -22,32 +20,6 @@ pub const CAPABILITY_ENV: &str = "GETNOTIC_AGENT_CAPABILITY";
 const CAPABILITY_DIR: &str = "agent-capabilities";
 
 pub const MEETINGS_DISABLED_MESSAGE: &str = "External agent access is off. Enable it in GetNotic → Settings → Privacy & Data → \"Allow external agents to read your meeting library\".";
-pub const SCREEN_DISABLED_MESSAGE: &str = "External screen-memory access is off. Enable it separately in GetNotic → Settings → Privacy & Data → \"Allow external agents to read screen memory\".";
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ScreenScope {
-    Today,
-    #[default]
-    RecentWeek,
-    RetainedHistory,
-}
-
-impl ScreenScope {
-    pub fn label(self) -> &'static str {
-        match self {
-            ScreenScope::Today => "Today only",
-            ScreenScope::RecentWeek => "Last 7 days",
-            ScreenScope::RetainedHistory => "All retained history",
-        }
-    }
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct ScreenProfile {
-    scope: ScreenScope,
-}
-
 pub fn meetings_access_enabled(paths: &LibraryPaths) -> bool {
     paths.control_dir().join(MEETINGS_MARKER).is_file()
 }
@@ -161,37 +133,6 @@ fn validate_capability(paths: &LibraryPaths, token: &str) -> bool {
 /// Whether the personal-context grant is on.
 pub fn personal_context_enabled(paths: &LibraryPaths) -> bool {
     paths.control_dir().join(PERSONAL_MARKER).is_file()
-}
-
-/// `None` when screen access is off or the marker cannot be read. An empty
-/// (legacy) marker means all retained history; one that does not parse,
-/// including whitespace, means the last 7 days (`ScreenMemoryAccessGate.profile`).
-pub fn screen_access_scope(paths: &LibraryPaths) -> Option<ScreenScope> {
-    let marker = paths.control_dir().join(SCREEN_MARKER);
-    let bytes = std::fs::read(marker).ok()?;
-    if bytes.is_empty() {
-        return Some(ScreenScope::RetainedHistory);
-    }
-    Some(
-        serde_json::from_slice::<ScreenProfile>(&bytes)
-            .map(|p| p.scope)
-            .unwrap_or(ScreenScope::RecentWeek),
-    )
-}
-
-pub fn set_screen_access(paths: &LibraryPaths, scope: Option<ScreenScope>) -> std::io::Result<()> {
-    let marker = paths.control_dir().join(SCREEN_MARKER);
-    match scope {
-        Some(scope) => {
-            ensure_private_dir(&paths.control_dir())?;
-            let json =
-                serde_json::to_vec(&ScreenProfile { scope }).map_err(std::io::Error::other)?;
-            crate::library::write_atomic(&marker, &json)?;
-            restrict_file(&marker);
-            Ok(())
-        }
-        None => remove_if_exists(&marker),
-    }
 }
 
 fn remove_if_exists(path: &Path) -> std::io::Result<()> {
@@ -357,29 +298,6 @@ mod tests {
         assert!(meetings_access_enabled(&paths));
         set_meetings_access(&paths, false).unwrap();
         assert!(!meetings_access_enabled(&paths));
-        set_screen_access(&paths, Some(ScreenScope::Today)).unwrap();
-        assert_eq!(screen_access_scope(&paths), Some(ScreenScope::Today));
-        set_screen_access(&paths, None).unwrap();
-        assert_eq!(screen_access_scope(&paths), None);
-    }
-
-    #[test]
-    fn screen_markers_parse_like_the_mac() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = LibraryPaths::new(dir.path());
-        let marker = paths.control_dir().join(SCREEN_MARKER);
-        std::fs::create_dir_all(paths.control_dir()).unwrap();
-        // The earlier binary gate wrote an empty marker: all retained history.
-        std::fs::write(&marker, b"").unwrap();
-        assert_eq!(
-            screen_access_scope(&paths),
-            Some(ScreenScope::RetainedHistory)
-        );
-        // Anything that does not decode falls back to the safe default.
-        for content in [&b"\n"[..], &b"{"[..], &br#"{"scope":"forever"}"#[..]] {
-            std::fs::write(&marker, content).unwrap();
-            assert_eq!(screen_access_scope(&paths), Some(ScreenScope::RecentWeek));
-        }
     }
 
     #[test]

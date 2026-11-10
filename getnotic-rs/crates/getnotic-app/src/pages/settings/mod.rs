@@ -10,7 +10,6 @@ mod privacy;
 
 use crate::i18n::h_flex;
 use getnotic_core::Settings;
-use getnotic_core::access::ScreenScope;
 use gpui_kit::component::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::component::v_flex;
@@ -21,10 +20,11 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 
+use crate::auth::LoginPage;
 use crate::pages::Page;
+use crate::pages::documents::DocumentsPage;
 use crate::state::{AppData, SettingsCategory};
 use crate::theme::{LbThemeExt as _, metric, ty};
-use crate::ui::rule_list::{RuleKind, RuleList, RuleListEvent};
 use crate::ui::{self, Ico, settings_row};
 
 pub const CATEGORIES: [SettingsCategory; 5] = [
@@ -95,21 +95,25 @@ pub struct SettingsPage {
     pending_scroll: Option<&'static str>,
     scroll: ScrollHandle,
     digest_prompt: Entity<TextareaState>,
-    excluded_apps: Entity<RuleList>,
-    excluded_sites: Entity<RuleList>,
     retention_slider: Entity<SliderState>,
-    interval_slider: Entity<SliderState>,
     /// External-agent markers, read from disk off the main thread.
     meetings_access: Option<bool>,
-    screen_access: Option<Option<ScreenScope>>,
     cli_installed: Option<bool>,
     models: models::ModelsState,
     last_settings: Settings,
     _subscriptions: Vec<Subscription>,
+    login: Entity<LoginPage>,
+    login_open: bool,
+    documents: Entity<DocumentsPage>,
+    show_trash: bool,
 }
 
 impl SettingsPage {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        window: &mut Window,
+        documents: Entity<DocumentsPage>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let data = AppData::global(cx);
         let settings = data.read(cx).settings.clone();
         let search = cx.new(|cx| {
@@ -129,24 +133,6 @@ impl SettingsPage {
                 ))
                 .default_value(settings.day_digest_custom_prompt.clone())
         });
-        let excluded_apps = cx.new(|cx| {
-            RuleList::new(
-                "Never capture these apps",
-                RuleKind::Applications,
-                &settings.excluded_apps,
-                window,
-                cx,
-            )
-        });
-        let excluded_sites = cx.new(|cx| {
-            RuleList::new(
-                "Never capture these sites",
-                RuleKind::Domains,
-                &settings.excluded_screen_domains,
-                window,
-                cx,
-            )
-        });
         let retention_slider = cx.new(|_| {
             SliderState::new()
                 .min(1.)
@@ -154,14 +140,6 @@ impl SettingsPage {
                 .step(1.)
                 .default_value(settings.retention_days as f32)
         });
-        let interval_slider = cx.new(|_| {
-            SliderState::new()
-                .min(1.)
-                .max(15.)
-                .step(1.)
-                .default_value(settings.screenshot_interval_minutes.clamp(1.0, 15.0) as f32)
-        });
-
         let mut subscriptions = vec![
             cx.observe_in(&data, window, Self::on_data_changed),
             cx.subscribe_in(&search, window, |this, input, event: &InputEvent, _, cx| {
@@ -181,25 +159,6 @@ impl SettingsPage {
                 },
             ),
         ];
-        for (list, set) in [
-            (
-                &excluded_apps,
-                (|s: &mut Settings, v: String| s.excluded_apps = v) as fn(&mut Settings, String),
-            ),
-            (&excluded_sites, |s: &mut Settings, v: String| {
-                s.excluded_screen_domains = v
-            }),
-        ] {
-            subscriptions.push(cx.subscribe_in(
-                list,
-                window,
-                move |this, _, event: &RuleListEvent, _, cx| {
-                    let RuleListEvent::Changed(value) = event;
-                    let value = value.clone();
-                    this.update_settings(move |s| set(s, value), cx);
-                },
-            ));
-        }
         subscriptions.push(cx.subscribe_in(
             &retention_slider,
             window,
@@ -213,16 +172,6 @@ impl SettingsPage {
         if let Some(updates) = crate::updates::global(cx) {
             subscriptions.push(cx.observe(&updates, |_, _, cx| cx.notify()));
         }
-        subscriptions.push(cx.subscribe_in(
-            &interval_slider,
-            window,
-            |this, _, event: &SliderEvent, _, cx| {
-                let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
-                let minutes = f64::from(value.start().round());
-                this.update_settings(move |s| s.screenshot_interval_minutes = minutes, cx);
-            },
-        ));
-
         let models = models::ModelsState::new(&settings, window, cx);
         subscriptions.extend(models::ModelsState::subscribe(&models, window, cx));
         let mut page = Self {
@@ -233,16 +182,16 @@ impl SettingsPage {
             pending_scroll: None,
             scroll: ScrollHandle::new(),
             digest_prompt,
-            excluded_apps,
-            excluded_sites,
             retention_slider,
-            interval_slider,
             meetings_access: None,
-            screen_access: None,
             cli_installed: None,
             models,
             last_settings: settings,
             _subscriptions: subscriptions,
+            login: cx.new(|_| LoginPage::new()),
+            login_open: false,
+            documents,
+            show_trash: false,
         };
         page.reload_access(cx);
         page
@@ -272,20 +221,9 @@ impl SettingsPage {
             window,
             cx,
         );
-        self.excluded_apps
-            .update(cx, |list, cx| list.set_value(&settings.excluded_apps, cx));
-        self.excluded_sites.update(cx, |list, cx| {
-            list.set_value(&settings.excluded_screen_domains, cx)
-        });
         sync_slider(
             &self.retention_slider,
             settings.retention_days as f32,
-            window,
-            cx,
-        );
-        sync_slider(
-            &self.interval_slider,
-            settings.screenshot_interval_minutes.clamp(1.0, 15.0) as f32,
             window,
             cx,
         );
@@ -296,18 +234,16 @@ impl SettingsPage {
     fn reload_access(&mut self, cx: &mut Context<Self>) {
         let paths = self.data.read(cx).library.paths().clone();
         cx.spawn(async move |this, cx| {
-            let (meetings, screen, cli) = cx
+            let (meetings, cli) = cx
                 .background_spawn(async move {
                     (
                         getnotic_core::access::meetings_access_enabled(&paths),
-                        getnotic_core::access::screen_access_scope(&paths),
                         getnotic_cli::install::installed_for_current_user(),
                     )
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.meetings_access = Some(meetings);
-                this.screen_access = Some(screen);
                 this.cli_installed = Some(cli);
                 cx.notify();
             });
@@ -325,6 +261,7 @@ impl SettingsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.show_trash = false;
         self.focused = None;
         self.clear_search(window, cx);
         self.scroll.set_offset(gpui_kit::point(px(0.), px(0.)));
@@ -455,7 +392,7 @@ impl SettingsPage {
             .iter()
             .map(|item| {
                 let item = *item;
-                let selected = item == category && !searching;
+                let selected = item == category && !searching && !self.show_trash;
                 h_flex()
                     .id(SharedString::from(format!("settings-category-{item:?}")))
                     .mx(px(8.))
@@ -481,6 +418,31 @@ impl SettingsPage {
                     .into_any_element()
             })
             .collect();
+        let trash_active = self.show_trash;
+        let trash = h_flex()
+            .id("settings-trash")
+            .mx(px(8.))
+            .px(px(10.))
+            .h(px(34.))
+            .gap(px(10.))
+            .items_center()
+            .rounded(metric::ROW_RADIUS)
+            .cursor_pointer()
+            .when(trash_active, |this| this.bg(lb.sidebar_selection))
+            .when(!trash_active, |this| this.hover(|this| this.bg(lb.hover)))
+            .child(ui::icon(Ico::Trash, px(16.), lb.accent_text))
+            .child(
+                div()
+                    .text_size(ty::BODY)
+                    .text_color(lb.text)
+                    .child(getnotic_i18n::tr("Trash")),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.show_trash = true;
+                this.documents
+                    .update(cx, |documents, cx| documents.open_trash(cx));
+                cx.notify();
+            }));
         v_flex()
             .w(metric::SETTINGS_CATEGORIES_WIDTH)
             .flex_none()
@@ -516,7 +478,7 @@ impl SettingsPage {
                     lb.text_secondary,
                 )),
             ))
-            .child(v_flex().gap(px(2.)).children(rows))
+            .child(v_flex().gap(px(2.)).children(rows).child(trash))
     }
 
     fn render_search_results(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -632,7 +594,12 @@ impl Render for SettingsPage {
         let lb = cx.lb().clone();
         let category = self.category(cx);
         let searching = !self.query.trim().is_empty();
-        let (title, subtitle) = if searching {
+        let (title, subtitle) = if self.show_trash {
+            (
+                getnotic_i18n::tr("Trash"),
+                getnotic_i18n::tr("Deleted documents stay here for 30 days."),
+            )
+        } else if searching {
             (
                 getnotic_i18n::tr("Search settings"),
                 getnotic_i18n::tr(
@@ -646,7 +613,10 @@ impl Render for SettingsPage {
             )
         };
 
-        let body = if searching {
+        let body = if self.show_trash {
+            self.documents
+                .update(cx, |documents, cx| documents.trash_content(cx))
+        } else if searching {
             self.render_search_results(cx)
         } else {
             let sections = self.sections(category, window, cx);

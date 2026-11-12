@@ -170,24 +170,6 @@ pub(crate) fn get_with(
     finish(url, request.call())
 }
 
-/// An `application/x-www-form-urlencoded` POST (OAuth token endpoints).
-/// Fields are sent in key order, every value percent-encoded.
-pub(crate) fn post_form(agent: &ureq::Agent, url: &str, fields: &[(&str, &str)]) -> Result<Reply> {
-    let mut sorted = fields.to_vec();
-    sorted.sort_by(|a, b| a.0.cmp(b.0));
-    let body = sorted
-        .iter()
-        .map(|(key, value)| format!("{key}={}", form_escaped(value)))
-        .collect::<Vec<_>>()
-        .join("&");
-    let request = agent
-        .post(url)
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .header("Accept", "application/json");
-    finish(url, request.send(body.as_bytes()))
-}
-
-/// Percent-encodes everything outside RFC 3986's unreserved characters.
 pub(crate) fn form_escaped(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {

@@ -303,6 +303,107 @@ pub(crate) struct Captured {
     pub stderr: String,
 }
 
+/// Runs a short CLI request with private stdin and bounded execution time.
+pub(crate) fn run_capture_input(
+    mut command: Command,
+    input: &str,
+    timeout: Duration,
+    should_cancel: impl Fn() -> bool,
+    on_line: &mut dyn FnMut(&str),
+) -> io::Result<Captured> {
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+    }
+    let mut child = spawn_tied(command)?;
+    let stdin = child.stdin.take();
+    let input = input.to_owned();
+    std::thread::spawn(move || {
+        if let Some(mut stdin) = stdin {
+            use std::io::Write as _;
+            let _ = stdin.write_all(input.as_bytes());
+        }
+    });
+    let (lines_tx, lines_rx) = std::sync::mpsc::channel::<String>();
+    let stdout = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let Some(stdout) = stdout else { return };
+        let mut reader = std::io::BufReader::new(stdout);
+        let mut line = String::new();
+        while std::io::BufRead::read_line(&mut reader, &mut line).unwrap_or(0) > 0 {
+            if lines_tx.send(std::mem::take(&mut line)).is_err() {
+                return;
+            }
+        }
+    });
+    let stderr = child.stderr.take();
+    let stderr_reader = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        if let Some(mut stderr) = stderr {
+            let _ = stderr.read_to_end(&mut text);
+        }
+        String::from_utf8_lossy(&text).into_owned()
+    });
+    let deadline = Instant::now() + timeout;
+    let mut stdout = String::new();
+    let mut status = None;
+    loop {
+        match lines_rx.recv_timeout(Duration::from_millis(25)) {
+            Ok(line) => {
+                stdout.push_str(&line);
+                on_line(line.trim_end_matches(['\r', '\n']));
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                if status.is_some() {
+                    break;
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if status.is_none() {
+            status = child.try_wait()?;
+        }
+        if should_cancel() {
+            stop_group(&mut child);
+            status = child.try_wait()?;
+            break;
+        }
+        if Instant::now() >= deadline {
+            stop_group(&mut child);
+            status = child.try_wait()?;
+            break;
+        }
+    }
+    let _ = reader.join();
+    Ok(Captured {
+        status,
+        stdout,
+        stderr: stderr_reader.join().unwrap_or_default(),
+    })
+}
+
+fn stop_group(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        let group = child.id() as libc::pid_t;
+        // SAFETY: this process group was created for this child above.
+        unsafe { libc::kill(-group, libc::SIGTERM) };
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < deadline {
+            let _ = child.try_wait();
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        // SAFETY: as above; this only targets the child’s isolated group.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
+    stop_child(child, Duration::ZERO);
+}
+
 /// Runs a short command with both pipes drained concurrently (a full pipe
 /// would block the child), killing it after `timeout`.
 pub(crate) fn run_capture(mut command: Command, timeout: Duration) -> io::Result<Captured> {

@@ -19,7 +19,7 @@ pub const PERSONAL_PROJECTION: &str = "personal-context.json";
 pub const CAPABILITY_ENV: &str = "GETNOTIC_AGENT_CAPABILITY";
 const CAPABILITY_DIR: &str = "agent-capabilities";
 
-pub const MEETINGS_DISABLED_MESSAGE: &str = "External agent access is off. Enable it in GetNotic → Settings → Privacy & Data → \"Allow external agents to read your meeting library\".";
+pub const MEETINGS_DISABLED_MESSAGE: &str = "No Think or Global Ask text model is selected. Choose a model in GetNotic → Settings → Models or Global Ask to enable read-only meeting access for external agents.";
 pub fn meetings_access_enabled(paths: &LibraryPaths) -> bool {
     paths.control_dir().join(MEETINGS_MARKER).is_file()
 }

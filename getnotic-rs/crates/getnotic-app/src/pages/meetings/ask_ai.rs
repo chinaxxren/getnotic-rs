@@ -104,7 +104,11 @@ impl Panel {
     }
 
     pub fn open_local_for(&mut self, id: uuid::Uuid, cx: &mut Context<MeetingsPage>) {
+        let changed = self.target != Some(Target::Local(id));
         self.open_target(Target::Local(id), cx);
+        if changed {
+            self.load_local_history(id, cx);
+        }
     }
 
     fn open_target(&mut self, target: Target, cx: &mut Context<MeetingsPage>) {
@@ -127,12 +131,13 @@ impl Panel {
     fn load_history(&mut self, id: String, before: Option<i64>, cx: &mut Context<MeetingsPage>) {
         let Some(api) = Self::api() else { return };
         let generation = self.generation;
+        let request_id = id.clone();
         self.history_loading = true;
         self.error = None;
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { api.ask_ai_history(&id, 10, before) })
+                .spawn(async move { api.ask_ai_history(&request_id, 10, before) })
                 .await;
             let _ = this.update(cx, |page, cx| {
                 let panel = &mut page.ask_ai;
@@ -144,6 +149,24 @@ impl Panel {
                 panel.history_loading = false;
                 match result {
                     Ok(history) => {
+                        let library = AppData::global(cx).read(cx).library.clone();
+                        if let Ok(session) = library.get_or_create_ask_session_for_source(
+                            "official_meeting",
+                            &id,
+                            "",
+                        ) {
+                            for message in &history.messages {
+                                let _ = library.upsert_external_ask_message(
+                                    session.id,
+                                    "official_meeting",
+                                    &id,
+                                    &message.id.to_string(),
+                                    &message.role,
+                                    &message.content,
+                                    message.created_at as f64,
+                                );
+                            }
+                        }
                         let messages = history
                             .messages
                             .into_iter()
@@ -177,6 +200,45 @@ impl Panel {
         .detach();
     }
 
+    fn load_local_history(&mut self, id: uuid::Uuid, cx: &mut Context<MeetingsPage>) {
+        let library = AppData::global(cx).read(cx).library.clone();
+        let Ok(Some(session)) = library.ask_session_for_source("local_meeting", &id.to_string())
+        else {
+            self.messages.clear();
+            return;
+        };
+        self.messages = library
+            .ask_messages(session.id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|message| Message {
+                id: 0,
+                role: message.role,
+                content: message.content,
+            })
+            .collect();
+        self.follow_latest = true;
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    fn save_local_message(
+        &mut self,
+        meeting_id: uuid::Uuid,
+        role: &str,
+        content: &str,
+        cx: &mut Context<MeetingsPage>,
+    ) -> anyhow::Result<()> {
+        let library = AppData::global(cx).read(cx).library.clone();
+        let session = library.get_or_create_ask_session_for_source(
+            "local_meeting",
+            &meeting_id.to_string(),
+            "",
+        )?;
+        library.add_ask_message(session.id, role, content, &[])?;
+        Ok(())
+    }
+
     fn start_request(&mut self, question: String, cx: &mut Context<MeetingsPage>) {
         if self.loading {
             return;
@@ -197,6 +259,7 @@ impl Panel {
         self.retry_question = None;
         let generation = self.generation;
         let retry_question = question.clone();
+        let meeting_id = id.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -208,12 +271,26 @@ impl Panel {
                     return;
                 }
                 panel.loading = false;
+                let reload_history = result.is_ok();
                 match result {
-                    Ok(answer) => panel.messages.push(Message {
-                        id: 0,
-                        role: "assistant".into(),
-                        content: answer,
-                    }),
+                    Ok(answer) => {
+                        let library = AppData::global(cx).read(cx).library.clone();
+                        if let Ok(Some(session)) =
+                            library.ask_session_for_source("official_meeting", &meeting_id)
+                        {
+                            if let Err(error) =
+                                library.add_ask_message(session.id, "assistant", &answer, &[])
+                            {
+                                panel.error =
+                                    Some(format!("Could not save Ask AI answer: {error:#}"));
+                            }
+                        }
+                        panel.messages.push(Message {
+                            id: 0,
+                            role: "assistant".into(),
+                            content: answer,
+                        });
+                    }
                     Err(err) => {
                         panel.error = Some(format!("{err:#}"));
                         panel.retry_question = Some(retry_question);
@@ -221,6 +298,9 @@ impl Panel {
                 }
                 panel.follow_latest = true;
                 panel.scroll.scroll_to_bottom();
+                if reload_history {
+                    panel.load_history(meeting_id, None, cx);
+                }
                 cx.notify();
             });
         })
@@ -236,6 +316,28 @@ impl Panel {
         }
         let question = self.input.read(cx).value().trim().to_string();
         if question.is_empty() {
+            return;
+        }
+        let Some(target) = self.target.clone() else {
+            return;
+        };
+        let library = AppData::global(cx).read(cx).library.clone();
+        let (source_type, source_id) = match &target {
+            Target::Official(id) => ("official_meeting", id.clone()),
+            Target::Local(id) => ("local_meeting", id.to_string()),
+        };
+        let session =
+            match library.get_or_create_ask_session_for_source(source_type, &source_id, "") {
+                Ok(session) => session,
+                Err(error) => {
+                    self.error = Some(format!("Could not save Ask AI history: {error:#}"));
+                    cx.notify();
+                    return;
+                }
+            };
+        if let Err(error) = library.add_ask_message(session.id, "user", &question, &[]) {
+            self.error = Some(format!("Could not save Ask AI question: {error:#}"));
+            cx.notify();
             return;
         }
         self.input
@@ -300,11 +402,20 @@ impl Panel {
             self.pending_request = None;
             self.loading = false;
             match result {
-                Ok(answer) => self.messages.push(Message {
-                    id: 0,
-                    role: "assistant".into(),
-                    content: answer,
-                }),
+                Ok(answer) => {
+                    if let Some(Target::Local(meeting_id)) = self.target.clone() {
+                        if let Err(error) =
+                            self.save_local_message(meeting_id, "assistant", &answer, cx)
+                        {
+                            self.error = Some(format!("Could not save Ask AI answer: {error:#}"));
+                        }
+                    }
+                    self.messages.push(Message {
+                        id: 0,
+                        role: "assistant".into(),
+                        content: answer,
+                    });
+                }
                 Err(error) => {
                     self.error = Some(error);
                     self.retry_question = self

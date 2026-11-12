@@ -27,10 +27,11 @@ use crate::state::{AppData, SettingsCategory};
 use crate::theme::{LbThemeExt as _, metric, ty};
 use crate::ui::{self, Ico, settings_row};
 
-pub const CATEGORIES: [SettingsCategory; 5] = [
+pub const CATEGORIES: [SettingsCategory; 6] = [
     SettingsCategory::General,
     SettingsCategory::Meetings,
     SettingsCategory::Models,
+    SettingsCategory::GlobalAsk,
     SettingsCategory::AudioNotes,
     SettingsCategory::Privacy,
 ];
@@ -40,6 +41,7 @@ fn category_icon(category: SettingsCategory) -> Ico {
         SettingsCategory::General => Ico::Settings,
         SettingsCategory::Meetings => Ico::Users,
         SettingsCategory::Models => Ico::Package,
+        SettingsCategory::GlobalAsk => Ico::MessageSquare,
         SettingsCategory::AudioNotes => Ico::AudioLines,
         SettingsCategory::Privacy => Ico::Lock,
     }
@@ -53,6 +55,9 @@ fn category_subtitle(category: SettingsCategory) -> &'static str {
         }
         SettingsCategory::Models => {
             getnotic_i18n::tr("Choose models for transcription, thinking, and search.")
+        }
+        SettingsCategory::GlobalAsk => {
+            getnotic_i18n::tr("Choose the model used for global questions.")
         }
         SettingsCategory::AudioNotes => {
             getnotic_i18n::tr("Choose which audio note libraries appear in navigation.")
@@ -96,9 +101,6 @@ pub struct SettingsPage {
     scroll: ScrollHandle,
     digest_prompt: Entity<TextareaState>,
     retention_slider: Entity<SliderState>,
-    /// External-agent markers, read from disk off the main thread.
-    meetings_access: Option<bool>,
-    cli_installed: Option<bool>,
     models: models::ModelsState,
     last_settings: Settings,
     _subscriptions: Vec<Subscription>,
@@ -174,7 +176,7 @@ impl SettingsPage {
         }
         let models = models::ModelsState::new(&settings, window, cx);
         subscriptions.extend(models::ModelsState::subscribe(&models, window, cx));
-        let mut page = Self {
+        let page = Self {
             data,
             search,
             query: String::new(),
@@ -183,8 +185,6 @@ impl SettingsPage {
             scroll: ScrollHandle::new(),
             digest_prompt,
             retention_slider,
-            meetings_access: None,
-            cli_installed: None,
             models,
             last_settings: settings,
             _subscriptions: subscriptions,
@@ -193,7 +193,6 @@ impl SettingsPage {
             documents,
             show_trash: false,
         };
-        page.reload_access(cx);
         page
     }
 
@@ -229,26 +228,6 @@ impl SettingsPage {
         );
         self.models.sync(&old, &settings, window, cx);
         cx.notify();
-    }
-
-    fn reload_access(&mut self, cx: &mut Context<Self>) {
-        let paths = self.data.read(cx).library.paths().clone();
-        cx.spawn(async move |this, cx| {
-            let (meetings, cli) = cx
-                .background_spawn(async move {
-                    (
-                        getnotic_core::access::meetings_access_enabled(&paths),
-                        getnotic_cli::install::installed_for_current_user(),
-                    )
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.meetings_access = Some(meetings);
-                this.cli_installed = Some(cli);
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     fn category(&self, cx: &App) -> SettingsCategory {
@@ -376,6 +355,7 @@ impl SettingsPage {
             SettingsCategory::General => self.general_sections(cx),
             SettingsCategory::Meetings => self.meetings_sections(cx),
             SettingsCategory::Models => self.models_sections(window, cx),
+            SettingsCategory::GlobalAsk => self.global_ask_sections(window, cx),
             SettingsCategory::AudioNotes => self.audio_notes_sections(cx),
             SettingsCategory::Privacy => self.privacy_sections(cx),
         }

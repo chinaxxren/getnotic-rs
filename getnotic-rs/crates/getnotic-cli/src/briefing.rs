@@ -83,7 +83,7 @@ pub fn render(
             None => lines.push("- Meetings: on, none recorded yet.".into()),
         }
     } else {
-        lines.push("- Meetings: off. The user can turn on Settings → Privacy & Data → \"Allow external agents to read your meeting library\".".into());
+        lines.push("- Meetings: off. Select a Think or Global Ask text model in GetNotic to enable read-only meeting access.".into());
     }
     if personal_on {
         match &projection {

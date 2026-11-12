@@ -133,7 +133,6 @@ impl Engine {
         on_event: impl Fn(EngineEvent) + Send + Sync + 'static,
     ) -> Result<Engine> {
         let runtime = getnotic_ai::runtime::RuntimeManager::new(library.paths().clone(), &settings);
-        secrets::install_plan_store();
         let shared = Arc::new(Shared {
             library,
             settings: RwLock::new(settings),
@@ -200,9 +199,12 @@ fn dispatch(shared: Arc<Shared>, receiver: Receiver<Command>) {
     retention::start(shared.clone());
 
     while let Ok(command) = receiver.recv() {
-        if matches!(&command, Command::AskMeeting { .. }) {
-            // The command carries meeting text; keep it out of debug logs.
-            log::debug!("engine command: AskMeeting");
+        if matches!(
+            &command,
+            Command::AskMeeting { .. } | Command::AskKnowledge { .. }
+        ) {
+            // These commands carry user questions and local source content.
+            log::debug!("engine command: Ask");
         } else {
             log::debug!("engine command: {command:?}");
         }
@@ -256,6 +258,45 @@ fn dispatch(shared: Arc<Shared>, receiver: Receiver<Command>) {
                 question,
                 history,
             ),
+            Command::AskKnowledge {
+                request_id,
+                question,
+                context,
+                history,
+                model_backend,
+                model_id,
+                reasoning_level,
+            } => {
+                let mut settings = shared.settings();
+                settings.summarizer_backend = model_backend;
+                settings.think_reasoning_level = reasoning_level;
+                match model_backend {
+                    getnotic_core::settings::SummarizerBackend::BuiltIn => {
+                        settings.built_in_model_id = model_id;
+                    }
+                    getnotic_core::settings::SummarizerBackend::Ollama => {
+                        settings.ollama_model = model_id;
+                    }
+                    getnotic_core::settings::SummarizerBackend::OpenAICompatible => {
+                        settings.openai_model = model_id;
+                    }
+                    getnotic_core::settings::SummarizerBackend::ClaudePlan => {
+                        settings.claude_plan_model = model_id;
+                    }
+                    getnotic_core::settings::SummarizerBackend::CodexConfig => {
+                        settings.codex_model = model_id;
+                    }
+                }
+                ask::start_knowledge(
+                    shared.clone(),
+                    models.clone(),
+                    settings,
+                    request_id,
+                    question,
+                    context,
+                    history,
+                )
+            }
             // Legacy work-memory command retained for protocol compatibility.
             Command::RegenerateDigest(_) => shared.message("Daily digest is disabled."),
             Command::DownloadModel(id) => models.download(&id),

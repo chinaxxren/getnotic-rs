@@ -4,7 +4,9 @@
 use getnotic_core::Settings;
 use getnotic_core::settings::AppTheme;
 
-use crate::state::SettingsCategory::{self, AudioNotes, General, Meetings, Models, Privacy};
+use crate::state::SettingsCategory::{
+    self, AudioNotes, General, GlobalAsk, Meetings, Models, Privacy,
+};
 
 pub struct Entry {
     pub id: &'static str,
@@ -35,6 +37,13 @@ pub fn theme_label(theme: AppTheme) -> &'static str {
 }
 
 pub const ENTRIES: &[Entry] = &[
+    Entry {
+        id: "settings.askModel",
+        title: "Global Ask model",
+        category: GlobalAsk,
+        aliases: "ask question knowledge base global AI model Ollama OpenAI ChatGPT Claude",
+        value: super::models::ask_model_label,
+    },
     Entry {
         id: "settings.appLanguage",
         title: "Interface language",
@@ -224,13 +233,6 @@ pub const ENTRIES: &[Entry] = &[
         aliases: "storage folder data path",
         value: details,
     },
-    Entry {
-        id: "settings.agentAccess",
-        title: "Allow external agents to read your meeting library",
-        category: Privacy,
-        aliases: "mcp claude cursor cli agents",
-        value: details,
-    },
 ];
 
 /// Entries whose title, aliases or category contain every query word.
@@ -277,6 +279,7 @@ fn category_key(category: SettingsCategory) -> &'static str {
         General => "General",
         Meetings => "Meetings",
         Models => "Models",
+        GlobalAsk => "Global Ask",
         AudioNotes => "Audio notes",
         Privacy => "Privacy & Data",
     }
@@ -335,5 +338,14 @@ mod tests {
                 .iter()
                 .any(|e| e.id == "settings.agentAccess")
         );
+    }
+
+    #[test]
+    fn global_ask_model_is_searchable_in_its_own_category() {
+        let entry = search("global ask")
+            .into_iter()
+            .find(|entry| entry.id == "settings.askModel")
+            .expect("global Ask model setting");
+        assert_eq!(entry.category, GlobalAsk);
     }
 }

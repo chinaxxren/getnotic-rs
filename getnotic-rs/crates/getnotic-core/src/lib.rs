@@ -33,7 +33,7 @@ pub use actions::{ActionCorrection, OutcomeProjection};
 pub use digest::parse_digest;
 pub use embeddings::{embedding_chunks, rrf_fuse};
 pub use jobs::PipelineJob;
-pub use library::Library;
+pub use library::{AskMessage, AskSession, KnowledgeCitation, KnowledgeHit, Library, WikiPage};
 pub use model::*;
 pub use paths::LibraryPaths;
 pub use retention::RetentionReport;

@@ -132,6 +132,15 @@ pub struct Settings {
     pub summarizer_backend: SummarizerBackend,
     #[serde(rename = "builtInModelID")]
     pub built_in_model_id: String,
+    /// Model controls shown in the global Ask composer, independent of meeting summaries.
+    pub ask_model_backend: SummarizerBackend,
+    pub ask_built_in_model_id: String,
+    pub ask_ollama_model: String,
+    pub ask_openai_model: String,
+    pub ask_claude_plan_model: String,
+    #[serde(default)]
+    pub ask_codex_model: String,
+    pub ask_reasoning_level: ReasoningLevel,
     #[serde(rename = "ollamaBaseURL")]
     pub ollama_base_url: String,
     pub ollama_model: String,
@@ -139,19 +148,15 @@ pub struct Settings {
     pub openai_base_url: String,
     #[serde(rename = "openAIModel")]
     pub openai_model: String,
+    #[serde(default)]
+    pub codex_model: String,
     /// OpenRouter's per-request provider policy for Think.
     /// Private routing stays the default; following the account's policy is
     /// an explicit opt-in (`openRouterDataPolicy`).
     pub open_router_data_policy: OpenRouterDataPolicy,
-    /// Model slug for the ChatGPT plan, from the signed-in account's list.
-    #[serde(rename = "chatGPTPlanModel")]
-    pub chatgpt_plan_model: String,
     /// Model for the Claude plan: an alias Claude Code accepts ("sonnet") or a
     /// full model id. Empty uses Claude Code's own default.
     pub claude_plan_model: String,
-    /// The one-time "You're using your ChatGPT plan" notice was dismissed.
-    #[serde(rename = "chatGPTPlanNoticeAcknowledged")]
-    pub chatgpt_plan_notice_acknowledged: bool,
     pub think_reasoning_level: ReasoningLevel,
     /// Agent Mode's own reasoning level, chosen in the Agent composer; `None`
     /// follows Think (`agentReasoningLevel`).
@@ -225,14 +230,20 @@ impl Default for Settings {
             auto_transcription_vocabulary: true,
             summarizer_backend: SummarizerBackend::BuiltIn,
             built_in_model_id: "qwen3.5-4b".into(),
+            ask_model_backend: SummarizerBackend::BuiltIn,
+            ask_built_in_model_id: "qwen3.5-4b".into(),
+            ask_ollama_model: String::new(),
+            ask_openai_model: String::new(),
+            ask_claude_plan_model: String::new(),
+            ask_codex_model: String::new(),
+            ask_reasoning_level: ReasoningLevel::Automatic,
             ollama_base_url: "http://localhost:11434".into(),
             ollama_model: String::new(),
             openai_base_url: "http://localhost:1234/v1".into(),
             openai_model: String::new(),
+            codex_model: String::new(),
             open_router_data_policy: OpenRouterDataPolicy::PrivateOnly,
-            chatgpt_plan_model: String::new(),
             claude_plan_model: String::new(),
-            chatgpt_plan_notice_acknowledged: false,
             think_reasoning_level: ReasoningLevel::Automatic,
             agent_reasoning_level: None,
             semantic_search_enabled: true,
@@ -317,13 +328,58 @@ impl Settings {
             SummarizerBackend::OpenAICompatible => {
                 crate::access::is_loopback_url(&self.openai_base_url)
             }
-            SummarizerBackend::ChatGptPlan | SummarizerBackend::ClaudePlan => false,
+            SummarizerBackend::ClaudePlan | SummarizerBackend::CodexConfig => false,
         }
+    }
+
+    /// External meeting access follows the selected Think or Global Ask model.
+    pub fn external_agent_meetings_access_enabled(&self) -> bool {
+        fn selected(backend: SummarizerBackend, model: &str) -> bool {
+            match backend {
+                SummarizerBackend::BuiltIn | SummarizerBackend::OpenAICompatible => {
+                    !model.trim().is_empty()
+                }
+                // Ollama may use its first installed model; Claude has a default alias.
+                SummarizerBackend::Ollama | SummarizerBackend::ClaudePlan => true,
+                SummarizerBackend::CodexConfig => true,
+            }
+        }
+
+        let think_model = match self.summarizer_backend {
+            SummarizerBackend::BuiltIn => &self.built_in_model_id,
+            SummarizerBackend::Ollama => &self.ollama_model,
+            SummarizerBackend::OpenAICompatible => &self.openai_model,
+            SummarizerBackend::ClaudePlan => &self.claude_plan_model,
+            SummarizerBackend::CodexConfig => "codex",
+        };
+        let ask_model = match self.ask_model_backend {
+            SummarizerBackend::BuiltIn => {
+                nonempty_or(&self.ask_built_in_model_id, &self.built_in_model_id)
+            }
+            SummarizerBackend::Ollama => nonempty_or(&self.ask_ollama_model, &self.ollama_model),
+            SummarizerBackend::OpenAICompatible => {
+                nonempty_or(&self.ask_openai_model, &self.openai_model)
+            }
+            SummarizerBackend::ClaudePlan => {
+                nonempty_or(&self.ask_claude_plan_model, &self.claude_plan_model)
+            }
+            SummarizerBackend::CodexConfig => "codex",
+        };
+        selected(self.summarizer_backend, think_model)
+            || selected(self.ask_model_backend, ask_model)
     }
 
     /// The subscription plan Think runs on, if any.
     pub fn think_plan(&self) -> Option<SubscriptionPlan> {
         SubscriptionPlan::for_backend(self.summarizer_backend)
+    }
+}
+
+fn nonempty_or<'a>(value: &'a str, fallback: &'a str) -> &'a str {
+    if value.trim().is_empty() {
+        fallback
+    } else {
+        value
     }
 }
 
@@ -402,12 +458,12 @@ pub enum SummarizerBackend {
     Ollama,
     #[serde(rename = "OpenAI-compatible server")]
     OpenAICompatible,
-    /// The user's ChatGPT plan through Sign in with ChatGPT.
-    #[serde(rename = "ChatGPT plan")]
-    ChatGptPlan,
     /// The user's Claude plan through their own Claude Code installation.
     #[serde(rename = "Claude plan")]
     ClaudePlan,
+    /// The active provider in the local Codex CLI configuration.
+    #[serde(rename = "Codex configuration")]
+    CodexConfig,
 }
 
 impl SummarizerBackend {
@@ -415,8 +471,8 @@ impl SummarizerBackend {
         Self::BuiltIn,
         Self::Ollama,
         Self::OpenAICompatible,
-        Self::ChatGptPlan,
         Self::ClaudePlan,
+        Self::CodexConfig,
     ];
 
     pub fn label(self) -> &'static str {
@@ -424,56 +480,50 @@ impl SummarizerBackend {
             Self::BuiltIn => "Built-in (no setup)",
             Self::Ollama => "Ollama",
             Self::OpenAICompatible => "OpenAI-compatible server",
-            Self::ChatGptPlan => "ChatGPT plan",
             Self::ClaudePlan => "Claude plan",
+            Self::CodexConfig => "Codex configuration",
         }
     }
 }
 
-/// Think backends that run on the user's own ChatGPT or Claude plan instead
-/// of an API key (`SubscriptionPlan.swift`). Requests count toward that
-/// plan's usage limits.
+/// Think backends that run on the user's subscription instead of an API key.
 ///
-/// Each plan has its own consent entry in `approved_remote_inference_origins`.
-/// Configuring an API endpoint does not grant plan consent; these run under
-/// different provider terms.
+/// Selecting this backend for Think or Global Ask authorizes that feature to
+/// send its context to the plan provider. Configuring an API endpoint does not
+/// select a plan; these run under different provider terms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SubscriptionPlan {
-    ChatGpt,
     Claude,
 }
 
 impl SubscriptionPlan {
-    pub const ALL: [SubscriptionPlan; 2] = [Self::ChatGpt, Self::Claude];
+    pub const ALL: [SubscriptionPlan; 1] = [Self::Claude];
 
     pub fn for_backend(backend: SummarizerBackend) -> Option<Self> {
         match backend {
-            SummarizerBackend::ChatGptPlan => Some(Self::ChatGpt),
             SummarizerBackend::ClaudePlan => Some(Self::Claude),
             SummarizerBackend::BuiltIn
             | SummarizerBackend::Ollama
-            | SummarizerBackend::OpenAICompatible => None,
+            | SummarizerBackend::OpenAICompatible
+            | SummarizerBackend::CodexConfig => None,
         }
     }
 
     pub fn backend(self) -> SummarizerBackend {
         match self {
-            Self::ChatGpt => SummarizerBackend::ChatGptPlan,
             Self::Claude => SummarizerBackend::ClaudePlan,
         }
     }
 
-    /// "ChatGPT plan", "Claude plan" (shared interface keys).
+    /// "Claude plan".
     pub fn title(self) -> &'static str {
         match self {
-            Self::ChatGpt => "ChatGPT plan",
             Self::Claude => "Claude plan",
         }
     }
 
     pub fn provider_name(self) -> &'static str {
         match self {
-            Self::ChatGpt => "OpenAI",
             Self::Claude => "Anthropic",
         }
     }
@@ -482,7 +532,6 @@ impl SubscriptionPlan {
     /// own Claude Code installation, which sends them to Anthropic.
     pub fn destination_host(self) -> &'static str {
         match self {
-            Self::ChatGpt => "api.openai.com",
             Self::Claude => "api.anthropic.com",
         }
     }
@@ -490,7 +539,6 @@ impl SubscriptionPlan {
     /// The approval entry, the same string the Mac stores.
     pub fn consent_key(self) -> &'static str {
         match self {
-            Self::ChatGpt => "chatgpt-plan://api.openai.com",
             Self::Claude => "claude-plan://api.anthropic.com",
         }
     }
@@ -498,16 +546,17 @@ impl SubscriptionPlan {
     /// The provider's own page for checking and capping plan usage.
     pub fn manage_usage_url(self) -> &'static str {
         match self {
-            Self::ChatGpt => "https://chatgpt.com/settings/usage",
             Self::Claude => "https://claude.ai/settings/usage",
         }
     }
 
     pub fn is_approved(self, settings: &Settings) -> bool {
-        settings
-            .approved_remote_inference_origins
-            .iter()
-            .any(|entry| entry.eq_ignore_ascii_case(self.consent_key()))
+        settings.summarizer_backend == self.backend()
+            || settings.ask_model_backend == self.backend()
+            || settings
+                .approved_remote_inference_origins
+                .iter()
+                .any(|entry| entry.eq_ignore_ascii_case(self.consent_key()))
     }
 
     /// Approves or revokes this plan, leaving every other entry alone.
@@ -524,7 +573,6 @@ impl SubscriptionPlan {
 
     pub fn model(self, settings: &Settings) -> &str {
         match self {
-            Self::ChatGpt => settings.chatgpt_plan_model.trim(),
             Self::Claude => settings.claude_plan_model.trim(),
         }
     }
@@ -532,9 +580,9 @@ impl SubscriptionPlan {
     /// Why Think cannot use this plan yet (`SubscriptionPlanError`).
     pub fn approval_required_message(self) -> String {
         format!(
-            "Allow sending context to {} with your {} under Settings → Models → Think before Think uses it.",
+            "Select the {} model under Settings → Models before Think can send context to {}.",
+            self.title(),
             self.provider_name(),
-            self.title()
         )
     }
 }
@@ -613,20 +661,41 @@ mod tests {
     }
 
     #[test]
+    fn external_meeting_access_follows_selected_models() {
+        let mut settings = Settings::default();
+        assert!(settings.external_agent_meetings_access_enabled());
+
+        settings.summarizer_backend = SummarizerBackend::OpenAICompatible;
+        settings.openai_model.clear();
+        settings.ask_built_in_model_id.clear();
+        assert!(settings.external_agent_meetings_access_enabled());
+        settings.built_in_model_id.clear();
+        assert!(!settings.external_agent_meetings_access_enabled());
+
+        settings.ask_model_backend = SummarizerBackend::ClaudePlan;
+        assert!(settings.external_agent_meetings_access_enabled());
+
+        settings.ask_model_backend = SummarizerBackend::OpenAICompatible;
+        settings.ask_openai_model.clear();
+        settings.openai_model.clear();
+        assert!(!settings.external_agent_meetings_access_enabled());
+        settings.ask_openai_model = "ask-model".into();
+        assert!(settings.external_agent_meetings_access_enabled());
+    }
+
+    #[test]
     fn provider_choices_round_trip_with_the_mac_keys() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         // As the Mac writes them, beside keys this port does not know.
         std::fs::write(
             &path,
-            r#"{"summarizerBackend":"Claude plan","claudePlanModel":"sonnet","chatGPTPlanModel":"gpt-5.5","chatGPTPlanNoticeAcknowledged":true,"openRouterDataPolicy":"accountPolicy","approvedRemoteInferenceOrigins":["claude-plan://api.anthropic.com"],"diarizationModel":"nemotron3"}"#,
+            r#"{"summarizerBackend":"Claude plan","claudePlanModel":"sonnet","openRouterDataPolicy":"accountPolicy","approvedRemoteInferenceOrigins":["claude-plan://api.anthropic.com"],"diarizationModel":"nemotron3"}"#,
         )
         .unwrap();
         let settings = Settings::load(&path);
         assert_eq!(settings.summarizer_backend, SummarizerBackend::ClaudePlan);
         assert_eq!(settings.claude_plan_model, "sonnet");
-        assert_eq!(settings.chatgpt_plan_model, "gpt-5.5");
-        assert!(settings.chatgpt_plan_notice_acknowledged);
         assert_eq!(
             settings.open_router_data_policy,
             OpenRouterDataPolicy::AccountPolicy
@@ -634,17 +703,14 @@ mod tests {
         assert_eq!(settings.think_plan(), Some(SubscriptionPlan::Claude));
         assert!(!settings.think_is_local());
         assert!(SubscriptionPlan::Claude.is_approved(&settings));
-        assert!(!SubscriptionPlan::ChatGpt.is_approved(&settings));
         settings.save(&path).unwrap();
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved["summarizerBackend"], "Claude plan");
         assert_eq!(saved["claudePlanModel"], "sonnet");
-        assert_eq!(saved["chatGPTPlanModel"], "gpt-5.5");
-        assert_eq!(saved["chatGPTPlanNoticeAcknowledged"], true);
         assert_eq!(saved["openRouterDataPolicy"], "accountPolicy");
 
-        // New installs and libraries written before these settings.
+        // New installs use only the current provider names.
         let fresh = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(fresh["openRouterDataPolicy"], "privateOnly");
         assert_eq!(
@@ -652,13 +718,6 @@ mod tests {
                 .open_router_data_policy
                 .data_collection(),
             "deny"
-        );
-        std::fs::write(&path, r#"{"summarizerBackend":"ChatGPT plan"}"#).unwrap();
-        let older = Settings::load(&path);
-        assert_eq!(older.summarizer_backend, SummarizerBackend::ChatGptPlan);
-        assert_eq!(
-            older.open_router_data_policy,
-            OpenRouterDataPolicy::PrivateOnly
         );
         std::fs::write(&path, r#"{"openRouterDataPolicy":"sometimes"}"#).unwrap();
         assert_eq!(
@@ -670,21 +729,16 @@ mod tests {
     #[test]
     fn plan_approval_is_its_own_entry() {
         let mut settings = Settings::default();
-        assert!(!SubscriptionPlan::ChatGpt.is_approved(&settings));
-        SubscriptionPlan::ChatGpt.set_approved(&mut settings, true);
-        SubscriptionPlan::ChatGpt.set_approved(&mut settings, true);
-        assert_eq!(
-            settings.approved_remote_inference_origins,
-            vec!["chatgpt-plan://api.openai.com".to_string()]
-        );
-        SubscriptionPlan::ChatGpt.set_approved(&mut settings, false);
-        assert_eq!(
-            settings.approved_remote_inference_origins,
-            Vec::<String>::new()
-        );
         for plan in SubscriptionPlan::ALL {
             assert_eq!(SubscriptionPlan::for_backend(plan.backend()), Some(plan));
         }
+    }
+
+    #[test]
+    fn selecting_a_plan_model_authorizes_its_context_origin() {
+        let mut settings = Settings::default();
+        settings.summarizer_backend = SummarizerBackend::ClaudePlan;
+        assert!(SubscriptionPlan::Claude.is_approved(&settings));
     }
 
     #[test]

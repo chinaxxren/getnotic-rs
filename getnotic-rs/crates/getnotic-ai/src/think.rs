@@ -179,8 +179,8 @@ enum Backend {
     },
     /// Claude on Anthropic's Messages API.
     Anthropic(anthropic::Engine),
-    ChatGptPlan(plans::chatgpt::Engine),
     ClaudePlan(plans::claude::Engine),
+    CodexPlan(plans::codex::Engine),
 }
 
 struct Inner {
@@ -259,25 +259,29 @@ impl ThinkClient {
                     }
                 }
             }
-            SummarizerBackend::ChatGptPlan | SummarizerBackend::ClaudePlan => {
+            SummarizerBackend::CodexConfig => {
+                let provider = plans::codex::provider()?;
+                Backend::CodexPlan(plans::codex::Engine {
+                    model: if settings.codex_model.trim().is_empty() {
+                        provider.model
+                    } else {
+                        settings.codex_model.clone()
+                    },
+                    runner: plans::codex::LiveRunner::default(),
+                })
+            }
+            SummarizerBackend::ClaudePlan => {
                 let plan = settings
                     .think_plan()
                     .expect("a plan backend names its plan");
                 if !plan.is_approved(settings) {
                     return Err(AiError::ConsentRequired(plan.approval_required_message()).into());
                 }
-                match plan {
-                    SubscriptionPlan::ChatGpt => Backend::ChatGptPlan(plans::chatgpt::Engine {
-                        model: settings.chatgpt_plan_model.trim().to_string(),
-                        level: settings.think_reasoning_level,
-                        account: plans::chatgpt::shared(),
-                    }),
-                    SubscriptionPlan::Claude => Backend::ClaudePlan(plans::claude::Engine {
-                        model: settings.claude_plan_model.trim().to_string(),
-                        level: settings.think_reasoning_level,
-                        runner: Arc::new(plans::claude::LiveRunner::default()),
-                    }),
-                }
+                Backend::ClaudePlan(plans::claude::Engine {
+                    model: settings.claude_plan_model.trim().to_string(),
+                    level: settings.think_reasoning_level,
+                    runner: Arc::new(plans::claude::LiveRunner::default()),
+                })
             }
         };
         Ok(Self::with_runtime(
@@ -394,8 +398,8 @@ impl ThinkClient {
         let mut backend = self.inner.backend.clone();
         match &mut backend {
             Backend::Anthropic(engine) => engine.level = level,
-            Backend::ChatGptPlan(engine) => engine.level = level,
             Backend::ClaudePlan(engine) => engine.level = level,
+            Backend::CodexPlan(_) => {}
             _ => {}
         }
         Self::with_runtime(backend, level, self.inner.runtime.clone())
@@ -404,7 +408,6 @@ impl ThinkClient {
     /// The subscription plan this client runs on, if any.
     pub fn plan(&self) -> Option<SubscriptionPlan> {
         match &self.inner.backend {
-            Backend::ChatGptPlan(_) => Some(SubscriptionPlan::ChatGpt),
             Backend::ClaudePlan(_) => Some(SubscriptionPlan::Claude),
             _ => None,
         }
@@ -427,8 +430,8 @@ impl ThinkClient {
                 named(model, "default model")
             }
             Backend::Anthropic(engine) => named(&engine.model, "default model"),
-            Backend::ChatGptPlan(engine) => named(&engine.model, SubscriptionPlan::ChatGpt.title()),
             Backend::ClaudePlan(engine) => named(&engine.model, "Claude Code default"),
+            Backend::CodexPlan(engine) => named(&engine.model, "Codex CLI default"),
         }
     }
 
@@ -444,8 +447,8 @@ impl ThinkClient {
                 }
             }
             Backend::Anthropic(engine) => crate::http::host_label(&engine.base),
-            Backend::ChatGptPlan(_) => SubscriptionPlan::ChatGpt.destination_host().into(),
             Backend::ClaudePlan(_) => SubscriptionPlan::Claude.destination_host().into(),
+            Backend::CodexPlan(_) => "Codex CLI".into(),
         }
     }
 
@@ -476,7 +479,7 @@ impl ThinkClient {
         match &self.inner.backend {
             Backend::BuiltIn { .. } => true,
             Backend::Server { base, .. } | Backend::Ollama { base, .. } => is_loopback_url(base),
-            Backend::Anthropic(_) | Backend::ChatGptPlan(_) | Backend::ClaudePlan(_) => false,
+            Backend::Anthropic(_) | Backend::ClaudePlan(_) | Backend::CodexPlan(_) => false,
         }
     }
 
@@ -509,8 +512,8 @@ impl ThinkClient {
             Backend::Anthropic(engine) => {
                 format!("anthropic|{}|{}|messages", engine.base, engine.model)
             }
-            Backend::ChatGptPlan(engine) => format!("chatgpt-plan|{}|responses", engine.model),
             Backend::ClaudePlan(engine) => format!("claude-plan|{}|claude-code", engine.model),
+            Backend::CodexPlan(engine) => format!("codex-plan|{}", engine.model),
         }
     }
 
@@ -541,9 +544,8 @@ impl ThinkClient {
             Backend::BuiltIn { .. } | Backend::Ollama { .. } => None,
             // Anthropic publishes no enum limit, only that oversized schemas
             // fail to compile; keep the ceiling used for other hosted servers.
-            Backend::Anthropic(_) | Backend::ClaudePlan(_) => Some(500),
+            Backend::Anthropic(_) | Backend::ClaudePlan(_) | Backend::CodexPlan(_) => Some(500),
             // OpenAI documents 1,000 enum values for strict structured outputs.
-            Backend::ChatGptPlan(_) => Some(1_000),
             Backend::Server { dialect, base, .. } => match dialect {
                 Dialect::LlamaServer => None,
                 Dialect::OpenAi => Some(1_000),
@@ -558,14 +560,6 @@ impl ThinkClient {
         match &self.inner.backend {
             // A reasoning model that cannot turn reasoning off spends part of
             // the output on it.
-            Backend::ChatGptPlan(engine) => {
-                let support = plans::chatgpt::Engine::reasoning_support(&engine.model);
-                if support.levels.is_empty() || support.levels.contains(&ReasoningLevel::Off) {
-                    512
-                } else {
-                    2_048
-                }
-            }
             _ => 512,
         }
     }
@@ -593,9 +587,9 @@ impl ThinkClient {
                 Backend::Anthropic(engine) => {
                     engine.discover_context().unwrap_or(FALLBACK_CONTEXT_TOKENS)
                 }
-                Backend::ChatGptPlan(engine) => plans::chatgpt::context_tokens(&engine.model),
                 // Claude Code's default window on subscription plans.
                 Backend::ClaudePlan(_) => 200_000,
+                Backend::CodexPlan(_) => 200_000,
             })
     }
 
@@ -716,10 +710,8 @@ impl ThinkClient {
                 with_retry(|| post_ollama(base, &body))
             }
             Backend::Anthropic(engine) => engine.complete(request),
-            Backend::ChatGptPlan(engine) => {
-                with_retry(|| engine.respond(request, None, &mut |_| {}))
-            }
             Backend::ClaudePlan(engine) => with_retry(|| engine.respond(request, None, None)),
+            Backend::CodexPlan(engine) => engine.respond(request, None, None),
         }
     }
 
@@ -802,8 +794,8 @@ impl ThinkClient {
                 stream_ollama(base, &body, cancel, on_delta)
             }
             Backend::Anthropic(engine) => engine.stream(request, cancel, on_delta),
-            Backend::ChatGptPlan(engine) => engine.respond(request, cancel, on_delta),
             Backend::ClaudePlan(engine) => engine.respond(request, cancel, Some(on_delta)),
+            Backend::CodexPlan(engine) => engine.respond(request, cancel, Some(on_delta)),
         }
     }
 
@@ -824,7 +816,7 @@ impl ThinkClient {
             } => ReasoningSupport::known(*dialect, base, model),
             Backend::Ollama { model, .. } => ReasoningSupport::ollama(model),
             // These engines pick their own effort per request.
-            Backend::Anthropic(_) | Backend::ChatGptPlan(_) | Backend::ClaudePlan(_) => {
+            Backend::Anthropic(_) | Backend::ClaudePlan(_) | Backend::CodexPlan(_) => {
                 return None;
             }
         };
@@ -1117,10 +1109,8 @@ pub fn reasoning_choices(settings: &Settings) -> (Vec<ReasoningLevel>, Option<Re
                 settings.openai_model.trim(),
             )
         }
-        SummarizerBackend::ChatGptPlan => {
-            plans::chatgpt::Engine::reasoning_support(settings.chatgpt_plan_model.trim())
-        }
         SummarizerBackend::ClaudePlan => plans::claude::traits(&settings.claude_plan_model).0,
+        SummarizerBackend::CodexConfig => ReasoningSupport::common(),
     };
     (support.levels, support.default_level)
 }
@@ -2074,12 +2064,11 @@ mod tests {
         );
 
         let settings = Settings {
-            summarizer_backend: SummarizerBackend::ChatGptPlan,
-            chatgpt_plan_model: "gpt-6.1-sol".into(),
+            summarizer_backend: SummarizerBackend::OpenAICompatible,
+            openai_model: "gpt-6.1-sol".into(),
             ..Settings::default()
         };
         assert_eq!(reasoning_choices(&settings), (up_to_max, Some(Medium)));
-        assert_eq!(plans::chatgpt::context_tokens("gpt-6.1-sol"), 922_000);
 
         // OpenAI's API treats GPT-6 as a reasoning model: no temperature, and
         // Automatic maps a task's budget onto an effort.
@@ -2420,27 +2409,10 @@ mod tests {
     fn plans_need_their_own_approval() {
         let dir = tempfile::tempdir().unwrap();
         let mut settings = Settings {
-            summarizer_backend: SummarizerBackend::ChatGptPlan,
-            chatgpt_plan_model: "gpt-5.5".into(),
+            summarizer_backend: SummarizerBackend::ClaudePlan,
             ..Settings::default()
         };
         let runtime = RuntimeManager::new(getnotic_core::LibraryPaths::new(dir.path()), &settings);
-        let err = ThinkClient::new(&runtime, &settings).err().unwrap();
-        assert!(matches!(
-            err.downcast_ref::<AiError>(),
-            Some(AiError::ConsentRequired(reason)) if reason.contains("ChatGPT plan")
-        ));
-        SubscriptionPlan::ChatGpt.set_approved(&mut settings, true);
-        let client = ThinkClient::new(&runtime, &settings).unwrap();
-        assert_eq!(client.plan(), Some(SubscriptionPlan::ChatGpt));
-        assert_eq!(client.display_name(), "gpt-5.5 · ChatGPT plan");
-        assert_eq!(client.location(), "api.openai.com");
-        assert!(!client.is_local() && !client.is_built_in());
-        assert!(client.inference_privacy().contains("ChatGPT plan"));
-        assert_eq!(client.context_tokens(), 128_000);
-        assert_eq!(client.structured_output_enum_limit(), Some(1_000));
-
-        settings.summarizer_backend = SummarizerBackend::ClaudePlan;
         assert!(ThinkClient::new(&runtime, &settings).is_err());
         SubscriptionPlan::Claude.set_approved(&mut settings, true);
         let client = ThinkClient::new(&runtime, &settings).unwrap();

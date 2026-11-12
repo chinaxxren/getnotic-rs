@@ -14,6 +14,7 @@ async-trait.workspace = true
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+toml.workspace = true
 chrono.workspace = true
 uuid.workspace = true
 log.workspace = true
@@ -40,10 +41,6 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 tar = "0.4"
 flate2 = "1"
 bzip2 = "0.6"
-# ChatGPT plan sign-in: PKCE, the system random source, and ID-token
-# signatures (RS256, ES256). ring already backs rustls here.
-ring = "0.17"
-base64 = "0.22"
 # Claude plan requests run in a private, temporary working folder.
 tempfile.workspace = true
 

@@ -83,7 +83,10 @@ impl Models {
     /// Ids the Think role needs: the built-in model and runtime, or nothing
     /// for an external server.
     pub fn think_requirements(&self) -> Vec<String> {
-        let settings = self.shared.settings();
+        self.think_requirements_for(&self.shared.settings())
+    }
+
+    pub fn think_requirements_for(&self, settings: &getnotic_core::Settings) -> Vec<String> {
         match settings.summarizer_backend {
             SummarizerBackend::BuiltIn => {
                 vec![settings.built_in_model_id.clone(), RUNTIME_ID.to_string()]

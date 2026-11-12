@@ -418,6 +418,24 @@ mod tests {
     }
 
     #[test]
+    fn global_ask_composer_strings_are_translated() {
+        for key in [
+            "Attach text files",
+            "Remove attachment",
+            "Attached files",
+            "File selection failed",
+            "File is larger than {0} MB: {1}",
+            "This file isn't UTF-8 text: {0}",
+            "Only text files can be attached: {0}",
+            "You can attach up to {0} files",
+            "Model: {0}",
+        ] {
+            assert_eq!(translate("en", key), key);
+            assert_ne!(translate("zh-Hans", key), key, "missing Chinese: {key}");
+        }
+    }
+
+    #[test]
     fn meeting_import_dialog_strings_have_chinese_translations() {
         for key in [
             "Based on your uploads",

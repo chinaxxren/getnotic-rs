@@ -26,6 +26,15 @@ pub enum Command {
         question: String,
         history: Vec<(String, String)>,
     },
+    AskKnowledge {
+        request_id: Uuid,
+        question: String,
+        context: String,
+        history: Vec<(String, String)>,
+        model_backend: getnotic_core::settings::SummarizerBackend,
+        model_id: String,
+        reasoning_level: getnotic_core::settings::ReasoningLevel,
+    },
     RegenerateDigest(NaiveDate),
     DownloadModel(String),
     CancelDownload(String),
@@ -57,6 +66,10 @@ pub enum EngineEvent {
     LibraryChanged,
     /// The response to a local meeting question.
     AskMeetingResult {
+        request_id: Uuid,
+        result: Result<String, String>,
+    },
+    AskKnowledgeResult {
         request_id: Uuid,
         result: Result<String, String>,
     },

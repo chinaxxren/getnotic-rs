@@ -21,6 +21,7 @@ use crate::pages::{
     documents::{DocumentFilter, DocumentsPage},
     meetings::MeetingsPage,
     settings::SettingsPage,
+    wiki::WikiPageView,
 };
 use crate::state::{AppData, BackgroundKind, RecordingState, Section};
 use crate::theme::{LbThemeExt as _, metric, ty};
@@ -30,6 +31,8 @@ pub struct Workspace {
     data: Entity<AppData>,
     meetings: Entity<MeetingsPage>,
     documents: Entity<DocumentsPage>,
+    ask: Entity<crate::pages::ask::AskPage>,
+    wiki: Entity<WikiPageView>,
     settings: Entity<SettingsPage>,
     live_transcription: Entity<crate::pages::live_transcription::LiveTranscriptionPage>,
     login: Entity<LoginPage>,
@@ -55,9 +58,12 @@ impl Workspace {
             cx.notify();
         })];
         let documents = cx.new(|cx| DocumentsPage::new(window, cx));
+        let ask = cx.new(|cx| crate::pages::ask::AskPage::new(data.clone(), window, cx));
         Self {
             meetings: cx.new(|cx| MeetingsPage::new(window, cx)),
             documents: documents.clone(),
+            ask,
+            wiki: cx.new(|cx| WikiPageView::new(data.clone(), window, cx)),
             settings: cx.new(|cx| SettingsPage::new(window, documents.clone(), cx)),
             live_transcription: cx.new(|cx| {
                 crate::pages::live_transcription::LiveTranscriptionPage::new(
@@ -123,6 +129,8 @@ impl Workspace {
         match section {
             Section::Meetings => parts(&self.meetings, window, cx),
             Section::Documents => parts(&self.documents, window, cx),
+            Section::Ask => parts(&self.ask, window, cx),
+            Section::Wiki => parts(&self.wiki, window, cx),
             Section::LiveTranscription => parts(&self.live_transcription, window, cx),
             Section::Settings => parts(&self.settings, window, cx),
         }
@@ -517,6 +525,32 @@ impl Workspace {
                                 })),
                         )
                     })
+                    .child(
+                        h_flex().w_full().child(
+                            row(
+                                "sidebar-ask",
+                                Ico::MessageSquare,
+                                e.secondary,
+                                getnotic_i18n::tr("Ask"),
+                                section == Section::Ask,
+                            )
+                            .w_auto()
+                            .on_click(navigate(Section::Ask)),
+                        ),
+                    )
+                    .child(
+                        h_flex().w_full().child(
+                            row(
+                                "sidebar-wiki",
+                                Ico::FileText,
+                                e.secondary,
+                                getnotic_i18n::tr("Knowledge Wiki"),
+                                section == Section::Wiki,
+                            )
+                            .w_auto()
+                            .on_click(navigate(Section::Wiki)),
+                        ),
+                    )
                     .child(
                         h_flex().w_full().child(
                             row(

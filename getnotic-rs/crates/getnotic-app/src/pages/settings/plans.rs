@@ -1,7 +1,6 @@
 //! Think on a ChatGPT or Claude plan (`SubscriptionPlanSetupView.swift`):
-//! the account, the model and the plan's own consent, shown under Settings →
-//! Models. Signing in, approval and the model are separate
-//! steps: a sign-in alone never lets context leave this PC.
+//! the account, shown under Settings → Models. Choosing a plan model in the
+//! Ask composer authorizes its context; signing in alone never sends context.
 //!
 //! Also the OpenRouter provider data policy and the Anthropic API note shown
 //! with the OpenAI-compatible connection (`ModelConnectionsView.swift`).
@@ -9,15 +8,12 @@
 use std::path::PathBuf;
 
 use crate::i18n::h_flex;
-use getnotic_ai::plans::chatgpt::{self, PlanModel, PlanStatus};
 use getnotic_ai::plans::claude::{self, AuthStatus};
 use getnotic_core::settings::{OpenRouterDataPolicy, SubscriptionPlan};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::button::Button;
+use gpui_kit::component::{Sizable as _, WindowExt as _, v_flex};
 use gpui_kit::{
-    App, Context, Div, Entity, FontWeight, ParentElement as _, SharedString, Styled as _, Window,
-    div, px,
+    App, Context, Div, Entity, ParentElement as _, SharedString, Styled as _, Window, div, px,
 };
 
 use super::SettingsPage;
@@ -26,30 +22,19 @@ use crate::theme::{LbThemeExt as _, ty};
 use crate::ui::{self, Ico, settings_row};
 
 /// Claude Code's aliases, which follow the newest model of each family.
-const CLAUDE_CHOICES: [(&str, &str); 5] = [
-    ("", "Claude Code default"),
-    ("fable", "Fable"),
-    ("opus", "Opus"),
-    ("sonnet", "Sonnet"),
-    ("haiku", "Haiku"),
-];
-
 /// What the plan forms know about the accounts. Filled in the background.
 #[derive(Default)]
 pub struct PlansState {
-    chatgpt_loading: bool,
-    chatgpt_status: Option<Result<PlanStatus, String>>,
-    chatgpt_models: Option<Result<Vec<PlanModel>, String>>,
-    signing_in: bool,
-    chatgpt_error: Option<String>,
-    revocation_unconfirmed: bool,
-    show_notice: bool,
     claude_checking: bool,
     claude_checked: bool,
     claude_executable: Option<PathBuf>,
-    claude_version: Option<String>,
     claude_auth: Option<AuthStatus>,
     claude_error: Option<String>,
+    codex_checking: bool,
+    codex_checked: bool,
+    codex_executable: Option<PathBuf>,
+    codex_auth: Option<Result<getnotic_ai::plans::codex::AuthStatus, String>>,
+    codex_error: Option<String>,
 }
 
 fn error_text(err: &anyhow::Error) -> String {
@@ -57,115 +42,157 @@ fn error_text(err: &anyhow::Error) -> String {
 }
 
 impl SettingsPage {
-    // ------------------------------------------------------------ ChatGPT
+    pub(super) fn codex_form(&mut self, for_ask: bool, cx: &mut Context<Self>) -> Div {
+        if !self.models.plans.codex_checked {
+            self.check_codex(cx);
+        }
+        let page = cx.entity();
+        let plans = &self.models.plans;
+        let lb = cx.lb().clone();
+        let provider = getnotic_ai::plans::codex::provider();
+        let mut body = v_flex().gap(px(10.)).child(settings_row::help(
+            getnotic_i18n::tr(
+                "Runs your installed Codex CLI. GetNotic never reads or stores your Codex sign-in.",
+            ),
+            cx,
+        ));
+        let status = if plans.codex_checking {
+            settings_row::help(getnotic_i18n::tr("Checking Codex CLI…"), cx)
+        } else if plans.codex_executable.is_none() {
+            warning(
+                getnotic_i18n::tr("Codex CLI isn't installed on this PC."),
+                cx,
+            )
+        } else if plans
+            .codex_auth
+            .as_ref()
+            .is_some_and(|status| status.as_ref().is_ok_and(|s| s.logged_in))
+        {
+            h_flex()
+                .gap(px(8.))
+                .items_center()
+                .child(ui::icon(Ico::CircleCheck, px(14.), lb.success_text))
+                .child(
+                    div()
+                        .text_size(ty::BODY)
+                        .text_color(lb.text)
+                        .child(getnotic_i18n::tr("Signed in to Codex CLI")),
+                )
+        } else {
+            warning(
+                getnotic_i18n::tr("Codex CLI isn't signed in. Run codex login in a terminal."),
+                cx,
+            )
+        };
+        body = body.child(labelled(getnotic_i18n::tr("Account"), status, cx));
+        if let Some(executable) = &plans.codex_executable {
+            body = body.child(settings_row::help(executable.display().to_string(), cx));
+        }
+        if !for_ask {
+            let settings = self.data.read(cx).settings.clone();
+            let selected = if settings.codex_model.trim().is_empty() {
+                getnotic_ai::plans::codex::provider()
+                    .map(|provider| provider.model)
+                    .unwrap_or_default()
+            } else {
+                settings.codex_model.clone()
+            };
+            let mut choices = getnotic_ai::plans::codex::models()
+                .map(|models| {
+                    models
+                        .iter()
+                        .map(|model| (model.slug.clone(), model.display_name.clone()))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if !selected.is_empty() && !choices.iter().any(|(model, _)| model == &selected) {
+                choices.push((selected.clone(), selected.clone()));
+            }
+            let current_name = choices
+                .iter()
+                .find(|(model, _)| model == &selected)
+                .map(|(_, name)| name.clone())
+                .unwrap_or_else(|| getnotic_i18n::tr("Codex CLI default").to_string());
+            let model_ids = choices
+                .iter()
+                .map(|(model, _)| model.clone())
+                .collect::<Vec<_>>();
+            let model_data = self.data.clone();
+            body = body.child(labelled(
+                getnotic_i18n::tr("Model"),
+                settings_row::picker(
+                    "settings-codex-think-model",
+                    current_name,
+                    choices
+                        .iter()
+                        .map(|(model, name)| (SharedString::from(name.clone()), model == &selected))
+                        .collect(),
+                    move |index, _, cx| {
+                        if let Some(selected) = model_ids.get(index).cloned() {
+                            model_data.update(cx, |data, cx| {
+                                data.update_settings(|settings| settings.codex_model = selected, cx)
+                            });
+                        }
+                    },
+                ),
+                cx,
+            ));
+        }
+        match provider {
+            Ok(provider) => {
+                if let Some(url) = provider.base_url.filter(|url| !url.trim().is_empty()) {
+                    body = body.child(
+                        div()
+                            .min_w_0()
+                            .text_size(ty::BODY)
+                            .text_color(lb.text_secondary)
+                            .child(url),
+                    );
+                }
+            }
+            Err(error) => body = body.child(warning(error.to_string(), cx)),
+        }
+        if let Some(Err(error)) = &plans.codex_auth {
+            body = body.child(warning(error.clone(), cx));
+        }
+        if let Some(error) = &plans.codex_error {
+            body = body.child(warning(error.clone(), cx));
+        }
+        body.child(
+            h_flex().child(
+                Button::new("settings-codex-check")
+                    .outline()
+                    .small()
+                    .label(getnotic_i18n::tr("Check again"))
+                    .on_click(move |_, _, cx| page.update(cx, |page, cx| page.check_codex(cx))),
+            ),
+        )
+    }
 
-    fn load_chatgpt(&mut self, refresh_models: bool, cx: &mut Context<Self>) {
-        let plans = &mut self.models.plans;
-        if plans.chatgpt_loading {
+    fn check_codex(&mut self, cx: &mut Context<Self>) {
+        if self.models.plans.codex_checking {
             return;
         }
-        plans.chatgpt_loading = true;
+        self.models.plans.codex_checking = true;
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            let (status, models) = smol::unblock(move || {
-                let account = chatgpt::shared();
-                let status = account.status();
-                let models = match &status {
-                    Ok(status) if status.allows_plan_usage() => {
-                        Some(account.models(refresh_models).map_err(|e| error_text(&e)))
-                    }
-                    _ => None,
+            let (executable, auth) = smol::unblock(|| {
+                let executable = getnotic_ai::plans::codex::locate();
+                let auth = match executable.as_deref() {
+                    Some(executable) => Some(
+                        getnotic_ai::plans::codex::auth_status(executable)
+                            .map_err(|err| error_text(&err)),
+                    ),
+                    None => None,
                 };
-                (status.map_err(|e| error_text(&e)), models)
+                (executable, auth)
             })
             .await;
             let _ = this.update(cx, |this, cx| {
-                let plans = &mut this.models.plans;
-                plans.chatgpt_loading = false;
-                plans.chatgpt_status = Some(status);
-                plans.chatgpt_models = models;
-                this.choose_first_chatgpt_model(cx);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// A signed-in account with no model chosen gets its first model.
-    fn choose_first_chatgpt_model(&mut self, cx: &mut Context<Self>) {
-        let first = match &self.models.plans.chatgpt_models {
-            Some(Ok(models)) => models.first().map(|m| m.slug.clone()),
-            _ => None,
-        };
-        if let Some(first) = first
-            && self
-                .data
-                .read(cx)
-                .settings
-                .chatgpt_plan_model
-                .trim()
-                .is_empty()
-        {
-            self.update_settings(|s| s.chatgpt_plan_model = first, cx);
-        }
-    }
-
-    fn sign_in(&mut self, new_registration: bool, cx: &mut Context<Self>) {
-        let plans = &mut self.models.plans;
-        plans.chatgpt_error = None;
-        plans.revocation_unconfirmed = false;
-        plans.signing_in = true;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || {
-                let account = chatgpt::shared();
-                if new_registration {
-                    account.forget_registration();
-                }
-                account.sign_in(new_registration, &|url| getnotic_platform::open_url(url))
-            })
-            .await;
-            let _ = this.update(cx, |this, cx| {
-                let acknowledged = this.data.read(cx).settings.chatgpt_plan_notice_acknowledged;
-                let plans = &mut this.models.plans;
-                plans.signing_in = false;
-                match result {
-                    Ok(status) => {
-                        plans.show_notice = status.allows_plan_usage() && !acknowledged;
-                    }
-                    Err(err) => {
-                        if !matches!(
-                            getnotic_ai::plans::plan_error(&err),
-                            Some(getnotic_ai::plans::PlanError::SignInCancelled)
-                        ) {
-                            plans.chatgpt_error = Some(error_text(&err));
-                        }
-                    }
-                }
-                this.load_chatgpt(true, cx);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn cancel_sign_in(&mut self, cx: &mut Context<Self>) {
-        chatgpt::shared().cancel_sign_in();
-        cx.notify();
-    }
-
-    fn sign_out(&mut self, cx: &mut Context<Self>) {
-        let plans = &mut self.models.plans;
-        plans.chatgpt_error = None;
-        plans.signing_in = true;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let confirmed = smol::unblock(|| chatgpt::shared().sign_out()).await;
-            let _ = this.update(cx, |this, cx| {
-                let plans = &mut this.models.plans;
-                plans.signing_in = false;
-                plans.revocation_unconfirmed = !confirmed;
-                plans.chatgpt_models = None;
-                this.load_chatgpt(false, cx);
+                this.models.plans.codex_checking = false;
+                this.models.plans.codex_checked = true;
+                this.models.plans.codex_executable = executable;
+                this.models.plans.codex_auth = auth;
                 cx.notify();
             });
         })
@@ -183,13 +210,12 @@ impl SettingsPage {
         plans.claude_error = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let (executable, version, auth) = smol::unblock(move || {
+            let (executable, auth) = smol::unblock(move || {
                 let Some(executable) = claude::locate(refresh) else {
-                    return (None, None, None);
+                    return (None, None);
                 };
-                let version = claude::version(&executable);
                 let auth = claude::auth_status(&executable).map_err(|e| error_text(&e));
-                (Some(executable), version, Some(auth))
+                (Some(executable), Some(auth))
             })
             .await;
             let _ = this.update(cx, |this, cx| {
@@ -197,7 +223,6 @@ impl SettingsPage {
                 plans.claude_checking = false;
                 plans.claude_checked = true;
                 plans.claude_executable = executable;
-                plans.claude_version = version;
                 match auth {
                     Some(Ok(auth)) => plans.claude_auth = Some(auth),
                     Some(Err(err)) => {
@@ -214,319 +239,17 @@ impl SettingsPage {
 
     // -------------------------------------------------------------- forms
 
-    /// The account, model and consent rows for one plan.
+    /// The account details for one plan.
     pub(super) fn plan_form(&mut self, plan: SubscriptionPlan, cx: &mut Context<Self>) -> Div {
         match plan {
-            SubscriptionPlan::ChatGpt => {
-                if self.models.plans.chatgpt_status.is_none() {
-                    self.load_chatgpt(false, cx);
-                }
-            }
             SubscriptionPlan::Claude => {
                 if !self.models.plans.claude_checked {
                     self.check_claude(false, cx);
                 }
             }
         }
-        let account = match plan {
-            SubscriptionPlan::ChatGpt => self.chatgpt_account(cx),
-            SubscriptionPlan::Claude => self.claude_account(cx),
-        };
-        v_flex()
-            .w_full()
-            .gap(px(14.))
-            .child(account)
-            .child(plan_consent(self.data.clone(), plan, cx))
-    }
-
-    fn chatgpt_account(&mut self, cx: &mut Context<Self>) -> Div {
-        let lb = cx.lb().clone();
-        let page = cx.entity();
-        let plans = &self.models.plans;
-        let signing_in = plans.signing_in;
-        let mut body = v_flex().gap(px(10.));
-        match &plans.chatgpt_status {
-            None => {
-                body = body.child(settings_row::help(getnotic_i18n::tr("Loading models…"), cx));
-            }
-            Some(Err(err)) => {
-                body = body.child(warning(err.clone(), cx));
-            }
-            Some(Ok(PlanStatus::SignedOut { previous_email })) => {
-                let sign_in = page.clone();
-                let cancel = page.clone();
-                let other = page.clone();
-                body = body
-                    .child(settings_row::help(
-                        getnotic_i18n::tr("Use your ChatGPT plan for Think instead of an API key."),
-                        cx,
-                    ))
-                    .child(
-                        h_flex()
-                            .gap(px(12.))
-                            .items_center()
-                            .child(
-                                Button::new("settings-chatgpt-sign-in")
-                                    .primary()
-                                    .small()
-                                    .label(if signing_in {
-                                        getnotic_i18n::tr("Waiting for your browser…")
-                                    } else {
-                                        getnotic_i18n::tr("Continue with ChatGPT")
-                                    })
-                                    .disabled(signing_in)
-                                    .on_click(move |_, _, cx| {
-                                        sign_in.update(cx, |page, cx| page.sign_in(false, cx))
-                                    }),
-                            )
-                            .when(signing_in, |this| {
-                                this.child(
-                                    Button::new("settings-chatgpt-cancel")
-                                        .outline()
-                                        .small()
-                                        .label(getnotic_i18n::tr("Cancel"))
-                                        .on_click(move |_, _, cx| {
-                                            cancel.update(cx, |page, cx| page.cancel_sign_in(cx))
-                                        }),
-                                )
-                            })
-                            .when(!signing_in && previous_email.is_some(), |this| {
-                                this.child(settings_row::link_button(
-                                    "settings-chatgpt-other-account",
-                                    getnotic_i18n::tr("Use a different account"),
-                                    move |_, cx| {
-                                        other.update(cx, |page, cx| page.sign_in(true, cx))
-                                    },
-                                    cx,
-                                ))
-                            }),
-                    );
-                if signing_in {
-                    body = body.child(settings_row::help(
-                        getnotic_i18n::tr("Finish signing in in your browser, then return here."),
-                        cx,
-                    ));
-                } else if let Some(email) = previous_email {
-                    body = body.child(settings_row::help(
-                        getnotic_i18n::format(
-                            "Last signed in as {email}.",
-                            &[("email", email.clone())],
-                        ),
-                        cx,
-                    ));
-                }
-            }
-            Some(Ok(PlanStatus::SignedIn { email, plan_usage })) => {
-                let sign_out = page.clone();
-                let account = email
-                    .clone()
-                    .unwrap_or_else(|| getnotic_i18n::tr("Signed in").to_string());
-                body = body.child(labelled(
-                    getnotic_i18n::tr("Account"),
-                    h_flex()
-                        .gap(px(8.))
-                        .items_center()
-                        .child(ui::icon(Ico::CircleCheck, px(14.), lb.success_text))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(ty::BODY)
-                                .text_color(lb.text)
-                                .child(account),
-                        )
-                        .child(settings_row::link_button(
-                            "settings-chatgpt-sign-out",
-                            getnotic_i18n::tr("Sign out"),
-                            move |_, cx| sign_out.update(cx, |page, cx| page.sign_out(cx)),
-                            cx,
-                        )),
-                    cx,
-                ));
-                if *plan_usage {
-                    body = body
-                        .child(labelled(
-                            getnotic_i18n::tr("Model"),
-                            self.chatgpt_model_picker(cx),
-                            cx,
-                        ))
-                        .child(labelled(
-                            getnotic_i18n::tr("Usage"),
-                            h_flex()
-                                .gap(px(6.))
-                                .items_center()
-                                .child(
-                                    div()
-                                        .text_size(ty::BODY)
-                                        .text_color(lb.text)
-                                        .child(getnotic_i18n::tr("Using ChatGPT plan")),
-                                )
-                                .child(div().text_color(lb.text_secondary).child("·"))
-                                .child(manage_usage(
-                                    "settings-chatgpt-usage",
-                                    SubscriptionPlan::ChatGpt,
-                                    cx,
-                                )),
-                            cx,
-                        ));
-                } else {
-                    let allow = page.clone();
-                    body = body.child(labelled(
-                        getnotic_i18n::tr("Usage"),
-                        v_flex()
-                            .gap(px(8.))
-                            .child(warning(
-                                getnotic_i18n::tr(
-                                    "This sign-in doesn't allow requests on your plan.",
-                                ),
-                                cx,
-                            ))
-                            .child(
-                                h_flex().child(
-                                    Button::new("settings-chatgpt-allow-usage")
-                                        .outline()
-                                        .small()
-                                        .label(if signing_in {
-                                            getnotic_i18n::tr("Waiting for your browser…")
-                                        } else {
-                                            getnotic_i18n::tr("Allow plan usage…")
-                                        })
-                                        .disabled(signing_in)
-                                        .on_click(move |_, _, cx| {
-                                            allow.update(cx, |page, cx| page.sign_in(false, cx))
-                                        }),
-                                ),
-                            ),
-                        cx,
-                    ));
-                }
-            }
-        }
-        let plans = &self.models.plans;
-        if let Some(error) = &plans.chatgpt_error {
-            body = body.child(warning(error.clone(), cx));
-        }
-        if plans.revocation_unconfirmed {
-            body = body.child(settings_row::help(
-                getnotic_i18n::tr("Signed out here, but OpenAI didn't confirm it. You can also disconnect GetNotic in ChatGPT settings."),
-                cx,
-            ));
-        }
-        if plans.show_notice {
-            let data = self.data.clone();
-            let dismiss = page.clone();
-            body = body.child(
-                v_flex()
-                    .gap(px(8.))
-                    .p(px(12.))
-                    .rounded(px(8.))
-                    .bg(lb.chip_fill)
-                    .child(
-                        div()
-                            .text_size(ty::BODY)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(lb.text)
-                            .child(getnotic_i18n::tr("You're using your ChatGPT plan")),
-                    )
-                    .child(settings_row::help(
-                        getnotic_i18n::tr("Eligible requests from GetNotic now use your ChatGPT plan. Manage usage and app access in ChatGPT settings. GetNotic has no charges of its own."),
-                        cx,
-                    ))
-                    .child(
-                        h_flex()
-                            .gap(px(12.))
-                            .items_center()
-                            .child(
-                                Button::new("settings-chatgpt-notice")
-                                    .outline()
-                                    .small()
-                                    .label(getnotic_i18n::tr("Got it"))
-                                    .on_click(move |_, _, cx| {
-                                        data.update(cx, |data, cx| {
-                                            data.update_settings(
-                                                |s| s.chatgpt_plan_notice_acknowledged = true,
-                                                cx,
-                                            )
-                                        });
-                                        dismiss.update(cx, |page, cx| {
-                                            page.models.plans.show_notice = false;
-                                            cx.notify();
-                                        });
-                                    }),
-                            )
-                            .child(manage_usage("settings-chatgpt-notice-usage", SubscriptionPlan::ChatGpt, cx)),
-                    ),
-            );
-        }
-        body
-    }
-
-    fn chatgpt_model_picker(&mut self, cx: &mut Context<Self>) -> Div {
-        let selection = self.data.read(cx).settings.chatgpt_plan_model.clone();
-        let page = cx.entity();
-        let plans = &self.models.plans;
-        let mut models: Vec<(String, String)> = match &plans.chatgpt_models {
-            Some(Ok(models)) => models
-                .iter()
-                .map(|m| (m.slug.clone(), m.display_name.clone()))
-                .collect(),
-            _ => Vec::new(),
-        };
-        // A saved model the list no longer offers stays visible instead of
-        // silently changing.
-        if !selection.is_empty() && !models.iter().any(|(slug, _)| *slug == selection) {
-            models.push((selection.clone(), selection.clone()));
-        }
-        let current: SharedString = models
-            .iter()
-            .find(|(slug, _)| *slug == selection)
-            .map(|(_, name)| SharedString::from(name.clone()))
-            .unwrap_or_else(|| {
-                if plans.chatgpt_loading {
-                    getnotic_i18n::tr("Loading models…").into()
-                } else {
-                    getnotic_i18n::tr("Choose a model").into()
-                }
-            });
-        let data = self.data.clone();
-        let slugs: Vec<String> = models.iter().map(|(slug, _)| slug.clone()).collect();
-        let mut row = h_flex()
-            .gap(px(8.))
-            .items_center()
-            .child(settings_row::picker(
-                "settings-chatgpt-model",
-                current,
-                models
-                    .iter()
-                    .map(|(slug, name)| (SharedString::from(name.clone()), *slug == selection))
-                    .collect(),
-                move |index, _, cx| {
-                    if let Some(slug) = slugs.get(index).cloned() {
-                        data.update(cx, |data, cx| {
-                            data.update_settings(|s| s.chatgpt_plan_model = slug, cx)
-                        });
-                    }
-                },
-            ));
-        let problem = match &plans.chatgpt_models {
-            Some(Err(_)) => Some(getnotic_i18n::tr("Couldn't load your plan's models.")),
-            Some(Ok(models)) if models.is_empty() => {
-                Some(getnotic_i18n::tr("Your plan offered no models."))
-            }
-            _ => None,
-        };
-        if let Some(problem) = problem {
-            row = row
-                .child(settings_row::help(problem, cx))
-                .child(settings_row::link_button(
-                    "settings-chatgpt-models-retry",
-                    getnotic_i18n::tr("Try again"),
-                    move |_, cx| page.update(cx, |page, cx| page.load_chatgpt(true, cx)),
-                    cx,
-                ));
-        }
-        row
+        let account = self.claude_account(cx);
+        v_flex().w_full().gap(px(14.)).child(account)
     }
 
     fn claude_account(&mut self, cx: &mut Context<Self>) -> Div {
@@ -541,99 +264,27 @@ impl SettingsPage {
                 .on_click(move |_, _, cx| page.update(cx, |page, cx| page.check_claude(true, cx)))
         };
         let status: Div = if plans.claude_checking || !plans.claude_checked {
+            settings_row::help(getnotic_i18n::tr("Looking for Claude Code…"), cx)
+        } else if plans.claude_executable.is_none() {
+            warning(
+                getnotic_i18n::tr("Claude Code isn't installed on this PC."),
+                cx,
+            )
+        } else if plans
+            .claude_auth
+            .as_ref()
+            .is_some_and(|status| status.logged_in)
+        {
             h_flex()
                 .gap(px(8.))
                 .items_center()
-                .child(settings_row::help(
-                    getnotic_i18n::tr("Looking for Claude Code…"),
-                    cx,
-                ))
-        } else if plans.claude_executable.is_none() {
-            v_flex()
-                .gap(px(8.))
-                .child(warning(
-                    getnotic_i18n::tr("Claude Code isn't installed on this PC."),
-                    cx,
-                ))
+                .child(ui::icon(Ico::CircleCheck, px(14.), lb.success_text))
                 .child(
-                    h_flex()
-                        .gap(px(12.))
-                        .items_center()
-                        .child(settings_row::link_button(
-                            "settings-claude-install",
-                            getnotic_i18n::tr("How to install Claude Code"),
-                            |_, _| {
-                                let _ = getnotic_platform::open_url(claude::SETUP_URL);
-                            },
-                            cx,
-                        ))
-                        .child(check_again("settings-claude-check", page.clone())),
-                )
-        } else if let Some(auth) = plans.claude_auth.as_ref().filter(|a| a.logged_in) {
-            let mut parts: Vec<String> = Vec::new();
-            if let Some(email) = &auth.email {
-                parts.push(email.clone());
-            }
-            if let Some(plan) = auth.plan_name() {
-                parts.push(getnotic_i18n::format("{plan} plan", &[("plan", plan)]));
-            }
-            let signed_in = if parts.is_empty() {
-                getnotic_i18n::tr("Signed in").to_string()
-            } else {
-                parts.join(" · ")
-            };
-            let mut column = v_flex().gap(px(6.)).child(
-                h_flex()
-                    .gap(px(8.))
-                    .items_center()
-                    .child(ui::icon(Ico::CircleCheck, px(14.), lb.success_text))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(ty::BODY)
-                            .text_color(lb.text)
-                            .child(signed_in),
-                    )
-                    .child(manage_usage(
-                        "settings-claude-usage",
-                        SubscriptionPlan::Claude,
-                        cx,
-                    )),
-            );
-            let detail: Vec<String> = [
-                plans
-                    .claude_executable
-                    .as_ref()
-                    .map(|p| p.display().to_string()),
-                plans.claude_version.clone(),
-            ]
-            .into_iter()
-            .flatten()
-            .collect();
-            if !detail.is_empty() {
-                column = column.child(
                     div()
-                        .text_size(ty::CAPTION)
-                        .text_color(lb.text_secondary)
-                        .truncate()
-                        .child(detail.join(" · ")),
-                );
-            }
-            if !auth.uses_subscription() {
-                column = column.child(warning(
-                    getnotic_i18n::format(
-                        "Claude Code signs in with {method} rather than a Claude plan, so requests are billed that way.",
-                        &[(
-                            "method",
-                            auth.auth_method.clone().unwrap_or_else(|| "?".into()),
-                        )],
-                    ),
-                    cx,
-                ));
-            }
-            column
+                        .text_size(ty::BODY)
+                        .text_color(lb.text)
+                        .child(getnotic_i18n::tr("Signed in to Claude Code")),
+                )
         } else {
             v_flex()
                 .gap(px(8.))
@@ -642,7 +293,6 @@ impl SettingsPage {
                     getnotic_i18n::tr("Run claude in a terminal and sign in with your Claude account. Then check again."),
                     cx,
                 ))
-                .child(h_flex().child(check_again("settings-claude-recheck", page.clone())))
         };
         let mut body = v_flex()
             .gap(px(10.))
@@ -651,113 +301,25 @@ impl SettingsPage {
                 cx,
             ))
             .child(labelled(getnotic_i18n::tr("Account"), status, cx));
-        if plans.claude_auth.as_ref().is_some_and(|a| a.logged_in) {
-            body = body.child(labelled(
-                getnotic_i18n::tr("Model"),
-                self.claude_model_picker(cx),
-                cx,
-            ));
+        if let Some(executable) = &plans.claude_executable {
+            body = body.child(settings_row::help(executable.display().to_string(), cx));
         }
         if let Some(error) = &self.models.plans.claude_error {
             body = body.child(warning(error.clone(), cx));
         }
-        body
-    }
-
-    fn claude_model_picker(&self, cx: &mut Context<Self>) -> Div {
-        let selection = self
-            .data
-            .read(cx)
-            .settings
-            .claude_plan_model
-            .trim()
-            .to_string();
-        let mut choices: Vec<(String, String)> = CLAUDE_CHOICES
-            .iter()
-            .map(|(slug, name)| {
-                let name = if slug.is_empty() {
-                    getnotic_i18n::tr(name).to_string()
-                } else {
-                    name.to_string()
-                };
-                (slug.to_string(), name)
-            })
-            .collect();
-        if !choices.iter().any(|(slug, _)| *slug == selection) {
-            choices.push((selection.clone(), selection.clone()));
+        let mut actions = h_flex().gap(px(12.)).items_center();
+        if plans.claude_checked && plans.claude_executable.is_none() {
+            actions = actions.child(settings_row::link_button(
+                "settings-claude-install",
+                getnotic_i18n::tr("How to install Claude Code"),
+                |_, _| {
+                    let _ = getnotic_platform::open_url(claude::SETUP_URL);
+                },
+                cx,
+            ));
         }
-        let current = choices
-            .iter()
-            .find(|(slug, _)| *slug == selection)
-            .map(|(_, name)| name.clone())
-            .unwrap_or_default();
-        let data = self.data.clone();
-        let slugs: Vec<String> = choices.iter().map(|(slug, _)| slug.clone()).collect();
-        h_flex().child(settings_row::picker(
-            "settings-claude-model",
-            current,
-            choices
-                .iter()
-                .map(|(slug, name)| (SharedString::from(name.clone()), *slug == selection))
-                .collect(),
-            move |index, _, cx| {
-                if let Some(slug) = slugs.get(index).cloned() {
-                    data.update(cx, |data, cx| {
-                        data.update_settings(|s| s.claude_plan_model = slug, cx)
-                    });
-                }
-            },
-        ))
+        body.child(actions.child(check_again("settings-claude-check", page)))
     }
-}
-
-/// "Allow sending context to OpenAI with my ChatGPT plan" and what it means.
-fn plan_consent(data: Entity<AppData>, plan: SubscriptionPlan, cx: &App) -> Div {
-    let lb = cx.lb();
-    let approved = plan.is_approved(&data.read(cx).settings);
-    let provider = plan.provider_name().to_string();
-    let title = getnotic_i18n::tr(plan.title()).to_string();
-    v_flex()
-        .gap(px(8.))
-        .p(px(12.))
-        .rounded(px(8.))
-        .bg(lb.status_fill(lb.attention))
-        .border_1()
-        .border_color(lb.status_stroke(lb.attention))
-        .child(
-            h_flex()
-                .gap(px(10.))
-                .items_center()
-                .child(ui::icon(Ico::Network, px(14.), lb.attention_text))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(ty::BODY)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(lb.text)
-                        .child(crate::ui::text::paragraph(getnotic_i18n::format(
-                            "Allow sending context to {provider} with my {plan}",
-                            &[("provider", provider.clone()), ("plan", title)],
-                        ))),
-                )
-                .child(settings_row::switch(
-                    SharedString::from(format!("settings-plan-consent-{}", plan.consent_key())),
-                    approved,
-                    move |on, _, cx| {
-                        data.update(cx, |data, cx| {
-                            data.update_settings(|s| plan.set_approved(s, on), cx)
-                        })
-                    },
-                )),
-        )
-        .child(settings_row::help(
-            getnotic_i18n::format(
-                "Think may send meeting transcripts and dictation requests to {provider} when you use those features. Scheduled daily summaries also run there without a prompt each time. {provider}'s terms for your account apply, and requests count toward your plan's usage limits.",
-                &[("provider", provider)],
-            ),
-            cx,
-        ))
 }
 
 fn labelled(title: &'static str, content: impl gpui_kit::IntoElement, cx: &App) -> Div {
@@ -789,17 +351,6 @@ fn warning(text: impl Into<SharedString>, cx: &App) -> Div {
                 .text_color(lb.attention_text)
                 .child(crate::ui::text::paragraph(text)),
         )
-}
-
-fn manage_usage(id: &'static str, plan: SubscriptionPlan, cx: &App) -> gpui_kit::Stateful<Div> {
-    settings_row::link_button(
-        id,
-        getnotic_i18n::tr("Manage usage"),
-        move |_, _| {
-            let _ = getnotic_platform::open_url(plan.manage_usage_url());
-        },
-        cx,
-    )
 }
 
 /// OpenRouter's provider data policy, shown with an OpenRouter server URL.

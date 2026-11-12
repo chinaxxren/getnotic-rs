@@ -13,6 +13,7 @@ use anyhow::{Context as _, Result, bail};
 use chrono::{DateTime, Datelike as _, Local, Utc};
 use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension as _};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::ids;
@@ -60,6 +61,62 @@ CREATE TABLE IF NOT EXISTS official_transcripts (
     content TEXT NOT NULL,
     updated_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS knowledge_sources (
+    id TEXT PRIMARY KEY,
+    source_type TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(
+    title, content, source_type UNINDEXED, source_id UNINDEXED,
+    tokenize='unicode61 remove_diacritics 2'
+);
+CREATE TABLE IF NOT EXISTS wiki_pages (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS wiki_sources (
+    page_id TEXT NOT NULL,
+    source_type TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    excerpt TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (page_id, source_type, source_id),
+    FOREIGN KEY (page_id) REFERENCES wiki_pages(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS ask_sessions (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ask_messages (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    citations TEXT NOT NULL DEFAULT '[]',
+    created_at REAL NOT NULL,
+    FOREIGN KEY (session_id) REFERENCES ask_sessions(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_ask_messages_session ON ask_messages(session_id, created_at);
+CREATE TABLE IF NOT EXISTS ask_session_sources (
+    session_id TEXT PRIMARY KEY REFERENCES ask_sessions(id) ON DELETE CASCADE,
+    source_type TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    UNIQUE(source_type, source_id)
+);
+CREATE TABLE IF NOT EXISTS ask_message_sources (
+    message_id TEXT PRIMARY KEY REFERENCES ask_messages(id) ON DELETE CASCADE,
+    source_type TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    UNIQUE(source_type, source_id, external_id)
+);
 "#;
 
 /// A cheap-to-clone handle on one library root.
@@ -79,6 +136,50 @@ struct Inner {
 pub struct MeetingAudio {
     pub mic: Option<PathBuf>,
     pub system: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct KnowledgeHit {
+    pub source_type: String,
+    pub source_id: String,
+    pub title: String,
+    pub snippet: String,
+    pub content: String,
+    pub rank: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AskSession {
+    pub id: Uuid,
+    pub title: String,
+    pub created_at: f64,
+    pub updated_at: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AskMessage {
+    pub id: Uuid,
+    pub session_id: Uuid,
+    pub role: String,
+    pub content: String,
+    pub citations: Vec<KnowledgeCitation>,
+    pub created_at: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KnowledgeCitation {
+    pub source_type: String,
+    pub source_id: String,
+    pub title: String,
+    pub excerpt: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WikiPage {
+    pub id: Uuid,
+    pub title: String,
+    pub content: String,
+    pub updated_at: f64,
 }
 
 /// Result of resolving a CLI/MCP meeting reference.
@@ -140,6 +241,409 @@ impl Library {
 
     pub fn paths(&self) -> &LibraryPaths {
         &self.inner.paths
+    }
+
+    /// Replaces the searchable projection for one source. Source content stays
+    /// authoritative in its existing library; these rows are rebuildable.
+    pub fn index_knowledge_source(
+        &self,
+        source_type: &str,
+        source_id: &str,
+        title: &str,
+        content: &str,
+    ) -> Result<()> {
+        if self.is_read_only() {
+            bail!("the library is open read-only");
+        }
+        let key = format!("{source_type}:{source_id}");
+        let now = crate::time::to_epoch(Utc::now());
+        self.with_db(|db| {
+            let tx = db.unchecked_transaction()?;
+            tx.execute("DELETE FROM knowledge_fts WHERE source_type = ?1 AND source_id = ?2", rusqlite::params![source_type, source_id])?;
+            tx.execute("INSERT INTO knowledge_sources(id, source_type, source_id, title, content, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(id) DO UPDATE SET title=excluded.title, content=excluded.content, updated_at=excluded.updated_at", rusqlite::params![key, source_type, source_id, title, content, now])?;
+            if !title.trim().is_empty() || !content.trim().is_empty() {
+                tx.execute("INSERT INTO knowledge_fts(title, content, source_type, source_id) VALUES (?1, ?2, ?3, ?4)", rusqlite::params![title, content, source_type, source_id])?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    pub fn remove_knowledge_source(&self, source_type: &str, source_id: &str) -> Result<()> {
+        if self.is_read_only() {
+            bail!("the library is open read-only");
+        }
+        self.with_db(|db| {
+            let tx = db.unchecked_transaction()?;
+            tx.execute(
+                "DELETE FROM knowledge_fts WHERE source_type = ?1 AND source_id = ?2",
+                rusqlite::params![source_type, source_id],
+            )?;
+            tx.execute(
+                "DELETE FROM knowledge_sources WHERE source_type = ?1 AND source_id = ?2",
+                rusqlite::params![source_type, source_id],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    pub fn remove_missing_knowledge_sources(
+        &self,
+        source_type: &str,
+        live_ids: &[String],
+    ) -> Result<()> {
+        if self.is_read_only() {
+            bail!("the library is open read-only");
+        }
+        self.with_db(|db| {
+            let tx = db.unchecked_transaction()?;
+            let mut statement =
+                tx.prepare("SELECT source_id FROM knowledge_sources WHERE source_type = ?1")?;
+            let stale = statement
+                .query_map([source_type], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .into_iter()
+                .filter(|id| !live_ids.contains(id))
+                .collect::<Vec<_>>();
+            drop(statement);
+            for id in stale {
+                tx.execute(
+                    "DELETE FROM knowledge_fts WHERE source_type = ?1 AND source_id = ?2",
+                    rusqlite::params![source_type, id],
+                )?;
+                tx.execute(
+                    "DELETE FROM knowledge_sources WHERE source_type = ?1 AND source_id = ?2",
+                    rusqlite::params![source_type, id],
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    pub fn search_knowledge(&self, query: &str, limit: usize) -> Result<Vec<KnowledgeHit>> {
+        if query.trim().is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        for mode in [crate::search::MatchMode::All, crate::search::MatchMode::Any] {
+            let Some(expression) = crate::search::fts_query(query, mode) else {
+                continue;
+            };
+            let hits = self.with_db(|db| {
+                let mut statement = db.prepare("SELECT f.source_type, f.source_id, s.title, snippet(knowledge_fts, 1, '«', '»', '…', 16), s.content, bm25(knowledge_fts) FROM knowledge_fts AS f JOIN knowledge_sources AS s ON s.source_type=f.source_type AND s.source_id=f.source_id WHERE knowledge_fts MATCH ?1 ORDER BY bm25(knowledge_fts) LIMIT ?2")?;
+                let rows = statement.query_map(rusqlite::params![expression, limit as i64], |row| Ok(KnowledgeHit {
+                    source_type: row.get(0)?, source_id: row.get(1)?, title: row.get(2)?, snippet: row.get(3)?, content: row.get(4)?, rank: row.get(5)?,
+                }))?;
+                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            })?;
+            if !hits.is_empty() {
+                return Ok(hits);
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    pub fn create_ask_session(&self, title: &str) -> Result<AskSession> {
+        if self.is_read_only() {
+            bail!("the library is open read-only");
+        }
+        let id = Uuid::new_v4();
+        let now = crate::time::to_epoch(Utc::now());
+        let title = if title.trim().is_empty() {
+            "New conversation"
+        } else {
+            title.trim()
+        };
+        self.with_db(|db| {
+            db.execute("INSERT INTO ask_sessions(id, title, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)", rusqlite::params![id.to_string(), title, now])?;
+            Ok(AskSession { id, title: title.to_string(), created_at: now, updated_at: now })
+        })
+    }
+
+    pub fn list_ask_sessions(&self, limit: usize) -> Result<Vec<AskSession>> {
+        self.with_db(|db| {
+            let mut statement = db.prepare("SELECT id, title, created_at, updated_at FROM ask_sessions ORDER BY updated_at DESC LIMIT ?1")?;
+            let rows = statement.query_map([limit as i64], |row| {
+                let id: String = row.get(0)?;
+                Ok((id, row.get::<_, String>(1)?, row.get::<_, f64>(2)?, row.get::<_, f64>(3)?))
+            })?;
+            rows.map(|row| {
+                let (id, title, created_at, updated_at) = row?;
+                Ok(AskSession { id: Uuid::parse_str(&id).map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e)))?, title, created_at, updated_at })
+            }).collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+        })
+    }
+
+    pub fn ask_session_for_source(
+        &self,
+        source_type: &str,
+        source_id: &str,
+    ) -> Result<Option<AskSession>> {
+        self.with_db(|db| {
+            Ok(db
+                .query_row(
+                    "SELECT s.id, s.title, s.created_at, s.updated_at FROM ask_sessions s \
+                 JOIN ask_session_sources source ON source.session_id = s.id \
+                 WHERE source.source_type = ?1 AND source.source_id = ?2",
+                    rusqlite::params![source_type, source_id],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, f64>(2)?,
+                            row.get::<_, f64>(3)?,
+                        ))
+                    },
+                )
+                .optional()?
+                .map(|(id, title, created_at, updated_at)| {
+                    Uuid::parse_str(&id)
+                        .map(|id| AskSession {
+                            id,
+                            title,
+                            created_at,
+                            updated_at,
+                        })
+                        .map_err(|error| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                0,
+                                rusqlite::types::Type::Text,
+                                Box::new(error),
+                            )
+                        })
+                })
+                .transpose()?)
+        })
+    }
+
+    pub fn get_or_create_ask_session_for_source(
+        &self,
+        source_type: &str,
+        source_id: &str,
+        title: &str,
+    ) -> Result<AskSession> {
+        if let Some(session) = self.ask_session_for_source(source_type, source_id)? {
+            return Ok(session);
+        }
+        if self.is_read_only() {
+            bail!("the library is open read-only");
+        }
+        let session = self.create_ask_session(title)?;
+        self.with_db(|db| {
+            db.execute(
+                "INSERT INTO ask_session_sources(session_id, source_type, source_id) VALUES (?1, ?2, ?3)",
+                rusqlite::params![session.id.to_string(), source_type, source_id],
+            )?;
+            Ok(())
+        })?;
+        Ok(session)
+    }
+
+    pub fn ask_session_source(&self, session_id: Uuid) -> Result<Option<(String, String)>> {
+        self.with_db(|db| {
+            Ok(db
+                .query_row(
+                    "SELECT source_type, source_id FROM ask_session_sources WHERE session_id = ?1",
+                    [session_id.to_string()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?)
+        })
+    }
+
+    pub fn ask_messages(&self, session_id: Uuid) -> Result<Vec<AskMessage>> {
+        self.with_db(|db| {
+            let mut statement = db.prepare("SELECT id, role, content, citations, created_at FROM ask_messages WHERE session_id = ?1 ORDER BY created_at, rowid")?;
+            let rows = statement.query_map([session_id.to_string()], |row| {
+                let id: String = row.get(0)?;
+                let citations: String = row.get(3)?;
+                Ok((id, row.get::<_, String>(1)?, row.get::<_, String>(2)?, citations, row.get::<_, f64>(4)?))
+            })?;
+            rows.map(|row| {
+                let (id, role, content, citations, created_at) = row?;
+                let parse_id = |id: String, column| Uuid::parse_str(&id).map_err(|e| rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, Box::new(e)));
+                Ok(AskMessage { id: parse_id(id, 0)?, session_id, role, content, citations: serde_json::from_str(&citations).unwrap_or_default(), created_at })
+            }).collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+        })
+    }
+
+    pub fn add_ask_message(
+        &self,
+        session_id: Uuid,
+        role: &str,
+        content: &str,
+        citations: &[KnowledgeCitation],
+    ) -> Result<AskMessage> {
+        if self.is_read_only() {
+            bail!("the library is open read-only");
+        }
+        let id = Uuid::new_v4();
+        let now = crate::time::to_epoch(Utc::now());
+        let citations_json = serde_json::to_string(citations)?;
+        self.with_db(|db| {
+            let tx = db.unchecked_transaction()?;
+            tx.execute("INSERT INTO ask_messages(id, session_id, role, content, citations, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", rusqlite::params![id.to_string(), session_id.to_string(), role, content, citations_json, now])?;
+            tx.execute("UPDATE ask_sessions SET updated_at = ?2, title = CASE WHEN title = 'New conversation' AND ?3 = 'user' THEN substr(?4, 1, 80) ELSE title END WHERE id = ?1", rusqlite::params![session_id.to_string(), now, role, content])?;
+            tx.commit()?;
+            Ok(AskMessage { id, session_id, role: role.to_string(), content: content.to_string(), citations: citations.to_vec(), created_at: now })
+        })
+    }
+
+    pub fn upsert_external_ask_message(
+        &self,
+        session_id: Uuid,
+        source_type: &str,
+        source_id: &str,
+        external_id: &str,
+        role: &str,
+        content: &str,
+        created_at: f64,
+    ) -> Result<AskMessage> {
+        if self.is_read_only() {
+            bail!("the library is open read-only");
+        }
+        anyhow::ensure!(
+            matches!(role, "user" | "assistant"),
+            "unsupported Ask AI message role"
+        );
+        let citations = Vec::new();
+        let id = Uuid::new_v4();
+        self.with_db(|db| {
+            let tx = db.unchecked_transaction()?;
+            let existing: Option<String> = tx.query_row(
+                "SELECT message_id FROM ask_message_sources WHERE source_type = ?1 AND source_id = ?2 AND external_id = ?3",
+                rusqlite::params![source_type, source_id, external_id],
+                |row| row.get(0),
+            ).optional()?;
+            let id = if let Some(existing) = existing {
+                tx.execute(
+                    "UPDATE ask_messages SET role = ?2, content = ?3, created_at = ?4 WHERE id = ?1",
+                    rusqlite::params![existing, role, content, created_at],
+                )?;
+                Uuid::parse_str(&existing).map_err(|error| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error)))?
+            } else if let Some((pending_id, pending_at)) = tx.query_row(
+                "SELECT message.id, message.created_at FROM ask_messages message \
+                 LEFT JOIN ask_message_sources source ON source.message_id = message.id \
+                 WHERE message.session_id = ?1 AND message.role = ?2 AND message.content = ?3 \
+                   AND source.message_id IS NULL ORDER BY ABS(message.created_at - ?4), message.rowid LIMIT 1",
+                rusqlite::params![session_id.to_string(), role, content, created_at],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?)),
+            ).optional()? {
+                tx.execute(
+                    "UPDATE ask_messages SET created_at = ?2 WHERE id = ?1",
+                    rusqlite::params![pending_id, pending_at.min(created_at)],
+                )?;
+                tx.execute(
+                    "INSERT INTO ask_message_sources(message_id, source_type, source_id, external_id) VALUES (?1, ?2, ?3, ?4)",
+                    rusqlite::params![pending_id, source_type, source_id, external_id],
+                )?;
+                Uuid::parse_str(&pending_id).map_err(|error| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error)))?
+            } else {
+                tx.execute(
+                    "INSERT INTO ask_messages(id, session_id, role, content, citations, created_at) VALUES (?1, ?2, ?3, ?4, '[]', ?5)",
+                    rusqlite::params![id.to_string(), session_id.to_string(), role, content, created_at],
+                )?;
+                tx.execute(
+                    "INSERT INTO ask_message_sources(message_id, source_type, source_id, external_id) VALUES (?1, ?2, ?3, ?4)",
+                    rusqlite::params![id.to_string(), source_type, source_id, external_id],
+                )?;
+                id
+            };
+            tx.execute(
+                "UPDATE ask_sessions SET updated_at = MAX(updated_at, ?2) WHERE id = ?1",
+                rusqlite::params![session_id.to_string(), created_at],
+            )?;
+            tx.commit()?;
+            Ok(AskMessage { id, session_id, role: role.to_string(), content: content.to_string(), citations, created_at })
+        })
+    }
+
+    pub fn delete_ask_session(&self, id: Uuid) -> Result<()> {
+        if self.is_read_only() {
+            bail!("the library is open read-only");
+        }
+        self.with_db(|db| {
+            db.execute("DELETE FROM ask_sessions WHERE id = ?1", [id.to_string()])?;
+            Ok(())
+        })
+    }
+
+    pub fn rename_ask_session(&self, id: Uuid, title: &str) -> Result<()> {
+        if self.is_read_only() {
+            bail!("the library is open read-only");
+        }
+        let title = title.trim();
+        anyhow::ensure!(!title.is_empty(), "conversation name cannot be empty");
+        anyhow::ensure!(
+            title.chars().count() <= 120,
+            "conversation name is too long"
+        );
+        self.with_db(|db| {
+            let changed = db.execute(
+                "UPDATE ask_sessions SET title = ?2 WHERE id = ?1",
+                rusqlite::params![id.to_string(), title],
+            )?;
+            anyhow::ensure!(changed == 1, "conversation not found");
+            Ok(())
+        })
+    }
+
+    pub fn upsert_wiki_page(
+        &self,
+        id: Option<Uuid>,
+        title: &str,
+        content: &str,
+        citations: &[KnowledgeCitation],
+    ) -> Result<WikiPage> {
+        if self.is_read_only() {
+            bail!("the library is open read-only");
+        }
+        let id = id.unwrap_or_else(Uuid::new_v4);
+        let now = crate::time::to_epoch(Utc::now());
+        self.with_db(|db| {
+            let tx = db.unchecked_transaction()?;
+            let created: f64 = tx.query_row("SELECT created_at FROM wiki_pages WHERE id = ?1", [id.to_string()], |r| r.get(0)).unwrap_or(now);
+            tx.execute("INSERT INTO wiki_pages(id, title, content, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(id) DO UPDATE SET title=excluded.title, content=excluded.content, updated_at=excluded.updated_at", rusqlite::params![id.to_string(), title, content, created, now])?;
+            tx.execute("DELETE FROM wiki_sources WHERE page_id = ?1", [id.to_string()])?;
+            for citation in citations {
+                tx.execute("INSERT OR IGNORE INTO wiki_sources(page_id, source_type, source_id, excerpt) VALUES (?1, ?2, ?3, ?4)", rusqlite::params![id.to_string(), citation.source_type, citation.source_id, citation.excerpt])?;
+            }
+            tx.execute("DELETE FROM knowledge_fts WHERE source_type = 'wiki' AND source_id = ?1", [id.to_string()])?;
+            tx.execute("INSERT INTO knowledge_sources(id, source_type, source_id, title, content, updated_at) VALUES (?1, 'wiki', ?2, ?3, ?4, ?5) ON CONFLICT(id) DO UPDATE SET source_id=excluded.source_id, title=excluded.title, content=excluded.content, updated_at=excluded.updated_at", rusqlite::params![format!("wiki:{id}"), id.to_string(), title, content, now])?;
+            tx.execute("INSERT INTO knowledge_fts(title, content, source_type, source_id) VALUES (?1, ?2, 'wiki', ?3)", rusqlite::params![title, content, id.to_string()])?;
+            tx.commit()?;
+            Ok(WikiPage { id, title: title.to_string(), content: content.to_string(), updated_at: now })
+        })
+    }
+
+    pub fn list_wiki_pages(&self, limit: usize) -> Result<Vec<WikiPage>> {
+        self.with_db(|db| {
+            let mut statement = db.prepare("SELECT id, title, content, updated_at FROM wiki_pages ORDER BY updated_at DESC LIMIT ?1")?;
+            let rows = statement.query_map([limit as i64], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, f64>(3)?)))?;
+            rows.map(|row| { let (id, title, content, updated_at) = row?; Ok(WikiPage { id: Uuid::parse_str(&id).map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e)))?, title, content, updated_at }) }).collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+        })
+    }
+
+    pub fn wiki_page_for_source(
+        &self,
+        source_type: &str,
+        source_id: &str,
+    ) -> Result<Option<WikiPage>> {
+        self.with_db(|db| {
+            Ok(db.query_row(
+                "SELECT p.id, p.title, p.content, p.updated_at FROM wiki_pages p JOIN wiki_sources s ON s.page_id = p.id WHERE s.source_type = ?1 AND s.source_id = ?2 LIMIT 1",
+                rusqlite::params![source_type, source_id],
+                |row| {
+                    let id: String = row.get(0)?;
+                    Ok((id, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, f64>(3)?))
+                },
+            ).optional()?.map(|(id, title, content, updated_at)| {
+                Uuid::parse_str(&id)
+                    .map(|id| WikiPage { id, title, content, updated_at })
+                    .map_err(|error| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error)))
+            }).transpose()?)
+        })
     }
 
     pub fn is_read_only(&self) -> bool {
@@ -1156,6 +1660,76 @@ mod tests {
         assert_eq!(library.list_meetings().unwrap().len(), 1);
         assert!(
             matches!(library.find_meeting("latest").unwrap(), MeetingLookup::Found(m) if m.id == second.id)
+        );
+    }
+
+    #[test]
+    fn knowledge_search_and_ask_history_persist_in_sqlite() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = LibraryPaths::new(dir.path());
+        let library = Library::open(paths.clone()).unwrap();
+        library
+            .index_knowledge_source("note", "n-1", "Wedding plans", "嫁妆预算和婚礼安排")
+            .unwrap();
+        let hits = library.search_knowledge("嫁妆", 5).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].source_id, "n-1");
+
+        let session = library.create_ask_session("").unwrap();
+        let citation = KnowledgeCitation {
+            source_type: "note".into(),
+            source_id: "n-1".into(),
+            title: "Wedding plans".into(),
+            excerpt: "嫁妆预算".into(),
+        };
+        library
+            .add_ask_message(session.id, "user", "嫁妆预算是多少？", &[])
+            .unwrap();
+        library
+            .add_ask_message(
+                session.id,
+                "assistant",
+                "见来源。",
+                std::slice::from_ref(&citation),
+            )
+            .unwrap();
+
+        let reopened = Library::open(paths).unwrap();
+        assert_eq!(
+            reopened.list_ask_sessions(10).unwrap()[0].title,
+            "嫁妆预算是多少？"
+        );
+        let messages = reopened.ask_messages(session.id).unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1].citations, vec![citation.clone()]);
+
+        reopened.rename_ask_session(session.id, "婚礼预算").unwrap();
+        assert_eq!(reopened.list_ask_sessions(10).unwrap()[0].title, "婚礼预算");
+        reopened.delete_ask_session(session.id).unwrap();
+        assert!(reopened.list_ask_sessions(10).unwrap().is_empty());
+
+        let wiki = reopened
+            .upsert_wiki_page(
+                None,
+                "嫁妆预算",
+                "# 嫁妆预算\n\n回答内容",
+                std::slice::from_ref(&citation),
+            )
+            .unwrap();
+        assert_eq!(
+            reopened
+                .wiki_page_for_source("note", "n-1")
+                .unwrap()
+                .unwrap()
+                .id,
+            wiki.id
+        );
+        assert!(
+            reopened
+                .search_knowledge("嫁妆", 5)
+                .unwrap()
+                .iter()
+                .any(|hit| hit.source_type == "wiki")
         );
     }
 }

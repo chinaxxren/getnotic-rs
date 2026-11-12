@@ -1,10 +1,11 @@
-//! On-disk library: one DocxXML file per document plus a small JSON index
-//! (pinned flag, timestamps) under `~/Documents/Quiet.md`.
+//! SQLite-backed document library under `~/Documents/Quiet.md`; assets and
+//! crash-recovery copies remain ordinary files beside the database.
 
 use crate::docxml;
 use crate::model::Document;
 use crate::time::now;
 use anyhow::{Context, Result};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Write;
@@ -140,7 +141,7 @@ impl PageWidth {
     }
 }
 
-/// Window-level UI state kept next to the library (`settings.json`).
+/// Window-level UI state persisted in the document library database.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -161,7 +162,7 @@ pub struct Settings {
     pub window_size: Option<[f32; 2]>,
 }
 
-/// A document in the 回收站, as kept in `trash/index.json`.
+/// A document in the 回收站, stored transactionally with its content.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Trashed {
     pub meta: Meta,
@@ -211,11 +212,10 @@ pub struct Entry {
 }
 
 pub struct Store {
+    db: Connection,
     loaded: std::cell::RefCell<HashMap<String, String>>,
-    /// What `list` parsed from each file, kept while its mtime and size stay
-    /// the same: re-reading every document on each window activation stalled
-    /// the main thread for seconds on big or iCloud-evicted libraries.
-    parsed: HashMap<String, (std::time::SystemTime, u64, Parsed)>,
+    /// Parsed plain-text projection, kept while the stored document is unchanged.
+    parsed: HashMap<String, (String, Parsed)>,
     root: PathBuf,
     index: HashMap<String, Meta>,
     trash: HashMap<String, Trashed>,
@@ -246,14 +246,23 @@ impl Drop for WriteLock {
     }
 }
 
-/// Version of the on-disk layout, kept in `format.json`. Bump it when a
-/// change would make older builds misread the library.
-pub const FORMAT: u32 = 1;
-
-#[derive(Serialize, Deserialize)]
-struct FormatMarker {
-    format: u32,
-}
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS documents (
+    id TEXT PRIMARY KEY,
+    content TEXT NOT NULL,
+    meta TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS trash (
+    id TEXT PRIMARY KEY,
+    content TEXT NOT NULL,
+    meta TEXT NOT NULL,
+    deleted INTEGER NOT NULL,
+    root TEXT
+);
+CREATE TABLE IF NOT EXISTS folders (id TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS store_settings (id INTEGER PRIMARY KEY CHECK(id = 1), value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+";
 
 /// Write `bytes` to `path` through a temporary file, so a crash leaves
 /// either the old or the new contents.
@@ -281,65 +290,203 @@ fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
     result
 }
 
-fn with_suffix(path: &std::path::Path, suffix: &str) -> PathBuf {
-    let mut p = path.as_os_str().to_owned();
-    p.push(suffix);
-    PathBuf::from(p)
+fn read_meta_map(db: &Connection, table: &str) -> Result<HashMap<String, Meta>> {
+    let sql = format!("SELECT id, meta FROM {table}");
+    let mut statement = db.prepare(&sql)?;
+    let rows = statement.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    rows.map(|row| {
+        let (id, value) = row?;
+        Ok((id, serde_json::from_str(&value)?))
+    })
+    .collect()
 }
 
-/// Read a JSON index written by `save_json`. A file that exists but does not
-/// parse is set aside as `<name>.corrupt-<time>` (never overwritten) and the
-/// previous version, `<name>.bak`, is used instead.
-fn load_json<T: serde::de::DeserializeOwned + Default>(
-    path: &std::path::Path,
-    what: &str,
-    warnings: &mut Vec<String>,
-) -> T {
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return T::default(),
-        Err(e) => {
-            warnings.push(format!("无法读取{what}：{e}"));
-            return T::default();
-        }
+fn read_trash_map(db: &Connection) -> Result<HashMap<String, Trashed>> {
+    let mut statement = db.prepare("SELECT id, meta, deleted, root FROM trash")?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?.max(0) as u64,
+            row.get::<_, Option<String>>(3)?,
+        ))
+    })?;
+    rows.map(|row| {
+        let (id, value, deleted, root) = row?;
+        Ok((
+            id,
+            Trashed {
+                meta: serde_json::from_str(&value)?,
+                deleted,
+                root,
+            },
+        ))
+    })
+    .collect()
+}
+
+fn read_folder_map(db: &Connection) -> Result<HashMap<String, Folder>> {
+    let mut statement = db.prepare("SELECT id, value FROM folders")?;
+    let rows = statement.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    rows.map(|row| {
+        let (id, value) = row?;
+        Ok((id, serde_json::from_str(&value)?))
+    })
+    .collect()
+}
+
+fn read_legacy_json<T: serde::de::DeserializeOwned + Default>(path: &std::path::Path) -> Result<T> {
+    let Some(bytes) = std::fs::read(path).ok() else {
+        return Ok(T::default());
     };
-    if let Ok(v) = serde_json::from_slice(&bytes) {
-        return v;
-    }
-    let aside = with_suffix(path, &format!(".corrupt-{}", now()));
-    let _ = std::fs::rename(path, &aside);
-    let name = aside
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    match std::fs::read(with_suffix(path, ".bak"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-    {
-        Some(v) => {
-            warnings.push(format!("{what}已损坏，已从备份恢复（原文件保留为 {name}）"));
-            v
-        }
-        None => {
-            warnings.push(format!("{what}已损坏且没有可用备份，部分文档的置顶、层级等信息已重置（原文件保留为 {name}）"));
-            T::default()
+    match serde_json::from_slice(&bytes) {
+        Ok(value) => Ok(value),
+        Err(primary) => {
+            let mut backup = path.as_os_str().to_owned();
+            backup.push(".bak");
+            let backup = PathBuf::from(backup);
+            let backup_bytes = std::fs::read(&backup)
+                .with_context(|| format!("{} 无法解析且没有可读备份: {primary}", path.display()))?;
+            serde_json::from_slice(&backup_bytes)
+                .with_context(|| format!("{} 及其备份均无法解析", path.display()))
         }
     }
 }
 
-/// A JSON file as another copy of the app left it, if it can be read right now.
-fn reread<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Option<T> {
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
-}
-
-/// Atomically replace a JSON index, keeping the version it replaces as
-/// `<name>.bak` for `load_json`.
-fn save_json<T: Serialize>(path: &std::path::Path, v: &T) -> Result<()> {
-    let bytes = serde_json::to_vec_pretty(v)?;
-    if path.exists() {
-        write_atomic(&with_suffix(path, ".bak"), &std::fs::read(path)?)?;
+fn migrate_legacy_library(db: &Connection, root: &std::path::Path) -> Result<usize> {
+    let has_documents: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM documents LIMIT 1)",
+        [],
+        |row| row.get(0),
+    )?;
+    let has_trash: bool =
+        db.query_row("SELECT EXISTS(SELECT 1 FROM trash LIMIT 1)", [], |row| {
+            row.get(0)
+        })?;
+    let has_folders: bool =
+        db.query_row("SELECT EXISTS(SELECT 1 FROM folders LIMIT 1)", [], |row| {
+            row.get(0)
+        })?;
+    let has_settings: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM store_settings LIMIT 1)",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_documents || has_trash || has_folders || has_settings {
+        return Ok(0);
     }
-    write_atomic(path, &bytes)
+
+    let docs_dir = root.join("docs");
+    let legacy_files = docs_dir.is_dir()
+        || root.join("index.json").is_file()
+        || root.join("folders.json").is_file()
+        || root.join("settings.json").is_file()
+        || root.join("trash").join("index.json").is_file();
+    if !legacy_files {
+        return Ok(0);
+    }
+
+    let legacy_index: HashMap<String, Meta> = read_legacy_json(&root.join("index.json"))?;
+    let legacy_folders: HashMap<String, Folder> = read_legacy_json(&root.join("folders.json"))?;
+    let legacy_trash: HashMap<String, Trashed> = read_legacy_json(&root.join("trash/index.json"))?;
+    let tx = db.unchecked_transaction()?;
+    let mut migrated = 0;
+
+    if let Ok(entries) = std::fs::read_dir(&docs_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("xml") {
+                continue;
+            }
+            let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            let content = std::fs::read_to_string(&path)
+                .with_context(|| format!("读取旧笔记 {} 失败", path.display()))?;
+            docxml::parse(&content)
+                .with_context(|| format!("解析旧笔记 {} 失败", path.display()))?;
+            let metadata = legacy_index.get(id).cloned().unwrap_or_else(|| {
+                let timestamp = entry
+                    .metadata()
+                    .ok()
+                    .and_then(|metadata| metadata.modified().ok())
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|duration| duration.as_secs())
+                    .unwrap_or_else(now);
+                Meta {
+                    created: timestamp,
+                    modified: timestamp,
+                    ..Default::default()
+                }
+            });
+            tx.execute(
+                "INSERT OR IGNORE INTO documents(id, content, meta) VALUES (?1, ?2, ?3)",
+                rusqlite::params![id, content, serde_json::to_string(&metadata)?],
+            )?;
+            migrated += 1;
+        }
+    }
+    for (id, folder) in legacy_folders {
+        tx.execute(
+            "INSERT OR IGNORE INTO folders(id, value) VALUES (?1, ?2)",
+            rusqlite::params![id, serde_json::to_string(&folder)?],
+        )?;
+    }
+    if root.join("settings.json").is_file() || root.join("settings.json.bak").is_file() {
+        let settings: Settings = read_legacy_json(&root.join("settings.json"))?;
+        let value = serde_json::to_string(&settings)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO store_settings(id, value) VALUES (1, ?1)",
+            [value],
+        )?;
+    }
+    let trash_dir = root.join("trash");
+    if let Ok(entries) = std::fs::read_dir(&trash_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("xml") {
+                continue;
+            }
+            let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            let content = std::fs::read_to_string(&path)
+                .with_context(|| format!("读取回收站笔记 {} 失败", path.display()))?;
+            docxml::parse(&content)
+                .with_context(|| format!("解析回收站笔记 {} 失败", path.display()))?;
+            let timestamp = entry
+                .metadata()
+                .ok()
+                .and_then(|metadata| metadata.modified().ok())
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|duration| duration.as_secs())
+                .unwrap_or_else(now);
+            let item = legacy_trash.get(id).cloned().unwrap_or(Trashed {
+                meta: Meta {
+                    created: timestamp,
+                    modified: timestamp,
+                    ..Default::default()
+                },
+                deleted: now(),
+                root: None,
+            });
+            tx.execute(
+            "INSERT OR IGNORE INTO trash(id, content, meta, deleted, root) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![id, content, serde_json::to_string(&item.meta)?, item.deleted as i64, item.root],
+        )?;
+            migrated += 1;
+        }
+    }
+    tx.execute(
+        "INSERT OR REPLACE INTO store_meta(key, value) VALUES ('legacy_migration', 'completed')",
+        [],
+    )?;
+    tx.commit()?;
+    Ok(migrated)
 }
 
 /// Image path for an image block source (only local files are displayed).
@@ -408,37 +555,39 @@ impl Store {
         Self::open_at(Self::root_dir())
     }
 
+    /// Read-only search projection for the GetNotic SQLite knowledge index.
+    pub fn search_entries(&mut self) -> Vec<Entry> {
+        self.list()
+    }
+
     pub fn open_at(root: PathBuf) -> Result<Self> {
-        std::fs::create_dir_all(root.join("docs"))?;
-        let mut warnings = vec![];
-        let marker = root.join("format.json");
-        match std::fs::read(&marker)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<FormatMarker>(&b).ok())
-        {
-            Some(m) if m.format > FORMAT => warnings.push(
-                "这个文档库由更新版本的 Quiet.md 创建，部分内容可能无法正确显示，请升级后再编辑"
-                    .into(),
-            ),
-            Some(_) => {}
-            None => write_atomic(
-                &marker,
-                &serde_json::to_vec_pretty(&FormatMarker { format: FORMAT })?,
-            )?,
-        }
-        let index = load_json(&root.join("index.json"), "文档索引", &mut warnings);
-        let trash = load_json(
-            &root.join("trash").join("index.json"),
-            "回收站索引",
-            &mut warnings,
-        );
-        let folders = load_json(&root.join("folders.json"), "文件夹索引", &mut warnings);
+        std::fs::create_dir_all(&root)?;
+        let lock_file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(root.join(".lock"))?;
+        lock_file.lock()?;
+        let db = Connection::open(root.join("library.sqlite3"))?;
+        db.execute_batch(SCHEMA)?;
+        let migrated = migrate_legacy_library(&db, &root)?;
+        let index = read_meta_map(&db, "documents")?;
+        let trash = read_trash_map(&db)?;
+        let folders = read_folder_map(&db)?;
+        lock_file.unlock()?;
         let mut store = Store {
+            db,
             root,
             index,
             trash,
             folders,
-            warnings,
+            warnings: if migrated > 0 {
+                vec![format!(
+                    "已从旧文档库导入 {migrated} 项数据；原始 XML/JSON 文件已保留"
+                )]
+            } else {
+                vec![]
+            },
             loaded: Default::default(),
             parsed: HashMap::new(),
         };
@@ -486,10 +635,6 @@ impl Store {
         )
     }
 
-    fn path(&self, id: &str) -> PathBuf {
-        self.root.join("docs").join(format!("{id}.xml"))
-    }
-
     /// Take the library's write lock and adopt what other copies wrote since
     /// this one last looked. Every change is written through, so memory holds
     /// nothing the disk does not. A lock failure must never allow an unguarded write.
@@ -500,26 +645,35 @@ impl Store {
             .write(true)
             .open(self.root.join(".lock"))?;
         f.lock()?;
-        // An unreadable index is not judged here (that is `open`'s job): the
-        // version in memory is written back unchanged.
-        if let Some(index) = reread(&self.root.join("index.json")) {
-            self.index = index;
-        }
-        if let Some(trash) = reread(&self.root.join("trash").join("index.json")) {
-            self.trash = trash;
-        }
-        if let Some(folders) = reread(&self.root.join("folders.json")) {
-            self.folders = folders;
-        }
+        self.index = read_meta_map(&self.db, "documents")?;
+        self.trash = read_trash_map(&self.db)?;
+        self.folders = read_folder_map(&self.db)?;
         Ok(WriteLock(f))
     }
 
     fn save_index(&self) -> Result<()> {
-        save_json(&self.root.join("index.json"), &self.index)
+        let tx = self.db.unchecked_transaction()?;
+        for (id, meta) in &self.index {
+            tx.execute(
+                "UPDATE documents SET meta = ?2 WHERE id = ?1",
+                rusqlite::params![id, serde_json::to_string(meta)?],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     fn save_folders(&self) -> Result<()> {
-        save_json(&self.root.join("folders.json"), &self.folders)
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute("DELETE FROM folders", [])?;
+        for (id, folder) in &self.folders {
+            tx.execute(
+                "INSERT INTO folders(id, value) VALUES (?1, ?2)",
+                rusqlite::params![id, serde_json::to_string(folder)?],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn list_folders(&self) -> Vec<Folder> {
@@ -585,8 +739,7 @@ impl Store {
         Ok(meta)
     }
 
-    /// All documents found on disk. A `.xml` file dropped into `docs/` by hand
-    /// is picked up too.
+    /// All active documents in the SQLite library.
     pub fn list(&mut self) -> Vec<Entry> {
         let _lock = match self.begin_write() {
             Ok(lock) => Some(lock),
@@ -596,28 +749,28 @@ impl Store {
             }
         };
         let mut out = vec![];
-        let Ok(rd) = std::fs::read_dir(self.root.join("docs")) else {
+        let Ok(mut statement) = self
+            .db
+            .prepare("SELECT id, content FROM documents ORDER BY rowid")
+        else {
+            self.warnings.push("无法读取 SQLite 笔记库".into());
+            return out;
+        };
+        let Ok(rows) = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        }) else {
+            self.warnings.push("无法读取 SQLite 笔记记录".into());
             return out;
         };
         let mut dirty = false;
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.extension().and_then(|s| s.to_str()) != Some("xml") {
-                continue;
-            }
-            let Some(id) = p.file_stem().and_then(|s| s.to_str()).map(str::to_string) else {
+        for row in rows {
+            let Ok((id, xml)) = row else {
+                self.warnings.push("SQLite 笔记记录读取不完整".into());
                 continue;
             };
-            let md = e.metadata().ok();
-            let stamp = md
-                .as_ref()
-                .and_then(|m| Some((m.modified().ok()?, m.len())));
-            let parsed = match self.parsed.get(&id).filter(|c| stamp == Some((c.0, c.1))) {
-                Some(c) => c.2.clone(),
+            let parsed = match self.parsed.get(&id).filter(|cached| cached.0 == xml) {
+                Some(cached) => cached.1.clone(),
                 None => {
-                    let Ok(xml) = std::fs::read_to_string(&p) else {
-                        continue;
-                    };
                     let doc = docxml::parse(&xml).unwrap_or_default();
                     let parsed = Parsed {
                         title: doc.title.text.clone(),
@@ -626,20 +779,13 @@ impl Store {
                         reminders: doc.reminders(),
                         links: doc.doc_links(),
                     };
-                    if let Some((t, len)) = stamp {
-                        self.parsed.insert(id.clone(), (t, len, parsed.clone()));
-                    }
+                    self.parsed.insert(id.clone(), (xml, parsed.clone()));
                     parsed
                 }
             };
             let meta = self.index.entry(id.clone()).or_insert_with(|| {
                 dirty = true;
-                let m = md
-                    .as_ref()
-                    .and_then(|m| m.modified().ok())
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs())
-                    .unwrap_or_else(now);
+                let m = now();
                 Meta {
                     created: m,
                     modified: m,
@@ -664,6 +810,9 @@ impl Store {
             });
         }
         let seen: std::collections::HashSet<&str> = out.iter().map(|e| e.id.as_str()).collect();
+        self.loaded
+            .borrow_mut()
+            .retain(|id, _| seen.contains(id.as_str()));
         self.parsed.retain(|id, _| seen.contains(id.as_str()));
         if dirty && _lock.is_some() {
             let _ = self.save_index();
@@ -672,13 +821,22 @@ impl Store {
     }
 
     pub fn load(&self, id: &str) -> Result<Document> {
-        docxml::parse(&std::fs::read_to_string(self.path(id))?)
+        let xml: String =
+            self.db
+                .query_row("SELECT content FROM documents WHERE id = ?1", [id], |row| {
+                    row.get(0)
+                })?;
+        docxml::parse(&xml)
     }
 
     /// Only opening an editor establishes a new save baseline; previews must
     /// not hide external changes from an already open editor.
     pub fn load_for_edit(&self, id: &str, shared: bool) -> Result<Document> {
-        let xml = std::fs::read_to_string(self.path(id))?;
+        let xml: String =
+            self.db
+                .query_row("SELECT content FROM documents WHERE id = ?1", [id], |row| {
+                    row.get(0)
+                })?;
         let doc = docxml::parse(&xml)?;
         if !shared {
             self.loaded.borrow_mut().insert(id.to_string(), xml);
@@ -700,22 +858,29 @@ impl Store {
         }
         let xml = docxml::serialize(&normalized);
         if let Some(previous) = self.loaded.borrow().get(id) {
-            let disk = std::fs::read_to_string(self.path(id))?;
+            let disk: String =
+                self.db
+                    .query_row("SELECT content FROM documents WHERE id = ?1", [id], |row| {
+                        row.get(0)
+                    })?;
             anyhow::ensure!(
                 &disk == previous || disk == xml,
                 "文档已被另一个实例修改，未覆盖磁盘内容。请另存副本或重新载入磁盘版本"
             );
         }
-        write_atomic(&self.path(id), xml.as_bytes())?;
-        self.loaded.borrow_mut().insert(id.to_string(), xml);
-        let t = now();
-        let m = self.index.entry(id.to_string()).or_insert(Meta {
-            created: t,
-            modified: t,
+        let meta = self.index.entry(id.to_string()).or_insert(Meta {
+            created: now(),
+            modified: now(),
             ..Default::default()
         });
-        m.modified = t;
-        let m = m.clone();
+        meta.modified = now();
+        self.db.execute(
+            "INSERT INTO documents(id, content, meta) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET content=excluded.content, meta=excluded.meta",
+            rusqlite::params![id, xml, serde_json::to_string(meta)?],
+        )?;
+        self.loaded.borrow_mut().insert(id.to_string(), xml);
+        self.parsed.remove(id);
+        let m = meta.clone();
         self.save_index()?;
         Ok(m)
     }
@@ -734,10 +899,15 @@ impl Store {
         Ok(id)
     }
 
-    /// Size of the document on disk, plus the local images and files it references.
+    /// Size of the stored document content, plus referenced local assets.
     pub fn size_of(&self, id: &str, doc: &Document) -> u64 {
-        let mut n = std::fs::metadata(self.path(id))
-            .map(|m| m.len())
+        let mut n: u64 = self
+            .db
+            .query_row(
+                "SELECT length(content) FROM documents WHERE id = ?1",
+                [id],
+                |row| row.get::<_, i64>(0).map(|value| value.max(0) as u64),
+            )
             .unwrap_or(0);
         for src in doc.asset_sources() {
             if let Some(p) = image_path(&src) {
@@ -751,45 +921,38 @@ impl Store {
     /// takes it along (`None`: deleted itself).
     pub fn delete(&mut self, id: &str, root: Option<&str>) -> Result<()> {
         let _lock = self.begin_write()?;
-        let target = self.trash_path(id);
-        anyhow::ensure!(!target.try_exists()?, "回收站已存在同名文档，未覆盖：{id}");
-        std::fs::create_dir_all(self.root.join("trash"))?;
-        // Persist destination metadata before moving content. An interrupted
-        // move leaves an extra index entry, never an unindexed trashed file.
-        let mut trash = self.trash.clone();
+        let content: String =
+            self.db
+                .query_row("SELECT content FROM documents WHERE id = ?1", [id], |row| {
+                    row.get(0)
+                })?;
         let meta = self.index.get(id).cloned().unwrap_or_default();
-        trash.insert(
+        let deleted = now();
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO trash(id, content, meta, deleted, root) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                id,
+                content,
+                serde_json::to_string(&meta)?,
+                deleted as i64,
+                root
+            ],
+        )?;
+        tx.execute("DELETE FROM documents WHERE id = ?1", [id])?;
+        tx.commit()?;
+        self.trash.insert(
             id.to_string(),
             Trashed {
                 meta,
-                deleted: now(),
+                deleted,
                 root: root.map(str::to_string),
             },
         );
-        save_json(&self.root.join("trash/index.json"), &trash)?;
-        self.trash = trash;
-        std::fs::rename(self.path(id), target)?;
         self.index.remove(id);
-        // Content has moved: cleanup failure must not report deletion as failed.
-        if let Err(e) = self.save_index() {
-            self.warnings
-                .push(format!("文档已移入回收站，文档索引清理失败：{e}"));
-        }
+        self.loaded.borrow_mut().remove(id);
+        self.parsed.remove(id);
         Ok(())
-    }
-
-    pub fn trash_dir(&self) -> PathBuf {
-        let d = self.root.join("trash");
-        let _ = std::fs::create_dir_all(&d);
-        d
-    }
-
-    fn trash_path(&self, id: &str) -> PathBuf {
-        self.root.join("trash").join(format!("{id}.xml"))
-    }
-
-    fn save_trash(&self) -> Result<()> {
-        save_json(&self.trash_dir().join("index.json"), &self.trash)
     }
 
     /// `id` and the pages deleted along with it.
@@ -805,8 +968,7 @@ impl Store {
     }
 
     /// The 回收站, newest first: one row per deleted page (its child pages
-    /// ride along). Files trashed by older versions are adopted, and pages
-    /// past 30 days are removed for good.
+    /// ride along). Pages past 30 days are removed for good.
     pub fn list_trash(&mut self) -> Vec<TrashEntry> {
         let _lock = match self.begin_write() {
             Ok(lock) => Some(lock),
@@ -815,62 +977,6 @@ impl Store {
                 None
             }
         };
-        let dir = self.trash_dir();
-        let mut dirty = false;
-        let mut on_disk = std::collections::HashSet::new();
-        // Unreadable folder: list what the index knows, and leave it alone.
-        let listed = std::fs::read_dir(&dir);
-        let mut readable = listed.is_ok();
-        if let Ok(rd) = listed {
-            for entry in rd {
-                let e = match entry {
-                    Ok(e) => e,
-                    Err(e) => {
-                        readable = false;
-                        self.warnings.push(format!("回收站目录读取不完整：{e}"));
-                        continue;
-                    }
-                };
-                let p = e.path();
-                if p.extension().and_then(|s| s.to_str()) != Some("xml") {
-                    continue;
-                }
-                let Some(id) = p.file_stem().and_then(|s| s.to_str()).map(str::to_string) else {
-                    continue;
-                };
-                if !self.trash.contains_key(&id) {
-                    let t = e
-                        .metadata()
-                        .ok()
-                        .and_then(|m| m.modified().ok())
-                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                        .map(|d| d.as_secs())
-                        .unwrap_or_else(now);
-                    // Modification time is not deletion time. Recovered orphans
-                    // get a full retention period instead of immediate expiry.
-                    let meta = self.index.get(&id).cloned().unwrap_or(Meta {
-                        created: t,
-                        modified: t,
-                        ..Default::default()
-                    });
-                    self.trash.insert(
-                        id.clone(),
-                        Trashed {
-                            meta,
-                            deleted: now(),
-                            root: None,
-                        },
-                    );
-                    dirty = true;
-                }
-                on_disk.insert(id);
-            }
-        }
-        if readable {
-            let before = self.trash.len();
-            self.trash.retain(|id, _| on_disk.contains(id));
-            dirty |= self.trash.len() != before;
-        }
         let cutoff = now().saturating_sub(TRASH_DAYS * 86_400);
         let expired: Vec<String> = self
             .trash
@@ -879,35 +985,25 @@ impl Store {
             .map(|(k, _)| k.clone())
             .collect();
         for id in expired.into_iter().filter(|_| _lock.is_some()) {
-            match std::fs::remove_file(self.trash_path(&id)) {
-                Ok(()) => {
-                    self.trash.remove(&id);
-                    dirty = true;
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    self.trash.remove(&id);
-                    dirty = true;
-                }
-                Err(e) => self
-                    .warnings
-                    .push(format!("无法清理过期回收站文档 {id}：{e}")),
+            if let Err(error) = self.db.execute("DELETE FROM trash WHERE id = ?1", [&id]) {
+                self.warnings
+                    .push(format!("无法清理过期回收站文档 {id}：{error}"));
+            } else {
+                self.trash.remove(&id);
             }
-        }
-        if dirty
-            && _lock.is_some()
-            && let Err(e) = self.save_trash()
-        {
-            self.warnings.push(format!("回收站索引保存失败：{e}"));
         }
         let mut out: Vec<TrashEntry> = self
             .trash
             .iter()
             .filter(|(_, t)| t.root.as_ref().is_none_or(|r| !self.trash.contains_key(r)))
             .map(|(id, t)| {
-                let doc = std::fs::read_to_string(self.trash_path(id))
-                    .ok()
-                    .and_then(|x| docxml::parse(&x).ok())
+                let content: String = self
+                    .db
+                    .query_row("SELECT content FROM trash WHERE id = ?1", [id], |row| {
+                        row.get(0)
+                    })
                     .unwrap_or_default();
+                let doc = docxml::parse(&content).unwrap_or_default();
                 TrashEntry {
                     id: id.clone(),
                     title: doc.title.text.clone(),
@@ -929,56 +1025,63 @@ impl Store {
         let mut index = self.index.clone();
         let parent = self.trash.get(id).and_then(|t| t.meta.parent.clone());
         let moved = parent.is_some_and(|p| !self.index_has(&p));
+        let tx = self.db.unchecked_transaction()?;
         for k in &group {
             let Some(t) = self.trash.get(k) else { continue };
-            anyhow::ensure!(
-                !self.path(k).try_exists()?,
-                "文档库已存在同名文档，未覆盖：{k}"
-            );
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM documents WHERE id = ?1)",
+                [k],
+                |row| row.get(0),
+            )?;
+            anyhow::ensure!(!exists, "文档库已存在同名文档，未覆盖：{k}");
             let mut meta = t.meta.clone();
             if k == id && moved {
                 meta.parent = None;
             }
+            let content: String =
+                tx.query_row("SELECT content FROM trash WHERE id = ?1", [k], |row| {
+                    row.get(0)
+                })?;
+            tx.execute(
+                "INSERT INTO documents(id, content, meta) VALUES (?1, ?2, ?3)",
+                rusqlite::params![k, content, serde_json::to_string(&meta)?],
+            )?;
+            tx.execute("DELETE FROM trash WHERE id = ?1", [k])?;
             index.insert(k.clone(), meta);
         }
-        // Stage the destination metadata before the first move. On partial
-        // failure, both sides retain enough metadata to retry after reopening.
-        save_json(&self.root.join("index.json"), &index)?;
+        tx.commit()?;
         self.index = index;
         for k in &group {
-            if !self.trash.contains_key(k) {
-                continue;
-            }
-            std::fs::rename(self.trash_path(k), self.path(k))
-                .with_context(|| format!("恢复文档 {k} 失败，已恢复的文档保留在文档库"))?;
             self.trash.remove(k);
-        }
-        if let Err(e) = self.save_trash() {
-            self.warnings
-                .push(format!("文档已恢复，回收站索引清理失败：{e}"));
         }
         Ok(moved)
     }
 
     fn index_has(&self, id: &str) -> bool {
-        self.index.contains_key(id) && self.path(id).exists()
+        self.index.contains_key(id)
+            && self
+                .db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM documents WHERE id = ?1)",
+                    [id],
+                    |row| row.get(0),
+                )
+                .unwrap_or(false)
     }
 
     /// 彻底删除 a page from the 回收站, with the pages that went with it.
     pub fn purge(&mut self, id: &str) -> Result<()> {
         let _lock = self.begin_write()?;
+        let tx = self.db.unchecked_transaction()?;
         for k in self.trash_group(id) {
-            match std::fs::remove_file(self.trash_path(&k)) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.into()),
-            }
+            tx.execute("DELETE FROM trash WHERE id = ?1", [&k])?;
             self.trash.remove(&k);
         }
-        self.save_trash()
+        tx.commit()?;
+        Ok(())
     }
 
-    /// Copy a DocxXML file into the library under a fresh id.
+    /// Import an external DocxXML document under a fresh id.
     pub fn import(&mut self, path: &std::path::Path) -> Result<String> {
         let xml = std::fs::read_to_string(path)?;
         self.create_from(&docxml::parse(&xml)?)
@@ -1009,17 +1112,21 @@ impl Store {
     }
 
     pub fn settings(&self) -> Settings {
-        std::fs::read(self.root.join("settings.json"))
+        self.db
+            .query_row("SELECT value FROM store_settings WHERE id = 1", [], |row| {
+                row.get::<_, String>(0)
+            })
             .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
+            .and_then(|value| serde_json::from_str(&value).ok())
             .unwrap_or_default()
     }
 
     pub fn save_settings(&self, s: &Settings) -> Result<()> {
-        write_atomic(
-            &self.root.join("settings.json"),
-            &serde_json::to_vec_pretty(s)?,
-        )
+        self.db.execute(
+            "INSERT INTO store_settings(id, value) VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
+            [serde_json::to_string(s)?],
+        )?;
+        Ok(())
     }
 
     /// 重命名 a document that isn't open: rewrite its title on disk.
@@ -1189,86 +1296,105 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].title, "一");
         assert!(list[0].meta.pinned);
-        assert!(lib.0.join("format.json").is_file());
+        assert!(lib.0.join("library.sqlite3").is_file());
+        assert!(!lib.0.join("docs").exists());
     }
 
     #[test]
-    fn list_rereads_only_changed_files() {
+    fn list_reads_external_database_changes_and_keeps_unchanged_cache() {
         let lib = Lib::new("listcache");
         let mut s = lib.open();
         let a = s.create_from(&doc("一")).unwrap();
         let b = s.create_from(&doc("二")).unwrap();
         assert_eq!(s.list().len(), 2);
-        // Another app edits b. a is unchanged on disk, so list keeps what it
-        // parsed before (marked here to tell it from a re-read).
-        std::fs::write(s.path(&b), docxml::serialize(&doc("二改"))).unwrap();
-        let ap = s.path(&a);
-        let stamp = std::fs::metadata(&ap).unwrap().modified().unwrap();
-        s.parsed.get_mut(&a).unwrap().2.title = "缓存".into();
-        assert_eq!(std::fs::metadata(&ap).unwrap().modified().unwrap(), stamp);
+        let mut other = lib.open();
+        other.save(&b, &doc("二改")).unwrap();
+        s.parsed.get_mut(&a).unwrap().1.title = "缓存".into();
         let titles = |s: &mut Store| {
             let mut t: Vec<_> = s.list().into_iter().map(|e| e.title).collect();
             t.sort();
             t
         };
         assert_eq!(titles(&mut s), ["二改", "缓存"]);
-        // Saving through the store, or deleting the file, is seen too.
+        // Saving or deleting through the store is visible on the next read.
         s.save(&a, &doc("一改")).unwrap();
         assert_eq!(titles(&mut s), ["一改", "二改"]);
-        std::fs::remove_file(s.path(&b)).unwrap();
+        s.delete(&b, None).unwrap();
         assert_eq!(titles(&mut s), ["一改"]);
         assert_eq!(s.parsed.len(), 1);
     }
 
     #[test]
-    fn corrupt_index_falls_back_to_backup() {
-        let lib = Lib::new("corrupt");
-        let mut s = lib.open();
-        let id = s.create_from(&doc("一")).unwrap();
-        s.set_pinned(&id, true).unwrap();
-        // The second write left the first (pinned: false) as the backup;
-        // one more makes the backup pinned too.
-        s.set_starred(&id, true).unwrap();
-        std::fs::write(lib.0.join("index.json"), b"{ not json").unwrap();
-        let mut s = lib.open();
-        assert_eq!(s.warnings.len(), 1, "{:?}", s.warnings);
-        assert!(s.warnings[0].contains("已从备份恢复"));
-        assert!(s.list()[0].meta.pinned);
-        // The damaged file is kept for inspection, not overwritten.
-        let kept = std::fs::read_dir(&lib.0)
-            .unwrap()
-            .flatten()
-            .filter(|e| {
-                e.file_name()
-                    .to_string_lossy()
-                    .starts_with("index.json.corrupt-")
-            })
-            .count();
-        assert_eq!(kept, 1);
+    fn notes_and_metadata_have_no_sidecar_json_files() {
+        let lib = Lib::new("sqlite-only");
+        let mut store = lib.open();
+        let id = store.create_from(&doc("SQLite note")).unwrap();
+        store.set_pinned(&id, true).unwrap();
+        store.save_settings(&Settings::default()).unwrap();
+        let mut reopened = lib.open();
+        assert_eq!(reopened.load(&id).unwrap().title.text, "SQLite note");
+        assert!(reopened.list().first().unwrap().meta.pinned);
+        assert!(!lib.0.join("docs").exists());
+        assert!(!lib.0.join("index.json").exists());
+        assert!(!lib.0.join("settings.json").exists());
     }
 
     #[test]
-    fn corrupt_index_without_backup_still_lists_documents() {
-        let lib = Lib::new("nobak");
-        let mut s = lib.open();
-        s.create_from(&doc("一")).unwrap();
-        std::fs::write(lib.0.join("index.json"), b"garbage").unwrap();
-        let _ = std::fs::remove_file(lib.0.join("index.json.bak"));
-        let mut s = lib.open();
-        assert!(s.warnings[0].contains("没有可用备份"));
-        assert_eq!(s.list().len(), 1);
-    }
-
-    #[test]
-    fn newer_format_is_reported() {
-        let lib = Lib::new("format");
-        drop(lib.open());
+    fn migrates_legacy_xml_and_json_into_sqlite_once() {
+        let lib = Lib::new("legacy-migration");
+        std::fs::create_dir_all(lib.0.join("docs")).unwrap();
+        std::fs::create_dir_all(lib.0.join("trash")).unwrap();
+        let id = "legacy-note";
         std::fs::write(
-            lib.0.join("format.json"),
-            format!("{{\"format\": {}}}", FORMAT + 1),
+            lib.0.join("docs").join(format!("{id}.xml")),
+            docxml::serialize(&doc("旧笔记")),
         )
         .unwrap();
-        assert_eq!(lib.open().warnings.len(), 1);
+        let mut meta = HashMap::new();
+        meta.insert(
+            id.to_string(),
+            Meta {
+                pinned: true,
+                ..Default::default()
+            },
+        );
+        std::fs::write(lib.0.join("index.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+        let folder = Folder {
+            id: "folder-1".into(),
+            name: "旧文件夹".into(),
+            created: 1,
+            order: 1,
+        };
+        let mut folders = HashMap::new();
+        folders.insert(folder.id.clone(), folder);
+        std::fs::write(
+            lib.0.join("folders.json"),
+            serde_json::to_vec(&folders).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            lib.0.join("settings.json"),
+            serde_json::to_vec(&Settings::default()).unwrap(),
+        )
+        .unwrap();
+
+        let mut store = lib.open();
+        assert_eq!(store.list().len(), 1);
+        assert_eq!(store.load(id).unwrap().title.text, "旧笔记");
+        assert!(store.list()[0].meta.pinned);
+        assert_eq!(store.list_folders()[0].name, "旧文件夹");
+        assert!(
+            store
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("导入"))
+        );
+        drop(store);
+
+        let reopened = lib.open();
+        assert!(reopened.warnings.is_empty());
+        assert!(lib.0.join("docs").join(format!("{id}.xml")).is_file());
+        assert!(lib.0.join("index.json").is_file());
     }
 
     #[test]
@@ -1298,30 +1424,6 @@ mod tests {
             Some(a.as_str())
         );
         assert!(s.list_trash().is_empty());
-    }
-
-    #[test]
-    fn unreadable_trash_folder_keeps_its_index() {
-        let lib = Lib::new("trashdir");
-        let mut s = lib.open();
-        let a = s.create_from(&doc("一")).unwrap();
-        s.delete(&a, None).unwrap();
-        // Swap the folder for a file: read_dir fails.
-        let trash = lib.0.join("trash");
-        let index = std::fs::read(trash.join("index.json")).unwrap();
-        std::fs::rename(&trash, lib.0.join("trash-away")).unwrap();
-        std::fs::write(&trash, b"").unwrap();
-        let mut s = Store {
-            root: lib.0.clone(),
-            index: HashMap::new(),
-            folders: HashMap::new(),
-            trash: serde_json::from_slice(&index).unwrap(),
-            warnings: vec![],
-            loaded: Default::default(),
-            parsed: HashMap::new(),
-        };
-        assert_eq!(s.list_trash().len(), 1);
-        assert_eq!(s.trash.len(), 1);
     }
 
     #[test]
@@ -1394,10 +1496,11 @@ mod tests {
     }
 
     #[test]
-    fn stale_temporary_path_does_not_block_save() {
+    fn legacy_document_paths_do_not_affect_sqlite_saves() {
         let lib = Lib::new("savefail");
         let mut s = lib.open();
         let id = s.create_from(&doc("旧")).unwrap();
+        std::fs::create_dir_all(lib.0.join("docs")).unwrap();
         std::fs::create_dir(lib.0.join("docs").join(format!("{id}.xml.tmp"))).unwrap();
         s.save(&id, &doc("新")).unwrap();
         assert_eq!(s.load(&id).unwrap().title.text, "新");

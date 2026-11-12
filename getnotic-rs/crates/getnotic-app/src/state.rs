@@ -16,6 +16,8 @@ use uuid::Uuid;
 pub enum Section {
     Meetings,
     Documents,
+    Ask,
+    Wiki,
     LiveTranscription,
     Settings,
 }
@@ -45,6 +47,7 @@ pub enum SettingsCategory {
     General,
     Meetings,
     Models,
+    GlobalAsk,
     AudioNotes,
     Privacy,
 }
@@ -152,6 +155,7 @@ pub struct AppData {
     pub processing: HashMap<Uuid, ProcessingStage>,
     /// Completed Ask AI requests for the open meeting panel.
     pub ask_ai_results: Vec<(Uuid, Result<String, String>)>,
+    pub ask_knowledge_results: Vec<(Uuid, Result<String, String>)>,
     /// File names waiting to be imported, the one in progress first.
     pub importing: Vec<SharedString>,
     /// Server import task and direct-upload percentage shown in the import sheet.
@@ -176,6 +180,17 @@ pub struct AppData {
     pub recording_statuses: Option<(SharedString, SharedString)>,
     /// The opt-in live transcript preview of the meeting being recorded.
     pub live_preview: getnotic_engine::LivePreview,
+}
+
+fn sync_agent_meeting_access(library: &Library, settings: &Settings) {
+    let paths = library.paths();
+    let enabled = settings.external_agent_meetings_access_enabled();
+    if getnotic_core::access::meetings_access_enabled(paths) == enabled {
+        return;
+    }
+    if let Err(err) = getnotic_core::access::set_meetings_access(paths, enabled) {
+        log::error!("syncing external-agent meeting access failed: {err}");
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -267,6 +282,7 @@ impl AppData {
 
     pub fn new(library: Library, settings: Settings) -> Self {
         let (inference_label, remote_hosts) = inference_presentation(&settings);
+        sync_agent_meeting_access(&library, &settings);
         Self {
             auth_state: if crate::bridge::getnotic_logged_in() {
                 AuthState::LoggedIn
@@ -293,6 +309,7 @@ impl AppData {
             recording_audio_source: getnotic_engine::AudioSource::Microphone,
             processing: HashMap::new(),
             ask_ai_results: Vec::new(),
+            ask_knowledge_results: Vec::new(),
             import_task: None,
             import_progress: None,
             import_post_processing: false,
@@ -738,6 +755,7 @@ impl AppData {
         if self.settings == before {
             return;
         }
+        sync_agent_meeting_access(&self.library, &self.settings);
         if before.app_language != self.settings.app_language {
             crate::i18n::apply(&self.settings.app_language, cx);
         }
@@ -837,6 +855,15 @@ pub enum AppEvent {
         question: String,
         history: Vec<(String, String)>,
     },
+    AskKnowledge {
+        request_id: Uuid,
+        question: String,
+        context: String,
+        history: Vec<(String, String)>,
+        model_backend: getnotic_core::settings::SummarizerBackend,
+        model_id: String,
+        reasoning_level: getnotic_core::settings::ReasoningLevel,
+    },
     /// Write or rewrite the day digest.
     /// Ask a question in a conversation (a new id starts a new conversation).
     /// Download a model by catalog id (Think, embeddings or speech).
@@ -866,8 +893,8 @@ pub fn inference_presentation(settings: &Settings) -> (SharedString, Vec<SharedS
         SummarizerBackend::Ollama => Some(settings.ollama_base_url.as_str()),
         SummarizerBackend::OpenAICompatible => Some(settings.openai_base_url.as_str()),
         SummarizerBackend::BuiltIn
-        | SummarizerBackend::ChatGptPlan
-        | SummarizerBackend::ClaudePlan => None,
+        | SummarizerBackend::ClaudePlan
+        | SummarizerBackend::CodexConfig => None,
     };
     match url {
         Some(url) if !getnotic_core::access::is_loopback_url(url) => {

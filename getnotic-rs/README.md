@@ -24,6 +24,11 @@ results to the normal local `Transcript` format, and continues through the
 existing indexing and summary stages. Without a configured remote URL/token,
 the on-device speech model remains the fallback.
 
+Text notes, folders, recycle-bin entries and their UI metadata are stored in
+`library.sqlite3` under the document library. The editor keeps its native block
+model; DocxXML is an internal serialization in the database, not one file per
+note. Images and crash-recovery copies remain in the library's file folders.
+
 <p>
   <img src="docs/screenshots/linux-desktop-meetings.png" width="49%" alt="GetNotic Meetings on Linux">
   <img src="docs/screenshots/windows-desktop-today.png" width="49%" alt="GetNotic on Windows">
@@ -136,7 +141,10 @@ supported GPU, local models are slow, so Settings → Models → Connections als
   in `~/.local/bin`, or npm's `claude.cmd` on Windows), with its tools, MCP servers, settings and
   session history turned off. GetNotic never sees your Claude credentials.
 
-Every remote server and each plan needs its own approval before any context leaves your computer.
+Choosing a remote server or ChatGPT/Claude plan selects that provider for the relevant feature;
+the selected plan may receive the feature's context.
+Global Ask lets you choose a model and reasoning level in its composer, independently of the
+meeting Think model. It reuses these configured provider connections and their existing consent.
 
 ## Install
 

@@ -92,6 +92,23 @@ pub fn handle_request(event: &AppEvent, cx: &mut App) -> bool {
             question: question.clone(),
             history: history.clone(),
         },
+        AppEvent::AskKnowledge {
+            request_id,
+            question,
+            context,
+            history,
+            model_backend,
+            model_id,
+            reasoning_level,
+        } => Command::AskKnowledge {
+            request_id: *request_id,
+            question: question.clone(),
+            context: context.clone(),
+            history: history.clone(),
+            model_backend: *model_backend,
+            model_id: model_id.clone(),
+            reasoning_level: *reasoning_level,
+        },
         AppEvent::DownloadModel(id) => Command::DownloadModel(id.clone()),
         AppEvent::CancelDownload(id) => Command::CancelDownload(id.clone()),
         AppEvent::DeleteModel(id) => Command::DeleteModel(id.clone()),
@@ -200,6 +217,9 @@ fn apply(data: &mut AppData, event: EngineEvent, cx: &mut Context<AppData>) {
         EngineEvent::LibraryChanged => data.reload(cx),
         EngineEvent::AskMeetingResult { request_id, result } => {
             data.ask_ai_results.push((request_id, result));
+        }
+        EngineEvent::AskKnowledgeResult { request_id, result } => {
+            data.ask_knowledge_results.push((request_id, result));
         }
         EngineEvent::Download(update) => {
             if update.finished {

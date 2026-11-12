@@ -5,7 +5,7 @@ use crate::i18n::h_flex;
 use getnotic_core::settings::SummarizerBackend;
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::v_flex;
-use gpui_kit::{AppContext as _, Context, ParentElement as _, SharedString, Styled as _, px};
+use gpui_kit::{Context, ParentElement as _, SharedString, Styled as _, px};
 
 use super::{Section, SettingsPage};
 use crate::theme::LbThemeExt as _;
@@ -20,33 +20,6 @@ fn days_label(days: u32) -> String {
 }
 
 impl SettingsPage {
-    fn set_meetings_access(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.meetings_access = Some(enabled);
-        let paths = self.data.read(cx).library.paths().clone();
-        let data = self.data.clone();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move {
-                    getnotic_core::access::set_meetings_access(&paths, enabled)
-                })
-                .await;
-            if let Err(err) = result {
-                data.update(cx, |data, cx| {
-                    data.show_error(
-                        getnotic_i18n::format(
-                            "Could not change agent access: {err}",
-                            &[("err", format!("{}", err))],
-                        ),
-                        cx,
-                    )
-                });
-            }
-            let _ = this.update(cx, |this, cx| this.reload_access(cx));
-        })
-        .detach();
-        cx.notify();
-    }
-
     pub(super) fn privacy_sections(&mut self, cx: &mut Context<Self>) -> Vec<Section> {
         let (settings, root) = {
             let data = self.data.read(cx);
@@ -62,7 +35,6 @@ impl SettingsPage {
         } else {
             let backend = match settings.summarizer_backend {
                 SummarizerBackend::Ollama => getnotic_i18n::tr("Ollama"),
-                SummarizerBackend::ChatGptPlan => getnotic_i18n::tr("ChatGPT plan"),
                 SummarizerBackend::ClaudePlan => getnotic_i18n::tr("Claude plan"),
                 _ => getnotic_i18n::tr("OpenAI-compatible server"),
             };
@@ -139,23 +111,6 @@ impl SettingsPage {
                 ),
             );
 
-        let page = cx.entity();
-        let meetings_page = page.clone();
-        let meetings_on = self.meetings_access.unwrap_or(false);
-        let agents = Section::new(getnotic_i18n::tr("External agents"))
-            .row(
-                "settings.agentAccess",
-                settings_row::row(
-                    "settings.agentAccess",
-                    getnotic_i18n::tr("Allow external agents to read your meeting library"),
-                    Some(getnotic_i18n::tr("Lets MCP clients and the getnotic-cli skill (Claude, Cursor, …) list, read, search, and ask about your meetings — read-only and on this PC only. Off by default.").into()),
-                    settings_row::switch("settings.agentAccess", meetings_on, move |on, _, cx| {
-                        meetings_page.update(cx, |page, cx| page.set_meetings_access(on, cx))
-                    }),
-                    self.is_focused("settings.agentAccess"),
-                    cx,
-                ),
-            );
         let links = Section::new(None).row(
             "settings.privacyLinks",
             settings_row::content_row(
@@ -179,6 +134,6 @@ impl SettingsPage {
             ),
         );
 
-        vec![data_section, agents, links]
+        vec![data_section, links]
     }
 }

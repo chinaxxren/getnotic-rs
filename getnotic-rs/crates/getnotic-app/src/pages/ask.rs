@@ -56,31 +56,20 @@ type AskModelChoice = (
 
 fn ask_model_id(settings: &getnotic_core::Settings) -> String {
     use getnotic_core::settings::SummarizerBackend as Backend;
-    match settings.ask_model_backend {
-        Backend::BuiltIn => {
-            nonempty_or(&settings.ask_built_in_model_id, &settings.built_in_model_id)
+    match settings.summarizer_backend {
+        Backend::BuiltIn => settings.built_in_model_id.clone(),
+        Backend::Ollama => settings.ollama_model.clone(),
+        Backend::OpenAICompatible => settings.openai_model.clone(),
+        Backend::ClaudePlan => settings.claude_plan_model.clone(),
+        Backend::CodexConfig => {
+            if settings.codex_model.trim().is_empty() {
+                getnotic_ai::plans::codex::provider()
+                    .map(|provider| provider.model)
+                    .unwrap_or_default()
+            } else {
+                settings.codex_model.clone()
+            }
         }
-        Backend::Ollama => nonempty_or(&settings.ask_ollama_model, &settings.ollama_model),
-        Backend::OpenAICompatible => {
-            nonempty_or(&settings.ask_openai_model, &settings.openai_model)
-        }
-        Backend::ClaudePlan => {
-            nonempty_or(&settings.ask_claude_plan_model, &settings.claude_plan_model)
-        }
-        Backend::CodexConfig => nonempty_or(
-            &settings.ask_codex_model,
-            &getnotic_ai::plans::codex::provider()
-                .map(|provider| provider.model)
-                .unwrap_or_default(),
-        ),
-    }
-}
-
-fn nonempty_or(value: &str, fallback: &str) -> String {
-    if value.trim().is_empty() {
-        fallback.to_string()
-    } else {
-        value.to_string()
     }
 }
 
@@ -89,36 +78,36 @@ fn ask_model_choices(
     _installed: &[String],
 ) -> Vec<AskModelChoice> {
     use getnotic_core::settings::SummarizerBackend as Backend;
-    let local = settings.ask_model_backend == Backend::BuiltIn;
+    let local = settings.summarizer_backend == Backend::BuiltIn;
     let mut choices = if local {
-        let model = ask_model_id(settings);
-        let name = getnotic_ai::catalog::entry(&model)
-            .map(|entry| entry.display_name.to_string())
-            .unwrap_or_else(|| model.clone());
-        vec![(
-            format!("{} · {}", name, getnotic_i18n::tr("Local")).into(),
-            Backend::BuiltIn,
-            model,
-        )]
+        getnotic_ai::catalog::think_entries()
+            .map(|entry| {
+                (
+                    format!("{} · {}", entry.display_name, getnotic_i18n::tr("Local")).into(),
+                    Backend::BuiltIn,
+                    entry.id.to_string(),
+                )
+            })
+            .collect::<Vec<_>>()
     } else {
         Vec::new()
     };
     if !local {
-        match settings.ask_model_backend {
+        match settings.summarizer_backend {
             Backend::Ollama => {
-                let model = nonempty_or(&settings.ask_ollama_model, &settings.ollama_model);
+                let model = settings.ollama_model.clone();
                 if !model.trim().is_empty() {
                     choices.push((model.clone().into(), Backend::Ollama, model));
                 }
             }
             Backend::OpenAICompatible => {
-                let model = nonempty_or(&settings.ask_openai_model, &settings.openai_model);
+                let model = settings.openai_model.clone();
                 if !model.trim().is_empty() {
                     choices.push((model.clone().into(), Backend::OpenAICompatible, model));
                 }
             }
             Backend::ClaudePlan => {
-                let selected = settings.ask_claude_plan_model.trim();
+                let selected = settings.claude_plan_model.trim();
                 choices.extend(CLAUDE_MODELS.iter().map(|(slug, name)| {
                     (
                         getnotic_i18n::tr(name).into(),
@@ -174,18 +163,17 @@ fn reasoning_label(level: getnotic_core::settings::ReasoningLevel) -> &'static s
     }
 }
 
-fn ask_model_label(settings: &getnotic_core::Settings) -> String {
+fn model_label(backend: getnotic_core::settings::SummarizerBackend, id: &str) -> String {
     use getnotic_core::settings::SummarizerBackend as Backend;
-    let id = ask_model_id(settings);
-    match settings.ask_model_backend {
+    match backend {
         Backend::BuiltIn => getnotic_ai::catalog::entry(&id)
             .map(|entry| entry.display_name.to_string())
-            .unwrap_or(id),
-        Backend::Ollama | Backend::OpenAICompatible => id,
+            .unwrap_or_else(|| id.to_string()),
+        Backend::Ollama | Backend::OpenAICompatible | Backend::CodexConfig => id.to_string(),
         Backend::ClaudePlan if id.trim().is_empty() => {
             getnotic_i18n::tr("Claude Code default").to_string()
         }
-        Backend::ClaudePlan | Backend::CodexConfig => id,
+        Backend::ClaudePlan => id.to_string(),
     }
 }
 
@@ -251,6 +239,8 @@ pub struct AskPage {
     error: Option<String>,
     pending: Option<Uuid>,
     pending_session: Option<Uuid>,
+    selected_model: Option<(getnotic_core::settings::SummarizerBackend, String)>,
+    default_model: (getnotic_core::settings::SummarizerBackend, String),
     indexed_revision: Option<u64>,
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -291,6 +281,14 @@ impl AskPage {
                 }
             }),
             cx.observe(&data, |this, _, cx| {
+                let default_model = {
+                    let settings = &this.data.read(cx).settings;
+                    (settings.summarizer_backend, ask_model_id(settings))
+                };
+                if this.default_model != default_model {
+                    this.default_model = default_model;
+                    this.selected_model = None;
+                }
                 this.apply_result(cx);
                 let active = this.data.read(cx).section == crate::state::Section::Ask;
                 if active && !this.was_active {
@@ -305,6 +303,10 @@ impl AskPage {
             }),
         ];
         let active = data.read(cx).section == crate::state::Section::Ask;
+        let default_model = {
+            let settings = &data.read(cx).settings;
+            (settings.summarizer_backend, ask_model_id(settings))
+        };
         let mut this = Self {
             data,
             question,
@@ -323,6 +325,8 @@ impl AskPage {
             error: None,
             pending: None,
             pending_session: None,
+            selected_model: None,
+            default_model,
             indexed_revision: None,
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
@@ -641,33 +645,25 @@ impl AskPage {
         model: String,
         cx: &mut Context<Self>,
     ) {
+        let missing_local = backend == getnotic_core::settings::SummarizerBackend::BuiltIn
+            && !self.data.read(cx).models.installed.contains(&model);
+        let missing_runtime = missing_local
+            && !self
+                .data
+                .read(cx)
+                .models
+                .installed
+                .contains(&ASK_RUNTIME_ID.to_string());
+        self.selected_model = Some((backend, model.clone()));
         self.data.update(cx, |data, cx| {
-            let missing_local = backend == getnotic_core::settings::SummarizerBackend::BuiltIn
-                && !data.models.installed.contains(&model);
-            let missing_runtime =
-                missing_local && !data.models.installed.contains(&ASK_RUNTIME_ID.to_string());
-            let download_model = model.clone();
-            data.update_settings(
-                |settings| {
-                    use getnotic_core::settings::SummarizerBackend as Backend;
-                    settings.ask_model_backend = backend;
-                    match backend {
-                        Backend::BuiltIn => settings.ask_built_in_model_id = model,
-                        Backend::Ollama => settings.ask_ollama_model = model,
-                        Backend::OpenAICompatible => settings.ask_openai_model = model,
-                        Backend::ClaudePlan => settings.ask_claude_plan_model = model,
-                        Backend::CodexConfig => settings.ask_codex_model = model,
-                    }
-                },
-                cx,
-            );
             if missing_local {
-                data.request(AppEvent::DownloadModel(download_model), cx);
+                data.request(AppEvent::DownloadModel(model), cx);
             }
             if missing_runtime {
                 data.request(AppEvent::DownloadModel(ASK_RUNTIME_ID.into()), cx);
             }
         });
+        cx.notify();
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -696,6 +692,7 @@ impl AskPage {
         let Some(session_id) = self.active else {
             return;
         };
+        let settings = self.data.read(cx).settings.clone();
         let mut context = hits
             .iter()
             .enumerate()
@@ -783,6 +780,17 @@ impl AskPage {
         let request_id = Uuid::new_v4();
         self.pending = Some(request_id);
         self.pending_session = Some(session_id);
+        let model_backend = self
+            .selected_model
+            .as_ref()
+            .map(|(backend, _)| *backend)
+            .unwrap_or(settings.summarizer_backend);
+        let model_id = self
+            .selected_model
+            .as_ref()
+            .map(|(_, model)| model.clone())
+            .unwrap_or_else(|| ask_model_id(&settings));
+        let reasoning_level = settings.ask_reasoning_level;
         let data = self.data.clone();
         data.update(cx, |data, cx| {
             data.request(
@@ -791,9 +799,9 @@ impl AskPage {
                     question,
                     context,
                     history,
-                    model_backend: data.settings.ask_model_backend,
-                    model_id: ask_model_id(&data.settings),
-                    reasoning_level: data.settings.ask_reasoning_level,
+                    model_backend,
+                    model_id,
+                    reasoning_level,
                 },
                 cx,
             )
@@ -899,9 +907,17 @@ impl Render for AskPage {
             (data.settings.clone(), data.models.installed.clone())
         };
         let choices = ask_model_choices(&settings, &installed);
-        let selected_backend = settings.ask_model_backend;
-        let selected_model = ask_model_id(&settings);
-        let selected_model_label = ask_model_label(&settings);
+        let selected_backend = self
+            .selected_model
+            .as_ref()
+            .map(|(backend, _)| *backend)
+            .unwrap_or(settings.summarizer_backend);
+        let selected_model = self
+            .selected_model
+            .as_ref()
+            .map(|(_, model)| model.clone())
+            .unwrap_or_else(|| ask_model_id(&settings));
+        let selected_model_label = model_label(selected_backend, &selected_model);
         let selected_reasoning = settings.ask_reasoning_level;
         let attachments = self.attachments.iter().enumerate().map(|(index, file)| {
             let name = file.name.clone();
@@ -1308,33 +1324,33 @@ impl Render for AskPage {
 
 #[cfg(test)]
 mod tests {
-    use super::{ask_model_choices, ask_model_id, ask_model_label, read_attachment};
+    use super::{ask_model_choices, ask_model_id, model_label, read_attachment};
     use getnotic_core::{Settings, settings::SummarizerBackend};
 
     #[test]
-    fn global_ask_model_is_independent_from_meeting_think_model() {
+    fn ask_defaults_to_the_text_model() {
         let mut settings = Settings::default();
-        settings.built_in_model_id = "meeting-model".into();
-        settings.ask_built_in_model_id = "ask-model".into();
-        assert_eq!(ask_model_id(&settings), "ask-model");
+        settings.built_in_model_id = "text-model".into();
+        assert_eq!(ask_model_id(&settings), "text-model");
         assert_eq!(settings.summarizer_backend, SummarizerBackend::BuiltIn);
     }
 
     #[test]
-    fn composer_model_choices_follow_global_ask_source() {
+    fn composer_model_choices_follow_text_model_source() {
         let mut settings = Settings::default();
-        settings.ask_built_in_model_id = getnotic_ai::catalog::DEFAULT_THINK_ID.into();
+        settings.built_in_model_id = getnotic_ai::catalog::DEFAULT_THINK_ID.into();
         let choices =
             ask_model_choices(&settings, &[getnotic_ai::catalog::DEFAULT_THINK_ID.into()]);
         assert!(!choices.is_empty());
+        assert!(choices.len() > 1);
         assert!(
             choices
                 .iter()
                 .all(|(_, backend, _)| *backend == SummarizerBackend::BuiltIn)
         );
 
-        settings.ask_model_backend = SummarizerBackend::OpenAICompatible;
-        settings.ask_openai_model = "remote-model".into();
+        settings.summarizer_backend = SummarizerBackend::OpenAICompatible;
+        settings.openai_model = "remote-model".into();
         let choices = ask_model_choices(&settings, &["local-model".into()]);
         assert!(!choices.is_empty());
         assert!(
@@ -1351,7 +1367,7 @@ mod tests {
     fn remote_composer_includes_claude_code_default_model() {
         use getnotic_core::settings::SubscriptionPlan;
         let mut settings = Settings {
-            ask_model_backend: SummarizerBackend::ClaudePlan,
+            summarizer_backend: SummarizerBackend::ClaudePlan,
             ..Settings::default()
         };
         SubscriptionPlan::Claude.set_approved(&mut settings, true);
@@ -1360,7 +1376,10 @@ mod tests {
         assert!(choices.iter().any(|(_, backend, model)| {
             *backend == SummarizerBackend::ClaudePlan && model.is_empty()
         }));
-        assert!(ask_model_label(&settings).contains(getnotic_i18n::tr("Claude Code default")));
+        assert!(
+            model_label(settings.summarizer_backend, &ask_model_id(&settings))
+                .contains(getnotic_i18n::tr("Claude Code default"))
+        );
     }
 
     #[test]

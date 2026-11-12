@@ -47,7 +47,6 @@ pub enum SettingsCategory {
     General,
     Meetings,
     Models,
-    GlobalAsk,
     AudioNotes,
     Privacy,
 }

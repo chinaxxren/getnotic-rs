@@ -132,14 +132,6 @@ pub struct Settings {
     pub summarizer_backend: SummarizerBackend,
     #[serde(rename = "builtInModelID")]
     pub built_in_model_id: String,
-    /// Model controls shown in the global Ask composer, independent of meeting summaries.
-    pub ask_model_backend: SummarizerBackend,
-    pub ask_built_in_model_id: String,
-    pub ask_ollama_model: String,
-    pub ask_openai_model: String,
-    pub ask_claude_plan_model: String,
-    #[serde(default)]
-    pub ask_codex_model: String,
     pub ask_reasoning_level: ReasoningLevel,
     #[serde(rename = "ollamaBaseURL")]
     pub ollama_base_url: String,
@@ -230,12 +222,6 @@ impl Default for Settings {
             auto_transcription_vocabulary: true,
             summarizer_backend: SummarizerBackend::BuiltIn,
             built_in_model_id: "qwen3.5-4b".into(),
-            ask_model_backend: SummarizerBackend::BuiltIn,
-            ask_built_in_model_id: "qwen3.5-4b".into(),
-            ask_ollama_model: String::new(),
-            ask_openai_model: String::new(),
-            ask_claude_plan_model: String::new(),
-            ask_codex_model: String::new(),
             ask_reasoning_level: ReasoningLevel::Automatic,
             ollama_base_url: "http://localhost:11434".into(),
             ollama_model: String::new(),
@@ -332,7 +318,7 @@ impl Settings {
         }
     }
 
-    /// External meeting access follows the selected Think or Global Ask model.
+    /// External meeting access follows the configured text model.
     pub fn external_agent_meetings_access_enabled(&self) -> bool {
         fn selected(backend: SummarizerBackend, model: &str) -> bool {
             match backend {
@@ -352,34 +338,12 @@ impl Settings {
             SummarizerBackend::ClaudePlan => &self.claude_plan_model,
             SummarizerBackend::CodexConfig => "codex",
         };
-        let ask_model = match self.ask_model_backend {
-            SummarizerBackend::BuiltIn => {
-                nonempty_or(&self.ask_built_in_model_id, &self.built_in_model_id)
-            }
-            SummarizerBackend::Ollama => nonempty_or(&self.ask_ollama_model, &self.ollama_model),
-            SummarizerBackend::OpenAICompatible => {
-                nonempty_or(&self.ask_openai_model, &self.openai_model)
-            }
-            SummarizerBackend::ClaudePlan => {
-                nonempty_or(&self.ask_claude_plan_model, &self.claude_plan_model)
-            }
-            SummarizerBackend::CodexConfig => "codex",
-        };
         selected(self.summarizer_backend, think_model)
-            || selected(self.ask_model_backend, ask_model)
     }
 
     /// The subscription plan Think runs on, if any.
     pub fn think_plan(&self) -> Option<SubscriptionPlan> {
         SubscriptionPlan::for_backend(self.summarizer_backend)
-    }
-}
-
-fn nonempty_or<'a>(value: &'a str, fallback: &'a str) -> &'a str {
-    if value.trim().is_empty() {
-        fallback
-    } else {
-        value
     }
 }
 
@@ -552,7 +516,6 @@ impl SubscriptionPlan {
 
     pub fn is_approved(self, settings: &Settings) -> bool {
         settings.summarizer_backend == self.backend()
-            || settings.ask_model_backend == self.backend()
             || settings
                 .approved_remote_inference_origins
                 .iter()
@@ -667,19 +630,13 @@ mod tests {
 
         settings.summarizer_backend = SummarizerBackend::OpenAICompatible;
         settings.openai_model.clear();
-        settings.ask_built_in_model_id.clear();
-        assert!(settings.external_agent_meetings_access_enabled());
+        assert!(!settings.external_agent_meetings_access_enabled());
         settings.built_in_model_id.clear();
         assert!(!settings.external_agent_meetings_access_enabled());
 
-        settings.ask_model_backend = SummarizerBackend::ClaudePlan;
-        assert!(settings.external_agent_meetings_access_enabled());
-
-        settings.ask_model_backend = SummarizerBackend::OpenAICompatible;
-        settings.ask_openai_model.clear();
         settings.openai_model.clear();
         assert!(!settings.external_agent_meetings_access_enabled());
-        settings.ask_openai_model = "ask-model".into();
+        settings.openai_model = "ask-model".into();
         assert!(settings.external_agent_meetings_access_enabled());
     }
 

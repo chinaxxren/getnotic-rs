@@ -143,8 +143,9 @@ supported GPU, local models are slow, so Settings → Models → Connections als
 
 Choosing a remote server or ChatGPT/Claude plan selects that provider for the relevant feature;
 the selected plan may receive the feature's context.
-Global Ask lets you choose a model and reasoning level in its composer, independently of the
-meeting Think model. It reuses these configured provider connections and their existing consent.
+Global Ask defaults to the text model selected for meetings. Its composer lets you temporarily
+choose another model from that provider and a reasoning level; it reuses the configured provider
+connection and its existing consent.
 
 ## Install
 

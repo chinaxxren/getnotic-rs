@@ -27,11 +27,10 @@ use crate::state::{AppData, SettingsCategory};
 use crate::theme::{LbThemeExt as _, metric, ty};
 use crate::ui::{self, Ico, settings_row};
 
-pub const CATEGORIES: [SettingsCategory; 6] = [
+pub const CATEGORIES: [SettingsCategory; 5] = [
     SettingsCategory::General,
     SettingsCategory::Meetings,
     SettingsCategory::Models,
-    SettingsCategory::GlobalAsk,
     SettingsCategory::AudioNotes,
     SettingsCategory::Privacy,
 ];
@@ -41,7 +40,6 @@ fn category_icon(category: SettingsCategory) -> Ico {
         SettingsCategory::General => Ico::Settings,
         SettingsCategory::Meetings => Ico::Users,
         SettingsCategory::Models => Ico::Package,
-        SettingsCategory::GlobalAsk => Ico::MessageSquare,
         SettingsCategory::AudioNotes => Ico::AudioLines,
         SettingsCategory::Privacy => Ico::Lock,
     }
@@ -55,9 +53,6 @@ fn category_subtitle(category: SettingsCategory) -> &'static str {
         }
         SettingsCategory::Models => {
             getnotic_i18n::tr("Choose models for transcription, thinking, and search.")
-        }
-        SettingsCategory::GlobalAsk => {
-            getnotic_i18n::tr("Choose the model used for global questions.")
         }
         SettingsCategory::AudioNotes => {
             getnotic_i18n::tr("Choose which audio note libraries appear in navigation.")
@@ -266,9 +261,6 @@ impl SettingsPage {
         self.clear_search(window, cx);
         self.focused = Some(entry.id);
         self.pending_scroll = Some(entry.id);
-        if entry.category == SettingsCategory::Models {
-            self.models.page = models::ModelsPage::for_setting(entry.id);
-        }
         self.data
             .update(cx, |data, cx| data.open_settings(entry.category, cx));
         cx.notify();
@@ -355,7 +347,6 @@ impl SettingsPage {
             SettingsCategory::General => self.general_sections(cx),
             SettingsCategory::Meetings => self.meetings_sections(cx),
             SettingsCategory::Models => self.models_sections(window, cx),
-            SettingsCategory::GlobalAsk => self.global_ask_sections(window, cx),
             SettingsCategory::AudioNotes => self.audio_notes_sections(cx),
             SettingsCategory::Privacy => self.privacy_sections(cx),
         }
@@ -653,9 +644,6 @@ impl Render for SettingsPage {
                                 .pt(px(16.))
                                 .pb(px(14.))
                                 .gap(px(3.))
-                                .when(category == SettingsCategory::Models && !searching, |this| {
-                                    this.flex_row().items_center().gap(px(12.))
-                                })
                                 .child(
                                     div()
                                         .text_size(ty::PAGE_TITLE)
@@ -668,10 +656,7 @@ impl Render for SettingsPage {
                                         .text_size(ty::SECONDARY)
                                         .text_color(lb.text_secondary)
                                         .child(subtitle),
-                                )
-                                .when(category == SettingsCategory::Models && !searching, |this| {
-                                    this.child(div().flex_1()).child(self.model_tabs(cx))
-                                }),
+                                ),
                         ),
                     )
                     .child(div().flex_1().min_h_0().child(body)),

@@ -174,17 +174,10 @@ pub fn models_in_use(settings: &Settings) -> Vec<String> {
     if built_in {
         ids.push(settings.built_in_model_id.clone());
     }
-    let ask_built_in = settings.ask_model_backend == SummarizerBackend::BuiltIn;
-    if ask_built_in {
-        ids.push(nonempty_model(
-            &settings.ask_built_in_model_id,
-            &settings.built_in_model_id,
-        ));
-    }
     if settings.semantic_search_enabled {
         ids.push(getnotic_ai::catalog::EMBEDDING_MODEL_ID.to_string());
     }
-    if built_in || ask_built_in || settings.semantic_search_enabled {
+    if built_in || settings.semantic_search_enabled {
         ids.push(RUNTIME_ID.to_string());
     }
     ids
@@ -273,33 +266,11 @@ const BUDGETS: [GenerationBudget; 4] = [
     GenerationBudget::Unlimited,
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ModelsPage {
-    Official,
-    NonOfficial,
-}
-
-impl ModelsPage {
-    pub fn from_source(source: getnotic_core::settings::ModelSource) -> Self {
-        use getnotic_core::settings::ModelSource;
-        match source {
-            ModelSource::Official => ModelsPage::Official,
-            ModelSource::Local | ModelSource::Remote => ModelsPage::NonOfficial,
-        }
-    }
-
-    pub fn for_setting(_id: &str) -> Self {
-        ModelsPage::NonOfficial
-    }
-}
-
 /// The Models subpage and the connection form drafts.
 pub struct ModelsState {
-    pub page: ModelsPage,
     local_other_collapsed: bool,
     /// The connection form shown: OpenAI-compatible, Ollama, or a plan.
     pub(super) connection: SummarizerBackend,
-    pub(super) connection_role: ConnectionRole,
     /// ChatGPT and Claude plan accounts, loaded when their form shows.
     pub(super) plans: super::plans::PlansState,
     pub(super) openai_url: Entity<InputState>,
@@ -307,8 +278,6 @@ pub struct ModelsState {
     pub(super) api_key: Entity<InputState>,
     ollama_url: Entity<InputState>,
     ollama_model: Entity<InputState>,
-    ask_ollama_model: Entity<InputState>,
-    pub(super) ask_openai_model: Entity<InputState>,
     transcription_url: Entity<InputState>,
     transcription_model: Entity<InputState>,
     saved: Option<SharedString>,
@@ -335,15 +304,12 @@ impl ModelsState {
             TranscriptionProviderConfig::Local { .. } => ("https://api.deepgram.com", "nova-3"),
         };
         Self {
-            // Opens on the source the user chose last (选择模型).
-            page: ModelsPage::from_source(settings.model_source),
             local_other_collapsed: true,
             connection: if settings.summarizer_backend != SummarizerBackend::BuiltIn {
                 settings.summarizer_backend
             } else {
                 SummarizerBackend::OpenAICompatible
             },
-            connection_role: ConnectionRole::Think,
             plans: Default::default(),
             openai_url: field(
                 "https://example.com/v1",
@@ -369,18 +335,6 @@ impl ModelsState {
                 cx,
             ),
             ollama_model: field("Ollama model name", &settings.ollama_model, window, cx),
-            ask_ollama_model: field(
-                "Ollama model name",
-                &nonempty_model(&settings.ask_ollama_model, &settings.ollama_model),
-                window,
-                cx,
-            ),
-            ask_openai_model: field(
-                "Provider model identifier",
-                &nonempty_model(&settings.ask_openai_model, &settings.openai_model),
-                window,
-                cx,
-            ),
             transcription_url: field(
                 getnotic_i18n::tr("Live transcription server URL"),
                 transcription_url,
@@ -407,8 +361,6 @@ impl ModelsState {
             &state.openai_model,
             &state.ollama_url,
             &state.ollama_model,
-            &state.ask_ollama_model,
-            &state.ask_openai_model,
         ]
         .into_iter()
         .map(|input| {
@@ -452,16 +404,6 @@ impl ModelsState {
                 new.ollama_model.clone(),
             ),
             (
-                &self.ask_ollama_model,
-                nonempty_model(&old.ask_ollama_model, &old.ollama_model),
-                nonempty_model(&new.ask_ollama_model, &new.ollama_model),
-            ),
-            (
-                &self.ask_openai_model,
-                nonempty_model(&old.ask_openai_model, &old.openai_model),
-                nonempty_model(&new.ask_openai_model, &new.openai_model),
-            ),
-            (
                 &self.transcription_url,
                 transcription_config_url(&old.transcription_config.default).to_string(),
                 transcription_config_url(&new.transcription_config.default).to_string(),
@@ -483,11 +425,9 @@ impl ModelsState {
             SummarizerBackend::Ollama => &self.ollama_url,
             _ => &self.openai_url,
         };
-        let model = match (self.connection, self.connection_role) {
-            (SummarizerBackend::Ollama, ConnectionRole::Think) => &self.ollama_model,
-            (SummarizerBackend::Ollama, ConnectionRole::Ask) => &self.ask_ollama_model,
-            (_, ConnectionRole::Think) => &self.openai_model,
-            (_, ConnectionRole::Ask) => &self.ask_openai_model,
+        let model = match self.connection {
+            SummarizerBackend::Ollama => &self.ollama_model,
+            _ => &self.openai_model,
         };
         (
             url.read(cx).value().trim().to_string(),
@@ -499,22 +439,10 @@ impl ModelsState {
         let (url, model) = self.draft(cx);
         match self.connection {
             SummarizerBackend::Ollama => {
-                url != settings.ollama_base_url
-                    || model
-                        != if self.connection_role == ConnectionRole::Ask {
-                            nonempty_model(&settings.ask_ollama_model, &settings.ollama_model)
-                        } else {
-                            settings.ollama_model.clone()
-                        }
+                url != settings.ollama_base_url || model != settings.ollama_model
             }
             SummarizerBackend::OpenAICompatible => {
-                url != settings.openai_base_url
-                    || model
-                        != if self.connection_role == ConnectionRole::Ask {
-                            nonempty_model(&settings.ask_openai_model, &settings.openai_model)
-                        } else {
-                            settings.openai_model.clone()
-                        }
+                url != settings.openai_base_url || model != settings.openai_model
             }
             SummarizerBackend::BuiltIn
             | SummarizerBackend::ClaudePlan
@@ -529,13 +457,7 @@ impl SettingsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<Section> {
-        // The Models page always edits Think connections. Global Ask has its
-        // own provider context and must never leak into this page.
-        self.models.connection_role = ConnectionRole::Think;
-        match self.models.page {
-            ModelsPage::NonOfficial => self.combined_models(window, cx),
-            ModelsPage::Official => self.getnotic(cx),
-        }
+        self.combined_models(window, cx)
     }
 
     pub(super) fn audio_notes_sections(&self, cx: &mut Context<Self>) -> Vec<Section> {
@@ -603,78 +525,13 @@ impl SettingsPage {
         ]
     }
 
-    pub(super) fn model_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
-        let page = cx.entity();
-        let selected = match self.models.page {
-            ModelsPage::NonOfficial => 1,
-            ModelsPage::Official => 0,
-        };
-        let target = page.clone();
-        let labels = [
-            getnotic_i18n::tr("Official"),
-            getnotic_i18n::tr("Non-official"),
-        ];
-        let current = labels[selected];
-        let tabs = Button::new("settings-model-entry")
-            .outline()
-            .small()
-            .w(px(120.))
-            .label(current)
-            .icon(ui::violet_icon(Ico::ChevronDown))
-            .dropdown_menu(move |mut menu, _, _| {
-                for (index, label) in labels.iter().enumerate() {
-                    let target = target.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(*label)
-                            .checked(index == selected)
-                            .on_click(move |_, _, cx| {
-                                target.update(cx, |page, cx| {
-                                    let chosen = match index {
-                                        1 => ModelsPage::NonOfficial,
-                                        _ => ModelsPage::Official,
-                                    };
-                                    page.models.page = chosen;
-                                    // Remembered: recordings follow this choice.
-                                    page.data.update(cx, |data, cx| {
-                                        data.update_settings(
-                                            |s| {
-                                                if chosen == ModelsPage::Official {
-                                                    s.model_source = ModelSource::Official;
-                                                } else if s.model_source.is_official() {
-                                                    s.model_source = ModelSource::Local;
-                                                }
-                                            },
-                                            cx,
-                                        )
-                                    });
-                                    cx.notify();
-                                });
-                            }),
-                    );
-                }
-                menu
-            });
-        h_flex()
-            .items_center()
-            .gap(px(10.))
-            .child(
-                div()
-                    .text_size(ty::BODY)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(cx.lb().text)
-                    .child(getnotic_i18n::tr("Select model")),
-            )
-            .child(tabs)
-            .into_any_element()
-    }
-
     fn combined_models(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Section> {
         let settings = self.data.read(cx).settings.clone();
         let speech_remote = is_remote_speech(&settings);
         let text_remote = settings.summarizer_backend != SummarizerBackend::BuiltIn;
         let mut sections = self.active_models(cx);
 
-        // Keep each remote form beside its model selector; global local settings stay last.
+        // Keep each remote form beside its model selector; local settings stay last.
         let local_settings = sections.split_off(2);
         let text_model = sections.remove(1);
         let transcription = sections.remove(0);
@@ -694,149 +551,6 @@ impl SettingsPage {
         let mut ordered = vec![transcription, text_model];
         ordered.extend(local_settings);
         ordered
-    }
-
-    pub(super) fn global_ask_sections(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<Section> {
-        let (settings, status, downloads) = {
-            let data = self.data.read(cx);
-            (
-                data.settings.clone(),
-                data.models.clone(),
-                data.downloads.clone(),
-            )
-        };
-        let ask_remote = settings.ask_model_backend != SummarizerBackend::BuiltIn;
-        let source_data = self.data.clone();
-        let source_page = cx.entity();
-        let mut ask = Section::new(getnotic_i18n::tr("Global Ask model")).row(
-            "settings.askModelSource",
-            settings_row::content_row(
-                "settings.askModelSource",
-                settings_row::segmented(
-                    "settings-ask-model-source",
-                    &[getnotic_i18n::tr("Local"), getnotic_i18n::tr("Remote")],
-                    usize::from(ask_remote),
-                    move |index, _, cx| {
-                        let page = source_page.clone();
-                        let preferred_remote = page.read(cx).models.connection;
-                        source_data.update(cx, |data, cx| {
-                            data.update_settings(
-                                |s| set_ask_source(s, index == 1, preferred_remote),
-                                cx,
-                            );
-                        });
-                        page.update(cx, |page, cx| {
-                            let backend = page.data.read(cx).settings.ask_model_backend;
-                            if backend != SummarizerBackend::BuiltIn {
-                                page.models.connection = backend;
-                                page.models.connection_role = ConnectionRole::Ask;
-                            }
-                            cx.notify();
-                        });
-                    },
-                    cx,
-                ),
-                false,
-                cx,
-            ),
-        );
-        if settings.ask_model_backend == SummarizerBackend::BuiltIn {
-            let model_id =
-                nonempty_model(&settings.ask_built_in_model_id, &settings.built_in_model_id);
-            let needs = vec![model_id.clone(), RUNTIME_ID.to_string()];
-            let downloading = needs
-                .iter()
-                .find_map(|id| downloads.get(id))
-                .map(|download| download.fraction());
-            ask = ask.row(
-                "settings.askBuiltInModelID",
-                self.role_row(
-                    RoleRow {
-                        id: "settings.askBuiltInModelID",
-                        model: model_name(&model_id),
-                        remote: None,
-                        ready: status.installed.contains(&model_id)
-                            && status.runtime_backend.is_some(),
-                        downloading,
-                        needs,
-                        installed: status.installed,
-                    },
-                    RoleChoices::AskLocal,
-                    cx,
-                ),
-            );
-        } else {
-            self.models.connection = settings.ask_model_backend;
-            self.models.connection_role = ConnectionRole::Ask;
-            if let Some(form) = self
-                .connections(window, cx)
-                .into_iter()
-                .find(|section| section.ids.contains(&"settings.summarizerBackend"))
-            {
-                Self::merge_section(&mut ask, form);
-            }
-        }
-        vec![ask]
-    }
-
-    fn getnotic(&self, cx: &mut Context<Self>) -> Vec<Section> {
-        let lb = cx.lb().clone();
-        let logged_in = crate::bridge::getnotic_logged_in();
-        let status = if logged_in {
-            getnotic_i18n::tr(
-                "Connected. Meeting audio is streamed as 120 ms PCM chunks when recording.",
-            )
-        } else {
-            getnotic_i18n::tr(
-                "Sign in with the GetNotic QR code before using real-time transcription.",
-            )
-        };
-        let section = Section::new(getnotic_i18n::tr("GetNotic real-time transcription")).row(
-            "settings.getnotic-status",
-            settings_row::content_row(
-                "settings.getnotic-status",
-                h_flex()
-                    .gap(px(10.))
-                    .items_center()
-                    .child(ui::icon(
-                        if logged_in {
-                            Ico::CircleCheck
-                        } else {
-                            Ico::ShieldCheck
-                        },
-                        px(18.),
-                        if logged_in {
-                            lb.success_text
-                        } else {
-                            lb.text_secondary
-                        },
-                    ))
-                    .child(
-                        v_flex()
-                            .gap(px(3.))
-                            .child(div().text_size(ty::BODY).text_color(lb.text).child(
-                                if logged_in {
-                                    getnotic_i18n::tr("GetNotic account connected")
-                                } else {
-                                    getnotic_i18n::tr("GetNotic account not connected")
-                                },
-                            ))
-                            .child(
-                                div()
-                                    .text_size(ty::SECONDARY)
-                                    .text_color(lb.text_secondary)
-                                    .child(status),
-                            ),
-                    ),
-                false,
-                cx,
-            ),
-        );
-        vec![section]
     }
 
     fn active_models(&mut self, cx: &mut Context<Self>) -> Vec<Section> {
@@ -991,7 +705,6 @@ impl SettingsPage {
                             if index == 1 {
                                 page.models.connection = backend;
                             }
-                            page.models.connection_role = ConnectionRole::Think;
                             cx.notify();
                         });
                         text_data.update(cx, |data, cx| {
@@ -1346,36 +1059,53 @@ impl SettingsPage {
             ),
         );
 
-        let page = cx.entity();
-        let collapsed = self.models.local_other_collapsed;
-        let toggle = Section::new(None).row(
-            "settings.local-model-settings",
+        let heading = |id, title: &'static str, cx: &App| {
             settings_row::content_row(
-                "settings.local-model-settings",
-                Button::new("settings-local-model-settings-toggle")
-                    .ghost()
-                    .small()
-                    .icon(ui::violet_icon(if collapsed {
-                        Ico::ChevronRight
-                    } else {
-                        Ico::ChevronDown
-                    }))
-                    .label(getnotic_i18n::tr("Local model settings"))
-                    .on_click(move |_, _, cx| {
-                        page.update(cx, |page, cx| {
-                            page.models.local_other_collapsed = !page.models.local_other_collapsed;
-                            cx.notify();
-                        })
-                    }),
+                id,
+                div()
+                    .text_size(ty::BODY)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(cx.lb().text)
+                    .child(getnotic_i18n::tr(title)),
                 false,
                 cx,
-            ),
+            )
+        };
+        let page = cx.entity();
+        let collapsed = self.models.local_other_collapsed;
+        let toggle = Button::new("settings-local-model-settings-toggle")
+            .ghost()
+            .small()
+            .icon(ui::violet_icon(if collapsed {
+                Ico::ChevronRight
+            } else {
+                Ico::ChevronDown
+            }))
+            .label(getnotic_i18n::tr(if collapsed { "Expand" } else { "Hide" }))
+            .on_click(move |_, _, cx| {
+                page.update(cx, |page, cx| {
+                    page.models.local_other_collapsed = !page.models.local_other_collapsed;
+                    cx.notify();
+                })
+            });
+        let mut local_settings = Section::new(getnotic_i18n::tr("Local model settings")).row(
+            "settings.local-model-settings",
+            settings_row::content_row("settings.local-model-settings", toggle, false, cx),
         );
-        let mut sections = vec![roles, text_role, toggle];
         if !collapsed {
-            sections.extend([runtime, storage, budget]);
+            local_settings = local_settings.row(
+                "settings.llamaBackend",
+                heading("settings-llama-backend-heading", "llama.cpp", cx),
+            );
+            Self::merge_section(&mut local_settings, runtime);
+            local_settings = local_settings.row(
+                "settings.modelStorage",
+                heading("settings-model-storage-heading", "Model Storage", cx),
+            );
+            Self::merge_section(&mut local_settings, storage);
+            Self::merge_section(&mut local_settings, budget);
         }
-        sections
+        vec![roles, text_role, local_settings]
     }
 
     fn role_row(&self, row: RoleRow, choices: RoleChoices, cx: &mut Context<Self>) -> AnyElement {
@@ -1465,27 +1195,6 @@ impl SettingsPage {
                     .collect();
                 items
             }
-            RoleChoices::AskLocal => getnotic_ai::catalog::think_entries()
-                .map(|m| {
-                    let id = m.id;
-                    let selected_model = nonempty_model(
-                        &settings.ask_built_in_model_id,
-                        &settings.built_in_model_id,
-                    );
-                    (
-                        SharedString::from(format!(
-                            "{} · {}",
-                            m.display_name,
-                            size_label(m.size_bytes)
-                        )),
-                        selected_model == id,
-                        Box::new(move |s: &mut Settings| {
-                            s.ask_model_backend = SummarizerBackend::BuiltIn;
-                            s.ask_built_in_model_id = id.into();
-                        }) as Box<dyn Fn(&mut Settings)>,
-                    )
-                })
-                .collect(),
         };
         let options = std::rc::Rc::new(options);
         let change = Button::new(SharedString::from(format!("{}-change", row.id)))
@@ -1513,7 +1222,6 @@ impl SettingsPage {
                                             if backend != SummarizerBackend::BuiltIn {
                                                 page.models.connection = backend;
                                             }
-                                            page.models.connection_role = ConnectionRole::Think;
                                             cx.notify();
                                         });
                                     }
@@ -1620,7 +1328,6 @@ impl SettingsPage {
         let is_ollama = connection == SummarizerBackend::Ollama;
         let plan = SubscriptionPlan::for_backend(connection);
         let used_by_think = settings.summarizer_backend == connection;
-        let used_by_ask = settings.ask_model_backend == connection;
         let (draft_url, _) = self.models.draft(cx);
         let has_changes = self.models.has_changes(&settings, cx);
 
@@ -1635,8 +1342,7 @@ impl SettingsPage {
                         .icon(ui::violet_icon(Ico::ChevronLeft))
                         .label(getnotic_i18n::tr("Models"))
                         .on_click(move |_, _, cx| {
-                            back_page.update(cx, |page, cx| {
-                                page.models.page = ModelsPage::NonOfficial;
+                            back_page.update(cx, |_page, cx| {
                                 cx.notify();
                             })
                         }),
@@ -1660,7 +1366,6 @@ impl SettingsPage {
 
         let tab_page = page.clone();
         let tab_data = self.data.clone();
-        let connection_role = self.models.connection_role;
         const TABS: [SummarizerBackend; 4] = [
             SummarizerBackend::OpenAICompatible,
             SummarizerBackend::Ollama,
@@ -1682,11 +1387,7 @@ impl SettingsPage {
                     page.models.saved = None;
                     cx.notify();
                 });
-                if connection_role == ConnectionRole::Ask {
-                    tab_data.update(cx, |data, cx| {
-                        data.update_settings(|s| s.ask_model_backend = TABS[index], cx)
-                    });
-                } else if matches!(
+                if matches!(
                     TABS[index],
                     SummarizerBackend::CodexConfig | SummarizerBackend::ClaudePlan
                 ) {
@@ -1698,14 +1399,11 @@ impl SettingsPage {
             cx,
         );
         let use_data = self.data.clone();
-        let ask_data = self.data.clone();
-        let use_page = page.clone();
-        let ask_page = page.clone();
         let used_row = h_flex()
             .gap(px(8.))
             .items_center()
             .child(ui::icon(
-                if used_by_think || used_by_ask {
+                if used_by_think {
                     Ico::CircleCheck
                 } else {
                     Ico::Network
@@ -1717,11 +1415,9 @@ impl SettingsPage {
                 div()
                     .text_size(ty::BODY)
                     .text_color(lb.text_secondary)
-                    .child(match (used_by_think, used_by_ask) {
-                        (true, true) => getnotic_i18n::tr("Used by Think and Ask"),
-                        (true, false) => getnotic_i18n::tr("Used by Think"),
-                        (false, true) => getnotic_i18n::tr("Used by Ask"),
-                        (false, false) => getnotic_i18n::tr("Available for Think and Ask"),
+                    .child(match used_by_think {
+                        true => getnotic_i18n::tr("Used by text model"),
+                        false => getnotic_i18n::tr("Available for text model"),
                     }),
             )
             .when(!used_by_think, |this| {
@@ -1729,31 +1425,10 @@ impl SettingsPage {
                     Button::new("settings-use-connection")
                         .outline()
                         .xsmall()
-                        .label(getnotic_i18n::tr("Use for Think"))
+                        .label(getnotic_i18n::tr("Use for text model"))
                         .on_click(move |_, _, cx| {
-                            use_page.update(cx, |page, cx| {
-                                page.models.connection_role = ConnectionRole::Think;
-                                cx.notify();
-                            });
                             use_data.update(cx, |data, cx| {
                                 data.update_settings(|s| s.summarizer_backend = connection, cx)
-                            })
-                        }),
-                )
-            })
-            .when(!used_by_ask, |this| {
-                this.child(
-                    Button::new("settings-use-connection-for-ask")
-                        .outline()
-                        .xsmall()
-                        .label(getnotic_i18n::tr("Use for Ask"))
-                        .on_click(move |_, _, cx| {
-                            ask_page.update(cx, |page, cx| {
-                                page.models.connection_role = ConnectionRole::Ask;
-                                cx.notify();
-                            });
-                            ask_data.update(cx, |data, cx| {
-                                data.update_settings(|s| s.ask_model_backend = connection, cx)
                             })
                         }),
                 )
@@ -1771,9 +1446,7 @@ impl SettingsPage {
                 .child(Input::new(input))
         };
         let mut form = v_flex().w_full().gap(px(14.)).child(tabs);
-        if connection_role == ConnectionRole::Think {
-            form = form.child(used_row);
-        }
+        form = form.child(used_row);
         let transcription_data = self.data.clone();
         let transcription_provider = match &settings.transcription_config.default {
             TranscriptionProviderConfig::Remote { provider, .. } => *provider,
@@ -1889,8 +1562,7 @@ impl SettingsPage {
             ),
         );
         let show_transcription = is_remote_speech(&settings);
-        let show_text = settings.summarizer_backend != SummarizerBackend::BuiltIn
-            || settings.ask_model_backend != SummarizerBackend::BuiltIn;
+        let show_text = settings.summarizer_backend != SummarizerBackend::BuiltIn;
         if let Some(plan) = plan {
             let form = form.child(self.plan_form(plan, cx));
             let mut sections = Vec::new();
@@ -1912,16 +1584,13 @@ impl SettingsPage {
         }
         let is_codex = self.models.connection == SummarizerBackend::CodexConfig;
         if is_codex {
-            form =
-                form.child(self.codex_form(self.models.connection_role == ConnectionRole::Ask, cx));
+            form = form.child(self.codex_form(false, cx));
         }
-        let model_input = match (is_ollama, self.models.connection_role) {
-            (true, ConnectionRole::Think) => &self.models.ollama_model,
-            (true, ConnectionRole::Ask) => &self.models.ask_ollama_model,
-            (false, ConnectionRole::Think) => &self.models.openai_model,
-            (false, ConnectionRole::Ask) => &self.models.ask_openai_model,
+        let model_input = if is_ollama {
+            &self.models.ollama_model
+        } else {
+            &self.models.openai_model
         };
-        let ask = self.models.connection_role == ConnectionRole::Ask;
         if is_codex {
             // Codex CLI owns its endpoint and credentials.
         } else if is_ollama {
@@ -1930,9 +1599,7 @@ impl SettingsPage {
                 &self.models.ollama_url,
                 cx,
             ));
-            if !ask {
-                form = form.child(field(getnotic_i18n::tr("Model ID"), model_input, cx));
-            }
+            form = form.child(field(getnotic_i18n::tr("Model ID"), model_input, cx));
         } else {
             let key_data = self.data.clone();
             let key_input = self.models.api_key.clone();
@@ -1969,9 +1636,7 @@ impl SettingsPage {
                         cx,
                     )),
             );
-            if !ask {
-                form = form.child(field(getnotic_i18n::tr("Model ID"), model_input, cx));
-            }
+            form = form.child(field(getnotic_i18n::tr("Model ID"), model_input, cx));
             form = form.child(
                     v_flex()
                         .gap(px(5.))
@@ -2113,23 +1778,14 @@ impl SettingsPage {
     pub(super) fn save_connection(&mut self, cx: &mut Context<Self>) {
         let (url, model) = self.models.draft(cx);
         let ollama = self.models.connection == SummarizerBackend::Ollama;
-        let ask = self.models.connection_role == ConnectionRole::Ask;
         self.update_settings(
             move |s| {
                 if ollama {
                     s.ollama_base_url = url;
-                    if ask {
-                        s.ask_ollama_model = model;
-                    } else {
-                        s.ollama_model = model;
-                    }
+                    s.ollama_model = model;
                 } else {
                     s.openai_base_url = url;
-                    if ask {
-                        s.ask_openai_model = model;
-                    } else {
-                        s.openai_model = model;
-                    }
+                    s.openai_model = model;
                 }
             },
             cx,
@@ -2223,85 +1879,6 @@ fn plan_model_name(settings: &Settings) -> String {
     }
 }
 
-fn nonempty_model(value: &str, fallback: &str) -> String {
-    if value.trim().is_empty() {
-        fallback.to_string()
-    } else {
-        value.to_string()
-    }
-}
-
-fn ask_model_for_backend(settings: &Settings, backend: SummarizerBackend) -> String {
-    match backend {
-        SummarizerBackend::BuiltIn => {
-            nonempty_model(&settings.ask_built_in_model_id, &settings.built_in_model_id)
-        }
-        SummarizerBackend::Ollama => {
-            nonempty_model(&settings.ask_ollama_model, &settings.ollama_model)
-        }
-        SummarizerBackend::OpenAICompatible => {
-            nonempty_model(&settings.ask_openai_model, &settings.openai_model)
-        }
-        SummarizerBackend::ClaudePlan => {
-            nonempty_model(&settings.ask_claude_plan_model, &settings.claude_plan_model)
-        }
-        SummarizerBackend::CodexConfig => getnotic_ai::plans::codex::provider()
-            .map(|provider| nonempty_model(&settings.ask_codex_model, &provider.model))
-            .unwrap_or_else(|_| getnotic_i18n::tr("Codex CLI default").to_string()),
-    }
-}
-
-fn remote_ask_backend(settings: &Settings) -> SummarizerBackend {
-    if !settings.ask_ollama_model.trim().is_empty() {
-        SummarizerBackend::Ollama
-    } else {
-        SummarizerBackend::OpenAICompatible
-    }
-}
-
-fn set_ask_source(settings: &mut Settings, remote: bool, preferred_remote: SummarizerBackend) {
-    settings.ask_model_backend = if remote {
-        if settings.ask_model_backend == SummarizerBackend::BuiltIn {
-            if preferred_remote == SummarizerBackend::BuiltIn {
-                remote_ask_backend(settings)
-            } else {
-                preferred_remote
-            }
-        } else {
-            settings.ask_model_backend
-        }
-    } else {
-        SummarizerBackend::BuiltIn
-    };
-}
-
-fn ask_plan_model_name(settings: &Settings, backend: SummarizerBackend) -> String {
-    let model = ask_model_for_backend(settings, backend);
-    let label = getnotic_i18n::tr(backend.label());
-    if model.is_empty() {
-        if backend == SummarizerBackend::ClaudePlan {
-            format!("{} · {label}", getnotic_i18n::tr("Claude Code default"))
-        } else {
-            label.to_string()
-        }
-    } else {
-        format!("{model} · {label}")
-    }
-}
-
-pub(super) fn ask_model_label(settings: &Settings) -> String {
-    let model = ask_model_for_backend(settings, settings.ask_model_backend);
-    match settings.ask_model_backend {
-        SummarizerBackend::BuiltIn => model_name(&model),
-        SummarizerBackend::Ollama if model.is_empty() => getnotic_i18n::tr("Ollama").into(),
-        SummarizerBackend::OpenAICompatible if model.is_empty() => {
-            getnotic_i18n::tr("OpenAI-compatible server").into()
-        }
-        SummarizerBackend::ClaudePlan => ask_plan_model_name(settings, settings.ask_model_backend),
-        backend => format!("{} · {}", model, getnotic_i18n::tr(backend.label())),
-    }
-}
-
 struct RoleRow {
     id: &'static str,
     model: String,
@@ -2318,13 +1895,6 @@ struct RoleRow {
 enum RoleChoices {
     SpeechLocal,
     ThinkLocal,
-    AskLocal,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ConnectionRole {
-    Think,
-    Ask,
 }
 
 /// "On this PC · Downloaded", or a remote origin in an amber capsule.
@@ -2385,109 +1955,11 @@ fn confirm_remove(data: Entity<AppData>, id: String, window: &mut Window, cx: &m
 #[cfg(test)]
 mod tests {
     use super::*;
-    use getnotic_core::settings::SummarizerBackend;
-
-    #[test]
-    fn local_and_remote_sources_share_the_nonofficial_page() {
-        assert!(matches!(
-            ModelsPage::from_source(ModelSource::Official),
-            ModelsPage::Official
-        ));
-        assert!(matches!(
-            ModelsPage::from_source(ModelSource::Local),
-            ModelsPage::NonOfficial
-        ));
-        assert!(matches!(
-            ModelsPage::from_source(ModelSource::Remote),
-            ModelsPage::NonOfficial
-        ));
-    }
 
     #[test]
     fn model_labels_are_stable() {
         assert_eq!(size_label(2_740_937_888), "2.7 GB");
         assert_eq!(size_label(730_895_584), "731 MB");
         assert_eq!(model_name("qwen3.5-4b"), "Qwen3.5 4B");
-    }
-
-    #[test]
-    fn ask_model_override_is_independent_and_empty_value_follows_connection() {
-        let mut settings = Settings {
-            ollama_model: "shared-model".into(),
-            ask_ollama_model: String::new(),
-            ..Settings::default()
-        };
-        assert_eq!(
-            ask_model_for_backend(&settings, SummarizerBackend::Ollama),
-            "shared-model"
-        );
-
-        settings.ask_ollama_model = "ask-model".into();
-        assert_eq!(
-            ask_model_for_backend(&settings, SummarizerBackend::Ollama),
-            "ask-model"
-        );
-        assert_eq!(settings.ollama_model, "shared-model");
-    }
-
-    #[test]
-    fn switching_global_ask_to_remote_preserves_available_provider_choice() {
-        let mut settings = Settings {
-            ollama_model: "think-ollama-model".into(),
-            ask_ollama_model: "ask-model".into(),
-            ..Settings::default()
-        };
-        assert_eq!(remote_ask_backend(&settings), SummarizerBackend::Ollama);
-
-        settings.ask_ollama_model.clear();
-        assert_eq!(
-            remote_ask_backend(&settings),
-            SummarizerBackend::OpenAICompatible
-        );
-    }
-
-    #[test]
-    fn changing_global_ask_source_never_changes_think() {
-        let mut settings = Settings {
-            summarizer_backend: SummarizerBackend::Ollama,
-            ollama_model: "think-model".into(),
-            ask_model_backend: SummarizerBackend::BuiltIn,
-            ..Settings::default()
-        };
-        set_ask_source(&mut settings, true, SummarizerBackend::OpenAICompatible);
-        assert_eq!(
-            settings.ask_model_backend,
-            SummarizerBackend::OpenAICompatible
-        );
-        assert_eq!(settings.summarizer_backend, SummarizerBackend::Ollama);
-
-        set_ask_source(&mut settings, false, SummarizerBackend::OpenAICompatible);
-        assert_eq!(settings.ask_model_backend, SummarizerBackend::BuiltIn);
-        assert_eq!(settings.summarizer_backend, SummarizerBackend::Ollama);
-    }
-
-    #[test]
-    fn global_ask_returns_to_codex_after_local_toggle() {
-        let mut settings = Settings {
-            ask_model_backend: SummarizerBackend::CodexConfig,
-            ..Settings::default()
-        };
-        set_ask_source(&mut settings, false, SummarizerBackend::CodexConfig);
-        assert_eq!(settings.ask_model_backend, SummarizerBackend::BuiltIn);
-        set_ask_source(&mut settings, true, SummarizerBackend::CodexConfig);
-        assert_eq!(settings.ask_model_backend, SummarizerBackend::CodexConfig);
-    }
-
-    #[test]
-    fn global_ask_local_uses_the_single_think_model_source() {
-        let settings = Settings {
-            built_in_model_id: "qwen3.5-4b".into(),
-            ask_built_in_model_id: String::new(),
-            ..Settings::default()
-        };
-        assert_eq!(
-            ask_model_for_backend(&settings, SummarizerBackend::BuiltIn),
-            "qwen3.5-4b"
-        );
     }
 }

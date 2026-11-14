@@ -537,7 +537,7 @@ fn markdown_visible_lines(markdown: &str) -> Vec<(String, usize, f32, bool)> {
             if let Some(rest) = text.strip_prefix('#') {
                 let level = 1 + rest.chars().take_while(|ch| *ch == '#').count();
                 (
-                    rest.trim_start_matches('#').trim().replace("**", ""),
+                    getnotic_i18n::tr(rest.trim_start_matches('#').trim()).to_string(),
                     level,
                     0.,
                     false,
@@ -551,10 +551,45 @@ fn markdown_visible_lines(markdown: &str) -> Vec<(String, usize, f32, bool)> {
                     true,
                 )
             } else {
-                (text.replace("**", ""), 0, 0., false)
+                (
+                    localize_summary_metadata(text).replace("**", ""),
+                    0,
+                    0.,
+                    false,
+                )
             }
         })
         .collect()
+}
+
+fn localize_summary_metadata(line: &str) -> String {
+    let pieces = line.split(" · ").collect::<Vec<_>>();
+    if pieces.len() < 2 {
+        return line.to_string();
+    }
+    let Some(items) = pieces
+        .iter()
+        .map(|piece| {
+            let rest = piece.strip_prefix("**")?;
+            let (label, value) = rest.split_once(":**")?;
+            Some((label, value.trim()))
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return line.to_string();
+    };
+    items
+        .into_iter()
+        .map(|(label, value)| {
+            let value = if matches!(label, "Template" | "Language") {
+                getnotic_i18n::tr(value)
+            } else {
+                value
+            };
+            format!("**{}:** {value}", getnotic_i18n::tr(label))
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 fn local_summary_search_segments(doc: &MeetingDoc) -> Vec<String> {
@@ -849,7 +884,9 @@ fn empty(text: &'static str, cx: &App) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{Turn, join_text, summary_content, transcript_tab_content};
+    use super::{
+        Turn, join_text, localize_summary_metadata, summary_content, transcript_tab_content,
+    };
 
     #[test]
     fn exports_the_selected_transcript_language() {
@@ -874,6 +911,18 @@ mod tests {
         let (text, markdown) = summary_content("## Decision\n\n- **Ship** it");
         assert_eq!(text, "Decision\n\n• Ship it");
         assert_eq!(markdown, "## Decision\n\n- **Ship** it");
+    }
+
+    #[test]
+    fn localizes_stored_summary_metadata_without_changing_markdown() {
+        getnotic_i18n::set_language("zh-Hans");
+        assert_eq!(
+            localize_summary_metadata(
+                "**Duration:** 4 min · **App:** Recording · **Template:** Meeting · **Language:** Simplified Chinese (Mandarin) · **Model:** opus"
+            ),
+            "**时长:** 4 min · **应用:** Recording · **模板:** 会议 · **语言:** 简体中文（普通话） · **模型:** opus"
+        );
+        getnotic_i18n::set_language("en");
     }
 
     #[test]

@@ -16,8 +16,9 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, FontWeight,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
+    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, Entity,
+    Focusable as _, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Render, ScrollDelta, ScrollWheelEvent, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 
@@ -45,6 +46,7 @@ pub struct DocumentsPage {
     error: Option<SharedString>,
     save_error: Option<SharedString>,
     save_generation: u64,
+    floating_title_visible: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -108,6 +110,7 @@ impl DocumentsPage {
             error,
             save_error: None,
             save_generation: 0,
+            floating_title_visible: true,
             _subscriptions: subscriptions,
         };
         page._subscriptions.push(cx.on_app_quit(|page, cx| {
@@ -140,6 +143,12 @@ impl DocumentsPage {
             .map_or_else(Vec::new, |store| store.borrow_mut().list());
         self.entries
             .sort_by(|a, b| b.meta.modified.cmp(&a.meta.modified));
+        log::info!(
+            "document library refreshed root={} entries={} folders={}",
+            Store::root_dir().display(),
+            self.entries.len(),
+            self.folders.len()
+        );
         if let DocumentFilter::Folder(id) = &self.filter
             && !self.folders.iter().any(|folder| &folder.id == id)
         {
@@ -500,9 +509,10 @@ impl DocumentsPage {
         cx.notify();
     }
 
-    fn open(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected.as_deref() == Some(id.as_str()) {
             self.editing = true;
+            self.floating_title_visible = true;
             cx.notify();
             return;
         }
@@ -625,6 +635,7 @@ impl DocumentsPage {
         }
         self.selected = Some(id);
         self.editing = true;
+        self.floating_title_visible = true;
         self.editor = Some(editor);
         self.reload();
         self.sync_links(cx);
@@ -1149,9 +1160,6 @@ impl DocumentsPage {
             .entries
             .iter()
             .filter(|entry| {
-                if entry.body.trim().is_empty() {
-                    return false;
-                }
                 let in_filter = match &filter {
                     DocumentFilter::Unfiled => entry.meta.folder_id.is_none(),
                     DocumentFilter::Folder(id) => entry.meta.folder_id.as_deref() == Some(id),
@@ -1163,6 +1171,12 @@ impl DocumentsPage {
             })
             .cloned()
             .collect();
+        log::info!(
+            "document list rendered filter={:?} query={:?} rows={}",
+            filter,
+            query,
+            entries.len()
+        );
         let mono = cx.theme().mono_font_family.clone();
         let page = cx.entity();
         let rows = entries
@@ -1332,28 +1346,40 @@ impl DocumentsPage {
                 .into_any_element()
             })
             .collect::<Vec<_>>();
+        let has_rows = !rows.is_empty();
         let header = crate::ui::list_table::header(cx);
-        let body: AnyElement = if rows.is_empty() {
-            div()
+        let body: AnyElement = if !has_rows {
+            v_flex()
                 .flex_1()
                 .min_h_0()
-                .child(ui::empty_state(
-                    Ico::FileText,
-                    getnotic_i18n::tr("No documents yet"),
-                    getnotic_i18n::tr("Create a document to start writing."),
-                    cx,
-                ))
+                .items_center()
+                .justify_center()
+                .child(
+                    ui::empty_state(
+                        Ico::FileText,
+                        getnotic_i18n::tr("No documents yet"),
+                        getnotic_i18n::tr("Create a document to start writing."),
+                        cx,
+                    )
+                    .w_full(),
+                )
                 .into_any_element()
         } else {
             gpui_kit::component::v_flex()
+                .id("document-rows")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scrollbar()
+                .w_full()
+                .overflow_y_scroll()
                 .children(rows)
                 .into_any_element()
         };
         crate::ui::list_table::page_frame()
-            .child(crate::ui::list_table::surface(cx).child(header).child(body))
+            .child(
+                crate::ui::list_table::surface(cx)
+                    .when(has_rows, |surface| surface.child(header))
+                    .child(body),
+            )
             .into_any_element()
     }
 
@@ -1591,6 +1617,36 @@ impl Page for DocumentsPage {
         getnotic_i18n::tr("Text notes").into()
     }
 
+    fn leading(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.editing || self.selected.is_none() {
+            return None;
+        }
+        let page = cx.entity();
+        let data = self.data.clone();
+        let return_to_ask = data.read(cx).return_to_ask;
+        Some(
+            Button::new("document-back")
+                .ghost()
+                .icon(ui::icon(Ico::ArrowLeft, px(16.), cx.lb().text))
+                .tooltip(getnotic_i18n::tr("Back"))
+                .on_click(move |_, _, cx| {
+                    if page.update(cx, |page, cx| page.save_before_window_close(cx)) {
+                        data.update(cx, |data, cx| {
+                            data.return_to_ask = false;
+                            data.document_focus = None;
+                            if return_to_ask {
+                                data.navigate(crate::state::Section::Ask, cx);
+                            } else {
+                                page.update(cx, |page, cx| page.show_list(cx));
+                                data.navigate(crate::state::Section::Documents, cx);
+                            }
+                        });
+                    }
+                })
+                .into_any_element(),
+        )
+    }
+
     fn toolbar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let page = cx.entity();
         let e = crate::ui::echo::echo(cx);
@@ -1720,6 +1776,44 @@ impl Render for DocumentsPage {
         let is_save_error = self.save_error.is_some();
         let error = self.save_error.clone().or_else(|| self.error.clone());
         let page = cx.entity();
+        let selected_title = self.selected.as_ref().and_then(|id| {
+            self.entries
+                .iter()
+                .find(|entry| &entry.id == id)
+                .map(|entry| entry.title.clone())
+        });
+        let title_visible = self.floating_title_visible;
+        let floating_title = selected_title.map(|title| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .max_w(px(560.))
+                        .min_w_0()
+                        .px(px(16.))
+                        .py(px(8.))
+                        .bg(cx.lb().window)
+                        .border_1()
+                        .border_color(cx.lb().separator)
+                        .rounded(px(6.))
+                        .text_center()
+                        .text_size(ty::BODY)
+                        .text_color(cx.lb().text)
+                        .truncate()
+                        .child(title),
+                )
+                .opacity(if self.floating_title_visible { 1. } else { 0. })
+                .with_animation(
+                    "floating-document-title",
+                    Animation::new(std::time::Duration::from_millis(180)),
+                    move |this, delta| this.opacity(if title_visible { delta } else { 1. - delta }),
+                )
+        });
         let error_notice = error.map(|error| {
             div()
                 .absolute()
@@ -1785,7 +1879,27 @@ impl Render for DocumentsPage {
         gpui_kit::component::v_flex()
             .size_full()
             .bg(cx.lb().window)
-            .child(content)
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+                        let dy = match event.delta {
+                            ScrollDelta::Pixels(point) => f32::from(point.y),
+                            ScrollDelta::Lines(point) => point.y,
+                        };
+                        if dy < 0. {
+                            this.floating_title_visible = false;
+                        } else if dy > 0. {
+                            this.floating_title_visible = true;
+                        }
+                        cx.notify();
+                    }))
+                    .child(content)
+                    .when(editing, |this| {
+                        this.when_some(floating_title, |this, title| this.child(title))
+                    }),
+            )
             .when_some(error_notice, |d, error| d.child(error))
     }
 }

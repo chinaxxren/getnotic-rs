@@ -139,6 +139,8 @@ pub struct AppData {
     pub section: Section,
     pub settings_category: SettingsCategory,
     pub meeting_focus: Option<MeetingFocus>,
+    pub document_focus: Option<String>,
+    pub return_to_ask: bool,
     pub official_auto_summary_enabled: Option<bool>,
     pub official_auto_summary_loading: bool,
     pub official_auto_summary_saving: bool,
@@ -297,6 +299,8 @@ impl AppData {
             section: Section::Meetings,
             settings_category: SettingsCategory::General,
             meeting_focus: None,
+            document_focus: None,
+            return_to_ask: false,
             official_auto_summary_enabled: None,
             official_auto_summary_loading: false,
             official_auto_summary_saving: false,
@@ -352,6 +356,25 @@ impl AppData {
             at,
         });
         self.section = Section::Meetings;
+        cx.notify();
+    }
+
+    pub fn open_meeting_from_ask(
+        &mut self,
+        meeting_id: Uuid,
+        tab: MeetingTab,
+        at: Option<f64>,
+        cx: &mut Context<Self>,
+    ) {
+        self.return_to_ask = true;
+        self.open_meeting(meeting_id, tab, at, cx);
+    }
+
+    pub fn open_document(&mut self, document_id: impl Into<String>, cx: &mut Context<Self>) {
+        self.meeting_focus = None;
+        self.return_to_ask = true;
+        self.document_focus = Some(document_id.into());
+        self.section = Section::Documents;
         cx.notify();
     }
 
@@ -853,12 +876,14 @@ pub enum AppEvent {
         request_id: Uuid,
         question: String,
         history: Vec<(String, String)>,
+        answer_language: String,
     },
     AskKnowledge {
         request_id: Uuid,
         question: String,
         context: String,
         history: Vec<(String, String)>,
+        answer_language: String,
         model_backend: getnotic_core::settings::SummarizerBackend,
         model_id: String,
         reasoning_level: getnotic_core::settings::ReasoningLevel,

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result, bail};
 use chrono::{DateTime, Datelike as _, Local, Utc};
 use parking_lot::Mutex;
-use rusqlite::{Connection, OptionalExtension as _};
+use rusqlite::{Connection, OptionalExtension as _, params_from_iter};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -69,6 +69,12 @@ CREATE TABLE IF NOT EXISTS knowledge_sources (
     content TEXT NOT NULL,
     updated_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS knowledge_graph_edges (
+    source_id TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    PRIMARY KEY (source_id, target_id)
+);
+CREATE INDEX IF NOT EXISTS idx_knowledge_graph_edges_target ON knowledge_graph_edges(target_id);
 CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(
     title, content, source_type UNINDEXED, source_id UNINDEXED,
     tokenize='unicode61 remove_diacritics 2'
@@ -180,6 +186,13 @@ pub struct WikiPage {
     pub title: String,
     pub content: String,
     pub updated_at: f64,
+}
+
+fn is_cjk(character: char) -> bool {
+    matches!(
+        character as u32,
+        0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff
+    )
 }
 
 /// Result of resolving a CLI/MCP meeting reference.
@@ -323,16 +336,50 @@ impl Library {
     }
 
     pub fn search_knowledge(&self, query: &str, limit: usize) -> Result<Vec<KnowledgeHit>> {
+        self.search_knowledge_from_sources(query, limit, None)
+    }
+
+    /// Searches the FTS index, optionally restricted to a set of source types.
+    pub fn search_knowledge_from_sources(
+        &self,
+        query: &str,
+        limit: usize,
+        source_types: Option<&[&str]>,
+    ) -> Result<Vec<KnowledgeHit>> {
         if query.trim().is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
+        if source_types.is_some_and(<[&str]>::is_empty) {
+            return Ok(Vec::new());
+        }
+        let source_filter = source_types
+            .map(|types| {
+                format!(
+                    " AND s.source_type IN ({})",
+                    (3..3 + types.len())
+                        .map(|index| format!("?{index}"))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                )
+            })
+            .unwrap_or_default();
+        let sql_limit = limit as i64;
         for mode in [crate::search::MatchMode::All, crate::search::MatchMode::Any] {
             let Some(expression) = crate::search::fts_query(query, mode) else {
                 continue;
             };
             let hits = self.with_db(|db| {
-                let mut statement = db.prepare("SELECT f.source_type, f.source_id, s.title, snippet(knowledge_fts, 1, '«', '»', '…', 16), s.content, bm25(knowledge_fts) FROM knowledge_fts AS f JOIN knowledge_sources AS s ON s.source_type=f.source_type AND s.source_id=f.source_id WHERE knowledge_fts MATCH ?1 ORDER BY bm25(knowledge_fts) LIMIT ?2")?;
-                let rows = statement.query_map(rusqlite::params![expression, limit as i64], |row| Ok(KnowledgeHit {
+                let sql = format!("SELECT f.source_type, f.source_id, s.title, snippet(knowledge_fts, 1, '«', '»', '…', 16), s.content, bm25(knowledge_fts) FROM knowledge_fts AS f JOIN knowledge_sources AS s ON s.source_type=f.source_type AND s.source_id=f.source_id WHERE knowledge_fts MATCH ?1{source_filter} ORDER BY bm25(knowledge_fts) LIMIT ?2");
+                let mut statement = db.prepare(&sql)?;
+                let mut params: Vec<&dyn rusqlite::ToSql> = vec![&expression, &sql_limit];
+                if let Some(types) = source_types {
+                    params.extend(
+                        types
+                            .iter()
+                            .map(|source_type| source_type as &dyn rusqlite::ToSql),
+                    );
+                }
+                let rows = statement.query_map(params_from_iter(params), |row| Ok(KnowledgeHit {
                     source_type: row.get(0)?, source_id: row.get(1)?, title: row.get(2)?, snippet: row.get(3)?, content: row.get(4)?, rank: row.get(5)?,
                 }))?;
                 Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -341,7 +388,187 @@ impl Library {
                 return Ok(hits);
             }
         }
-        Ok(Vec::new())
+        self.search_knowledge_cjk_fallback(query, limit, source_types)
+    }
+
+    fn search_knowledge_cjk_fallback(
+        &self,
+        query: &str,
+        limit: usize,
+        source_types: Option<&[&str]>,
+    ) -> Result<Vec<KnowledgeHit>> {
+        let chars = query
+            .chars()
+            .filter(|character| is_cjk(*character))
+            .collect::<Vec<_>>();
+        if chars.len() < 2 || source_types.is_some_and(<[&str]>::is_empty) {
+            return Ok(Vec::new());
+        }
+        let max_len = chars.len().min(4);
+        let mut terms = Vec::new();
+        for length in (2..=max_len).rev() {
+            for start in 0..=chars.len() - length {
+                terms.push(chars[start..start + length].iter().collect::<String>());
+            }
+        }
+        let source_filter = source_types
+            .map(|types| {
+                format!(
+                    " WHERE source_type IN ({})",
+                    (1..=types.len())
+                        .map(|index| format!("?{index}"))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                )
+            })
+            .unwrap_or_default();
+        let rows = self.with_db(|db| {
+            let mut statement = db.prepare(&format!(
+                "SELECT source_type, source_id, title, content FROM knowledge_sources{source_filter}"
+            ))?;
+            let params: Vec<&dyn rusqlite::ToSql> = source_types
+                .into_iter()
+                .flatten()
+                .map(|source_type| source_type as &dyn rusqlite::ToSql)
+                .collect();
+            let rows = statement.query_map(params_from_iter(params), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+        let mut matches = rows
+            .into_iter()
+            .filter_map(|(source_type, source_id, title, content)| {
+                let haystack = format!("{title}\n{content}");
+                let best = terms
+                    .iter()
+                    .filter(|term| haystack.contains(term.as_str()))
+                    .max_by_key(|term| term.chars().count())?;
+                Some((
+                    best.chars().count(),
+                    KnowledgeHit {
+                        source_type,
+                        source_id,
+                        title,
+                        snippet: content.chars().take(320).collect(),
+                        content,
+                        rank: -(best.chars().count() as f64),
+                    },
+                ))
+            })
+            .collect::<Vec<_>>();
+        matches.sort_by(|left, right| {
+            right
+                .0
+                .cmp(&left.0)
+                .then_with(|| left.1.title.cmp(&right.1.title))
+        });
+        Ok(matches
+            .into_iter()
+            .take(limit)
+            .map(|(_, hit)| hit)
+            .collect())
+    }
+
+    /// Loads indexed note nodes referenced by the stored Wiki graph.
+    pub fn knowledge_sources_by_graph_ids(
+        &self,
+        graph_ids: &[String],
+    ) -> Result<Vec<KnowledgeHit>> {
+        if graph_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = (1..=graph_ids.len())
+            .map(|index| format!("?{index}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        self.with_db(|db| {
+            let mut statement = db.prepare(&format!(
+                "SELECT source_type, source_id, title, content FROM knowledge_sources WHERE id IN ({placeholders}) AND source_type IN ('note', 'audio') ORDER BY id"
+            ))?;
+            let params: Vec<&dyn rusqlite::ToSql> = graph_ids
+                .iter()
+                .map(|graph_id| graph_id as &dyn rusqlite::ToSql)
+                .collect();
+            let rows = statement.query_map(params_from_iter(params), |row| {
+                let content: String = row.get(3)?;
+                Ok(KnowledgeHit {
+                    source_type: row.get(0)?,
+                    source_id: row.get(1)?,
+                    title: row.get(2)?,
+                    snippet: content.chars().take(320).collect(),
+                    content,
+                    rank: 0.0,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    /// Replaces the rebuildable one-hop links for the Wiki graph.
+    pub fn replace_knowledge_graph_edges(&self, edges: &[(String, String)]) -> Result<()> {
+        if self.is_read_only() {
+            bail!("the library is open read-only");
+        }
+        self.with_db(|db| {
+            let tx = db.unchecked_transaction()?;
+            tx.execute("DELETE FROM knowledge_graph_edges", [])?;
+            {
+                let mut statement = tx.prepare(
+                    "INSERT OR IGNORE INTO knowledge_graph_edges(source_id, target_id) VALUES (?1, ?2)",
+                )?;
+                for (source, target) in edges {
+                    statement.execute([source, target])?;
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    /// Returns neighbors of the supplied voice-note and text-note nodes.
+    pub fn knowledge_graph_neighbors(
+        &self,
+        source_ids: &[String],
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        if source_ids.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let left = (1..=source_ids.len())
+            .map(|index| format!("?{index}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let right = (source_ids.len() + 1..=source_ids.len() * 2)
+            .map(|index| format!("?{index}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        self.with_db(|db| {
+            let mut statement = db.prepare(&format!(
+                "SELECT target_id FROM knowledge_graph_edges WHERE source_id IN ({left}) \
+                 UNION SELECT source_id FROM knowledge_graph_edges WHERE target_id IN ({right}) \
+                 ORDER BY 1 LIMIT ?{}",
+                source_ids.len() * 2 + 1
+            ))?;
+            let limit = limit as i64;
+            let params: Vec<&dyn rusqlite::ToSql> = source_ids
+                .iter()
+                .map(|source_id| source_id as &dyn rusqlite::ToSql)
+                .chain(
+                    source_ids
+                        .iter()
+                        .map(|source_id| source_id as &dyn rusqlite::ToSql),
+                )
+                .chain(std::iter::once(&limit as &dyn rusqlite::ToSql))
+                .collect();
+            let rows = statement.query_map(params_from_iter(params), |row| row.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
     }
 
     pub fn create_ask_session(&self, title: &str) -> Result<AskSession> {
@@ -1671,9 +1898,58 @@ mod tests {
         library
             .index_knowledge_source("note", "n-1", "Wedding plans", "嫁妆预算和婚礼安排")
             .unwrap();
+        library
+            .index_knowledge_source("audio", "a-1", "Budget meeting", "婚礼预算讨论")
+            .unwrap();
+        library
+            .index_knowledge_source(
+                "audio",
+                "a-2",
+                "Team meeting",
+                "徐娇娇在会议中负责跟进项目进度。",
+            )
+            .unwrap();
+        library
+            .index_knowledge_source("summary", "a-1", "Budget meeting", "婚礼预算总结")
+            .unwrap();
         let hits = library.search_knowledge("嫁妆", 5).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].source_id, "n-1");
+        let wiki_hits = library
+            .search_knowledge_from_sources("婚礼预算", 5, Some(&["note", "audio"]))
+            .unwrap();
+        assert_eq!(wiki_hits.len(), 1);
+        assert_eq!(wiki_hits[0].source_type, "audio");
+        let cjk_hits = library
+            .search_knowledge_from_sources("徐娇娇做了什么？", 5, Some(&["audio"]))
+            .unwrap();
+        assert_eq!(cjk_hits[0].source_id, "a-2");
+        assert!(
+            library
+                .search_knowledge_from_sources("婚礼预算", 5, Some(&[]))
+                .unwrap()
+                .is_empty()
+        );
+        library
+            .replace_knowledge_graph_edges(&[
+                ("note:n-1".into(), "audio:a-1".into()),
+                ("note:n-1".into(), "note:n-2".into()),
+                ("note:n-1".into(), "audio:a-2".into()),
+            ])
+            .unwrap();
+        assert_eq!(
+            library
+                .knowledge_graph_neighbors(&["note:n-1".into()], 1)
+                .unwrap(),
+            vec!["audio:a-1"]
+        );
+        assert_eq!(
+            library
+                .knowledge_sources_by_graph_ids(&["audio:a-1".into()])
+                .unwrap()[0]
+                .source_type,
+            "audio"
+        );
 
         let session = library.create_ask_session("").unwrap();
         let citation = KnowledgeCitation {

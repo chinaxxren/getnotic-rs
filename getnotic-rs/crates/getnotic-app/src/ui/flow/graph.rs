@@ -34,9 +34,11 @@ pub struct FlowGraph {
     is_valid_connection: Option<Box<dyn Fn(&Connection, &FlowState) -> bool>>,
     /// Whether to show the default node wrapper chrome (bg, border, shadow, padding).
     show_node_chrome: bool,
+    show_selection_chrome: bool,
     show_handles: bool,
     /// GetNotic: called when a node is clicked (the mind map folds it).
     on_node_click: Option<std::rc::Rc<dyn Fn(&NodeId, &mut FlowState)>>,
+    on_node_hover: Option<std::rc::Rc<dyn Fn(&NodeId, bool, &mut FlowState)>>,
     /// Background color for the canvas (default: 0xf8f8f8).
     bg_color: u32,
     /// Dot grid color (default: 0xd4d4d4).
@@ -70,8 +72,10 @@ impl FlowGraph {
             on_connect: None,
             is_valid_connection: None,
             show_node_chrome: true,
+            show_selection_chrome: true,
             show_handles: true,
             on_node_click: None,
+            on_node_hover: None,
             bg_color: 0xf8f8f8,
             grid_color: 0xd4d4d4,
             bg_pattern: BackgroundPattern::Dots,
@@ -119,10 +123,24 @@ impl FlowGraph {
         self
     }
 
+    /// Hide the default selected-node border when a custom renderer supplies its own state.
+    pub fn no_selection_chrome(mut self) -> Self {
+        self.show_selection_chrome = false;
+        self
+    }
+
     /// Hide the connection handle dots (GetNotic, for read-only graphs).
     /// GetNotic: runs `callback` with the clicked node and the state.
     pub fn on_node_click(mut self, callback: impl Fn(&NodeId, &mut FlowState) + 'static) -> Self {
         self.on_node_click = Some(std::rc::Rc::new(callback));
+        self
+    }
+
+    pub fn on_node_hover(
+        mut self,
+        callback: impl Fn(&NodeId, bool, &mut FlowState) + 'static,
+    ) -> Self {
+        self.on_node_hover = Some(std::rc::Rc::new(callback));
         self
     }
 
@@ -233,6 +251,8 @@ impl FlowGraph {
         let selected = node.selected;
         let dragging = node.dragging;
         let show_chrome = self.show_node_chrome;
+        let show_selection_chrome = self.show_selection_chrome;
+        let on_node_hover = self.on_node_hover.clone();
         let node_bg = self.node_bg_color;
         let node_border = self.node_border_color;
         let element_id: ElementId = ElementId::Name(node.id.clone());
@@ -304,7 +324,7 @@ impl FlowGraph {
             } else {
                 CursorStyle::OpenHand
             })
-            .when(selected, |el: Stateful<Div>| {
+            .when(selected && show_selection_chrome, |el: Stateful<Div>| {
                 el.border_2().border_color(gpui_kit::rgb(0x3b82f6))
             })
             .when_some(self.on_node_click.clone(), |el: Stateful<Div>, callback| {
@@ -313,6 +333,16 @@ impl FlowGraph {
                 el.on_click(move |_, _, cx| {
                     state.update(cx, |state, cx| {
                         callback(&node_id, state);
+                        cx.notify();
+                    });
+                })
+            })
+            .when_some(on_node_hover, |el: Stateful<Div>, callback| {
+                let node_id = node_id.clone();
+                let state = state.clone();
+                el.on_hover(move |hovered, _, cx| {
+                    state.update(cx, |state, cx| {
+                        callback(&node_id, *hovered, state);
                         cx.notify();
                     });
                 })

@@ -136,15 +136,18 @@
   "Claude Code signs in with {method} rather than a Claude plan, so requests are billed that way.": "Claude Code 使用 {method} 而不是 Claude 订阅登录，因此请求按该方式计费。",
   "Clear all saved Agent history?": "清除所有已保存的代理历史记录吗？",
   "Click to upload or drop files": "点击上传或拖放文件",
-  "Closing the window keeps GetNotic running in the system tray, ready to catch meetings. Quit from the tray menu.": "关闭窗口会使 GetNotic 在系统托盘中运行，准备好参加会议。从托盘菜单中退出。",
+  "Closing the main window keeps GetNotic running in the menu bar on macOS or the system tray on Windows and Linux. Quit from its menu.": "关闭主窗口后，GetNotic 会继续运行：macOS 显示在菜单栏，Windows 和 Linux 显示在系统托盘。可从对应菜单退出。",
   "Codenames or clients, separated by commas": "代号或客户端，以逗号分隔",
   "Codex": "Codex",
   "Codex configuration": "Codex 配置",
+  "Codex configuration is ready and takes priority over login.": "Codex 配置已就绪，将优先于登录状态使用。",
+  "No complete Codex configuration; GetNotic will use Codex CLI login.": "Codex 配置不完整，GetNotic 将使用 Codex CLI 登录。",
   "Codex CLI configuration": "Codex CLI 配置",
   "Approve this service address": "确认此服务地址",
   "This Codex service address is approved for use.": "此 Codex 服务地址已确认可用。",
   "Notes and transcripts will be sent to this address using the active Codex provider credential.": "笔记和转录内容将使用当前 Codex 服务凭证发送到此地址。",
   "Command": "命令",
+  "Configuration": "配置",
   "Commitment": "承诺",
   "Commitment to revisit": "需回顾的承诺",
   "Compose uses your name and writing style, with your Think model on this PC.": "Compose 使用您的姓名和写作风格，以及此 PC 上的 Think 型号。",
@@ -325,7 +328,7 @@
   "Japanese": "日语",
   "Jump to evidence at {stamp}": "跳转至 {stamp} 处的证据",
   "Keep Asking": "继续询问",
-  "Keep GetNotic running in the system tray": "保持 GetNotic 在系统托盘中运行",
+  "Keep GetNotic running in the background": "关闭主窗口后在后台运行",
   "Keep screen context": "保持屏幕上下文",
   "Keep screen context {0}": "保持屏幕上下文 {0}",
   "Keep the part that belongs to this meeting. Transcripts, summaries, and search will be rebuilt. The full audio stays available for playback.": "保留属于这次会议的部分。转写、摘要和搜索将会重建。完整音频仍可回放。",
@@ -632,6 +635,7 @@
   "Runs on the merged transcript after the new meeting is created.": "新会议创建后，基于合并后的转写运行。",
   "Runs until finished, with a 6-hour safety stop.": "运行直至完成，并有 6 小时安全停止。",
   "Runs your own Claude Code with its tools turned off. You sign in to Claude Code yourself; GetNotic never sees your Claude sign-in.": "在关闭工具的情况下运行你自己的 Claude Code。你自行登录 Claude Code；GetNotic 永远看不到你的 Claude 登录信息。",
+  "Runs your own Claude Code with its tools turned off. A complete user-level configuration is used before Claude Code login; GetNotic never sees your credentials.": "在关闭工具的情况下运行你自己的 Claude Code。完整的用户级配置会优先于 Claude Code 登录使用；GetNotic 不会看到你的凭证。",
   "Russian": "俄语",
   "Same as Think ({0})": "与 Think 相同（{0}）",
   "Sarah": "莎拉",
@@ -1051,14 +1055,19 @@
   "Check for updates automatically": "自动检查更新",
   "Choose a model": "选择模型",
   "Claude Code isn't signed in.": "Claude Code 尚未登录。",
+  "Claude configuration is ready and takes priority over login.": "Claude 配置已就绪，将优先于登录状态使用。",
+  "No complete Claude configuration; GetNotic will use Claude Code login.": "Claude 配置不完整，GetNotic 将使用 Claude Code 登录。",
   "Claude plan": "Claude 订阅",
   "Connected. Meeting audio is streamed as 120 ms PCM chunks when recording.": "已连接。录音时，会议音频会以 120 毫秒的 PCM 数据块进行流式传输。",
   "Continue with ChatGPT": "使用 ChatGPT 继续",
   "Current version": "当前版本",
+  "Decisions": "决策",
   "Detected apps": "检测到的应用",
   "Download": "下载",
+  "Duration": "时长",
   "Example: Emphasize decisions, blockers, and next steps.": "例如：重点突出决策、阻碍事项和后续步骤。",
   "Finish signing in in your browser, then return here.": "请在浏览器中完成登录，然后返回此处。",
+  "Files": "文件：",
   "Follow OpenRouter Policy": "遵循 OpenRouter 政策",
   "GetNotic account connected": "GetNotic 账户已连接",
   "GetNotic account not connected": "GetNotic 账户未连接",
@@ -1068,6 +1077,8 @@
   "How to install Claude Code": "如何安装 Claude Code",
   "Keep recorded audio": "保留录制的音频",
   "Keep screen text forever": "永久保留屏幕文本",
+  "Key points": "关键点",
+  "Language": "语言",
   "Launch GetNotic at login": "登录时启动 GetNotic",
   "Library location": "资料库位置",
   "Loading models…": "正在加载模型…",
@@ -1087,6 +1098,8 @@
   "My microphone is me": "我的声音来自麦克风",
   "Not ready": "尚未就绪",
   "Notes language": "笔记语言",
+  "Template": "模板",
+  "TL;DR": "摘要",
   "Notes template": "笔记模板",
   "Off": "关闭",
   "On": "开启",
@@ -1356,6 +1369,7 @@
   "Loading official meetings…": "正在加载官方会议…",
   "Loading my notes…": "正在读取我的笔记…",
   "No notes yet": "暂无我的笔记",
+  "No official notes are available yet.": "暂无官方笔记。",
   "No matching notes found": "未找到匹配的我的笔记",
   "More actions": "更多操作",
   "Rename": "修改名字",
@@ -1390,15 +1404,19 @@
   "Ask your notes and meetings": "向笔记和会议提问",
   "Ask your knowledge base": "向知识库提问",
   "Ask questions across your audio notes.": "提问可搜索所有音频笔记。",
+  "Ask questions across your audio and text notes.": "提问可搜索所有语音和文本笔记。",
   "No matching sources found": "没有找到相关内容",
   "Indexing your library…": "正在建立知识库索引…",
-  "Save answer to Wiki": "保存回答到 Wiki",
-  "Saved to Wiki": "已保存到 Wiki",
-  "Saved answer": "已保存的回答",
-  "Knowledge Wiki": "知识 Wiki",
-  "Search Wiki": "搜索知识 Wiki",
-  "Save answers from Ask to build your Wiki.": "在问答中保存回答，逐步建立知识 Wiki。",
-  "WIKI": "知识 Wiki",
+  "Knowledge Graph": "知识图",
+  "Search Knowledge Graph": "搜索知识图",
+  "No notes to map": "暂无可构建的笔记",
+  "Create audio or text notes to see them here.": "创建语音笔记或文本笔记后，知识图会显示在这里。",
+  "Audio note": "语音笔记",
+  "Text note": "文本笔记",
+  "Note sources": "笔记来源",
+  "Note relationships": "笔记关系",
+  "{notes} notes · {relations} links": "{notes} 条笔记 · {relations} 条关联",
+  "KNOWLEDGE GRAPH": "知识图",
   "Search conversations": "搜索会话",
   "HISTORY": "历史会话",
   "Thinking…": "正在思考…",
@@ -1500,5 +1518,30 @@
   "Cannot import an empty Markdown file": "不能导入空 Markdown 文件",
   "Could not move document to folder: {0}": "无法将文档移动到文件夹：{0}",
   "Move": "移动",
-  "Uncategorized": "未分组"
+  "Uncategorized": "未分组",
+  "Global Ask source": "全局问答数据源",
+  "Choose SQLite search or the Wiki graph built from audio and text notes.": "选择 SQLite 搜索，或使用语音笔记和文本笔记构建的 Wiki 知识图。",
+  "SQLite": "SQLite",
+  "Wiki": "Wiki",
+  "Graph groups": "图谱分组",
+  "Show full graph": "显示完整图谱",
+  "Unlinked notes": "未关联笔记",
+  "Try a different search or select another group.": "请尝试其他搜索词或选择其他分组。"
+  ,"Hide unlinked": "隐藏未关联笔记"
+  ,"Show unlinked": "显示未关联笔记"
+  ,"Hide arrows": "隐藏箭头"
+  ,"Show arrows": "显示箭头"
+  ,"Graph detail": "图谱细节"
+  ,"Expand neighbors": "展开关联笔记"
+  ,"Back to overview": "返回总览"
+  ,"Neighbors": "关联笔记"
+  ,"Viewing group": "当前分组"
+  ,"Hide audio": "隐藏语音笔记"
+  ,"Show audio": "显示语音笔记"
+  ,"Hide text": "隐藏文本笔记"
+  ,"Show text": "显示文本笔记"
+  ,"Overview": "概览"
+  ,"1 hop": "1 层"
+  ,"2 hops": "2 层"
+  ,"All": "全部"
 }

@@ -187,12 +187,16 @@ pub struct FlowEdge {
     pub deletable: bool,
     pub hidden: bool,
     pub animated: bool,
+    /// Whether the target endpoint has an arrowhead.
+    pub arrowhead: bool,
     /// Optional label displayed at the edge midpoint.
     pub label: Option<SharedString>,
     /// Custom edge color as 0xRRGGBB. If None, uses the default.
     pub color: Option<u32>,
     /// Custom stroke width. If None, uses default (2.0).
     pub stroke_width: Option<f32>,
+    /// Stroke opacity override for dense, read-only graphs.
+    pub stroke_opacity: Option<f32>,
 }
 
 impl FlowEdge {
@@ -213,14 +217,21 @@ impl FlowEdge {
             deletable: true,
             hidden: false,
             animated: false,
+            arrowhead: true,
             label: None,
             color: None,
             stroke_width: None,
+            stroke_opacity: None,
         }
     }
 
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    pub fn arrowhead(mut self, visible: bool) -> Self {
+        self.arrowhead = visible;
         self
     }
 
@@ -231,6 +242,11 @@ impl FlowEdge {
 
     pub fn stroke_width(mut self, width: f32) -> Self {
         self.stroke_width = Some(width);
+        self
+    }
+
+    pub fn stroke_opacity(mut self, opacity: f32) -> Self {
+        self.stroke_opacity = Some(opacity);
         self
     }
 

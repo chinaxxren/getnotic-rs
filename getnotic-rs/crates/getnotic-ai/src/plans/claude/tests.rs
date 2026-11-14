@@ -21,7 +21,7 @@ fn arguments_carry_the_mac_isolation_flags() {
         r#"{"mcpServers":{}}"#,
         "--disable-slash-commands",
         "--setting-sources",
-        "",
+        "user",
         "--system-prompt-file",
         "system-prompt.txt",
         "--model",
@@ -171,6 +171,18 @@ fn auth_status_reports_the_plan_without_credentials() {
     let key = AuthStatus::parse(r#"{"loggedIn":true,"authMethod":"api_key"}"#).unwrap();
     assert!(!key.uses_subscription());
     assert!(AuthStatus::parse("not json").is_none());
+}
+
+#[test]
+fn api_configuration_is_detected_without_exposing_values() {
+    let mut env = serde_json::Map::new();
+    env.insert("ANTHROPIC_BASE_URL".into(), json!("https://example.test"));
+    assert!(!config_is_complete(&env));
+    env.insert("ANTHROPIC_AUTH_TOKEN".into(), json!("secret"));
+    assert!(config_is_complete(&env));
+    env.remove("ANTHROPIC_AUTH_TOKEN");
+    env.insert("ANTHROPIC_API_KEY".into(), json!("key"));
+    assert!(config_is_complete(&env));
 }
 
 #[test]

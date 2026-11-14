@@ -21,6 +21,14 @@ use crate::state::AppData;
 use crate::theme::{LbThemeExt as _, ty};
 use crate::ui::{self, Ico, settings_row};
 
+const CLAUDE_MODELS: [(&str, &str); 5] = [
+    ("", "Claude Code default"),
+    ("fable", "Fable"),
+    ("opus", "Opus"),
+    ("sonnet", "Sonnet"),
+    ("haiku", "Haiku"),
+];
+
 /// Claude Code's aliases, which follow the newest model of each family.
 /// What the plan forms know about the accounts. Filled in the background.
 #[derive(Default)]
@@ -29,11 +37,13 @@ pub struct PlansState {
     claude_checked: bool,
     claude_executable: Option<PathBuf>,
     claude_auth: Option<AuthStatus>,
+    claude_configured: bool,
     claude_error: Option<String>,
     codex_checking: bool,
     codex_checked: bool,
     codex_executable: Option<PathBuf>,
     codex_auth: Option<Result<getnotic_ai::plans::codex::AuthStatus, String>>,
+    codex_configured: bool,
     codex_error: Option<String>,
 }
 
@@ -52,7 +62,7 @@ impl SettingsPage {
         let provider = getnotic_ai::plans::codex::provider();
         let mut body = v_flex().gap(px(10.)).child(settings_row::help(
             getnotic_i18n::tr(
-                "Runs your installed Codex CLI. GetNotic never reads or stores your Codex sign-in.",
+                "Runs your installed Codex CLI. A complete user-level configuration is used before Codex login; GetNotic never sees your credentials.",
             ),
             cx,
         ));
@@ -85,6 +95,30 @@ impl SettingsPage {
             )
         };
         body = body.child(labelled(getnotic_i18n::tr("Account"), status, cx));
+        let configuration = if plans.codex_configured {
+            h_flex()
+                .gap(px(8.))
+                .items_center()
+                .child(ui::icon(Ico::CircleCheck, px(14.), lb.success_text))
+                .child(settings_row::help(
+                    getnotic_i18n::tr(
+                        "Codex configuration is ready and takes priority over login.",
+                    ),
+                    cx,
+                ))
+        } else {
+            settings_row::help(
+                getnotic_i18n::tr(
+                    "No complete Codex configuration; GetNotic will use Codex CLI login.",
+                ),
+                cx,
+            )
+        };
+        body = body.child(labelled(
+            getnotic_i18n::tr("Configuration"),
+            configuration,
+            cx,
+        ));
         if let Some(executable) = &plans.codex_executable {
             body = body.child(settings_row::help(executable.display().to_string(), cx));
         }
@@ -176,7 +210,7 @@ impl SettingsPage {
         self.models.plans.codex_checking = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let (executable, auth) = smol::unblock(|| {
+            let (executable, auth, configured) = smol::unblock(|| {
                 let executable = getnotic_ai::plans::codex::locate();
                 let auth = match executable.as_deref() {
                     Some(executable) => Some(
@@ -185,7 +219,9 @@ impl SettingsPage {
                     ),
                     None => None,
                 };
-                (executable, auth)
+                let configured =
+                    getnotic_ai::plans::codex::provider().is_ok_and(|provider| provider.configured);
+                (executable, auth, configured)
             })
             .await;
             let _ = this.update(cx, |this, cx| {
@@ -193,6 +229,7 @@ impl SettingsPage {
                 this.models.plans.codex_checked = true;
                 this.models.plans.codex_executable = executable;
                 this.models.plans.codex_auth = auth;
+                this.models.plans.codex_configured = configured;
                 cx.notify();
             });
         })
@@ -210,12 +247,12 @@ impl SettingsPage {
         plans.claude_error = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let (executable, auth) = smol::unblock(move || {
+            let (executable, auth, configured) = smol::unblock(move || {
                 let Some(executable) = claude::locate(refresh) else {
-                    return (None, None);
+                    return (None, None, claude::user_configured());
                 };
                 let auth = claude::auth_status(&executable).map_err(|e| error_text(&e));
-                (Some(executable), Some(auth))
+                (Some(executable), Some(auth), claude::user_configured())
             })
             .await;
             let _ = this.update(cx, |this, cx| {
@@ -223,6 +260,7 @@ impl SettingsPage {
                 plans.claude_checking = false;
                 plans.claude_checked = true;
                 plans.claude_executable = executable;
+                plans.claude_configured = configured;
                 match auth {
                     Some(Ok(auth)) => plans.claude_auth = Some(auth),
                     Some(Err(err)) => {
@@ -256,6 +294,7 @@ impl SettingsPage {
         let lb = cx.lb().clone();
         let page = cx.entity();
         let plans = &self.models.plans;
+        let settings = self.data.read(cx).settings.clone();
         let check_again = |id: &'static str, page: Entity<SettingsPage>| {
             Button::new(id)
                 .outline()
@@ -297,13 +336,72 @@ impl SettingsPage {
         let mut body = v_flex()
             .gap(px(10.))
             .child(settings_row::help(
-                getnotic_i18n::tr("Runs your own Claude Code with its tools turned off. You sign in to Claude Code yourself; GetNotic never sees your Claude sign-in."),
+                getnotic_i18n::tr("Runs your own Claude Code with its tools turned off. A complete user-level configuration is used before Claude Code login; GetNotic never sees your credentials."),
                 cx,
             ))
             .child(labelled(getnotic_i18n::tr("Account"), status, cx));
+        let configuration = if plans.claude_configured {
+            h_flex()
+                .gap(px(8.))
+                .items_center()
+                .child(ui::icon(Ico::CircleCheck, px(14.), lb.success_text))
+                .child(settings_row::help(
+                    getnotic_i18n::tr(
+                        "Claude configuration is ready and takes priority over login.",
+                    ),
+                    cx,
+                ))
+        } else {
+            settings_row::help(
+                getnotic_i18n::tr(
+                    "No complete Claude configuration; GetNotic will use Claude Code login.",
+                ),
+                cx,
+            )
+        };
+        body = body.child(labelled(
+            getnotic_i18n::tr("Configuration"),
+            configuration,
+            cx,
+        ));
         if let Some(executable) = &plans.claude_executable {
             body = body.child(settings_row::help(executable.display().to_string(), cx));
         }
+        let selected = settings.claude_plan_model.trim().to_string();
+        let mut model_ids = CLAUDE_MODELS
+            .iter()
+            .map(|(id, _)| (*id).to_string())
+            .collect::<Vec<_>>();
+        let mut model_choices = CLAUDE_MODELS
+            .iter()
+            .map(|(id, name)| (SharedString::from(getnotic_i18n::tr(name)), *id == selected))
+            .collect::<Vec<_>>();
+        if !selected.is_empty() && !model_ids.iter().any(|id| id == &selected) {
+            model_ids.push(selected.clone());
+            model_choices.push((selected.clone().into(), true));
+        }
+        let current_model = CLAUDE_MODELS
+            .iter()
+            .find(|(id, _)| *id == selected)
+            .map(|(_, name)| getnotic_i18n::tr(name).to_string())
+            .unwrap_or_else(|| selected.clone());
+        let model_data = self.data.clone();
+        body = body.child(labelled(
+            getnotic_i18n::tr("Model"),
+            settings_row::picker(
+                "settings-claude-model",
+                current_model,
+                model_choices,
+                move |index, _, cx| {
+                    if let Some(model) = model_ids.get(index).cloned() {
+                        model_data.update(cx, |data, cx| {
+                            data.update_settings(|settings| settings.claude_plan_model = model, cx)
+                        });
+                    }
+                },
+            ),
+            cx,
+        ));
         if let Some(error) = &self.models.plans.claude_error {
             body = body.child(warning(error.clone(), cx));
         }

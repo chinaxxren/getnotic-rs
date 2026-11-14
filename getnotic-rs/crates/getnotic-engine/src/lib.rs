@@ -249,6 +249,7 @@ fn dispatch(shared: Arc<Shared>, receiver: Receiver<Command>) {
                 request_id,
                 question,
                 history,
+                answer_language,
             } => ask::start(
                 shared.clone(),
                 models.clone(),
@@ -257,12 +258,14 @@ fn dispatch(shared: Arc<Shared>, receiver: Receiver<Command>) {
                 request_id,
                 question,
                 history,
+                answer_language,
             ),
             Command::AskKnowledge {
                 request_id,
                 question,
                 context,
                 history,
+                answer_language,
                 model_backend,
                 model_id,
                 reasoning_level,
@@ -295,6 +298,7 @@ fn dispatch(shared: Arc<Shared>, receiver: Receiver<Command>) {
                     question,
                     context,
                     history,
+                    answer_language,
                 )
             }
             // Legacy work-memory command retained for protocol compatibility.

@@ -136,15 +136,18 @@
   "Claude Code signs in with {method} rather than a Claude plan, so requests are billed that way.": "Claude Code signs in with {method} rather than a Claude plan, so requests are billed that way.",
   "Clear all saved Agent history?": "Clear all saved Agent history?",
   "Click to upload or drop files": "Click to upload or drop files",
-  "Closing the window keeps GetNotic running in the system tray, ready to catch meetings. Quit from the tray menu.": "Closing the window keeps GetNotic running in the system tray, ready to catch meetings. Quit from the tray menu.",
+  "Closing the main window keeps GetNotic running in the menu bar on macOS or the system tray on Windows and Linux. Quit from its menu.": "Closing the main window keeps GetNotic running in the menu bar on macOS or the system tray on Windows and Linux. Quit from its menu.",
   "Codenames or clients, separated by commas": "Codenames or clients, separated by commas",
   "Codex": "Codex",
   "Codex configuration": "Codex configuration",
+  "Codex configuration is ready and takes priority over login.": "Codex configuration is ready and takes priority over login.",
+  "No complete Codex configuration; GetNotic will use Codex CLI login.": "No complete Codex configuration; GetNotic will use Codex CLI login.",
   "Codex CLI configuration": "Codex CLI configuration",
   "Approve this service address": "Approve this service address",
   "This Codex service address is approved for use.": "This Codex service address is approved for use.",
   "Notes and transcripts will be sent to this address using the active Codex provider credential.": "Notes and transcripts will be sent to this address using the active Codex provider credential.",
   "Command": "Command",
+  "Configuration": "Configuration",
   "Commitment": "Commitment",
   "Commitment to revisit": "Commitment to revisit",
   "Compose uses your name and writing style, with your Think model on this PC.": "Compose uses your name and writing style, with your Think model on this PC.",
@@ -325,7 +328,7 @@
   "Japanese": "Japanese",
   "Jump to evidence at {stamp}": "Jump to evidence at {stamp}",
   "Keep Asking": "Keep Asking",
-  "Keep GetNotic running in the system tray": "Keep GetNotic running in the system tray",
+  "Keep GetNotic running in the background": "Keep GetNotic running in the background",
   "Keep screen context": "Keep screen context",
   "Keep screen context {0}": "Keep screen context {0}",
   "Keep the part that belongs to this meeting. Transcripts, summaries, and search will be rebuilt. The full audio stays available for playback.": "Keep the part that belongs to this meeting. Transcripts, summaries, and search will be rebuilt. The full audio stays available for playback.",
@@ -632,6 +635,7 @@
   "Runs on the merged transcript after the new meeting is created.": "Runs on the merged transcript after the new meeting is created.",
   "Runs until finished, with a 6-hour safety stop.": "Runs until finished, with a 6-hour safety stop.",
   "Runs your own Claude Code with its tools turned off. You sign in to Claude Code yourself; GetNotic never sees your Claude sign-in.": "Runs your own Claude Code with its tools turned off. You sign in to Claude Code yourself; GetNotic never sees your Claude sign-in.",
+  "Runs your own Claude Code with its tools turned off. A complete user-level configuration is used before Claude Code login; GetNotic never sees your credentials.": "Runs your own Claude Code with its tools turned off. A complete user-level configuration is used before Claude Code login; GetNotic never sees your credentials.",
   "Russian": "Russian",
   "Same as Think ({0})": "Same as Think ({0})",
   "Sarah": "Sarah",
@@ -1051,14 +1055,19 @@
   "Check for updates automatically": "Check for updates automatically",
   "Choose a model": "Choose a model",
   "Claude Code isn't signed in.": "Claude Code isn't signed in.",
+  "Claude configuration is ready and takes priority over login.": "Claude configuration is ready and takes priority over login.",
+  "No complete Claude configuration; GetNotic will use Claude Code login.": "No complete Claude configuration; GetNotic will use Claude Code login.",
   "Claude plan": "Claude plan",
   "Connected. Meeting audio is streamed as 120 ms PCM chunks when recording.": "Connected. Meeting audio is streamed as 120 ms PCM chunks when recording.",
   "Continue with ChatGPT": "Continue with ChatGPT",
   "Current version": "Current version",
+  "Decisions": "Decisions",
   "Detected apps": "Detected apps",
   "Download": "Download",
+  "Duration": "Duration",
   "Example: Emphasize decisions, blockers, and next steps.": "Example: Emphasize decisions, blockers, and next steps.",
   "Finish signing in in your browser, then return here.": "Finish signing in in your browser, then return here.",
+  "Files": "Files:",
   "Follow OpenRouter Policy": "Follow OpenRouter Policy",
   "GetNotic account connected": "GetNotic account connected",
   "GetNotic account not connected": "GetNotic account not connected",
@@ -1068,6 +1077,8 @@
   "How to install Claude Code": "How to install Claude Code",
   "Keep recorded audio": "Keep recorded audio",
   "Keep screen text forever": "Keep screen text forever",
+  "Key points": "Key points",
+  "Language": "Language",
   "Launch GetNotic at login": "Launch GetNotic at login",
   "Library location": "Library location",
   "Loading models…": "Loading models…",
@@ -1087,6 +1098,8 @@
   "My microphone is me": "My microphone is me",
   "Not ready": "Not ready",
   "Notes language": "Notes language",
+  "Template": "Template",
+  "TL;DR": "TL;DR",
   "Notes template": "Notes template",
   "Off": "Off",
   "On": "On",
@@ -1356,6 +1369,7 @@
   "Loading official meetings…": "Loading official meetings…",
   "Loading my notes…": "Loading my notes…",
   "No notes yet": "No notes yet",
+  "No official notes are available yet.": "No official notes are available yet.",
   "No matching notes found": "No matching notes found",
   "More actions": "More actions",
   "Rename": "Rename",
@@ -1390,15 +1404,19 @@
   "Ask your notes and meetings": "Ask your notes and meetings",
   "Ask your knowledge base": "Ask your knowledge base",
   "Ask questions across your audio notes.": "Ask questions across your audio notes.",
+  "Ask questions across your audio and text notes.": "Ask questions across your audio and text notes.",
   "No matching sources found": "No matching sources found",
   "Indexing your library…": "Indexing your library…",
-  "Save answer to Wiki": "Save answer to Wiki",
-  "Saved to Wiki": "Saved to Wiki",
-  "Saved answer": "Saved answer",
-  "Knowledge Wiki": "Knowledge Wiki",
-  "Search Wiki": "Search Wiki",
-  "Save answers from Ask to build your Wiki.": "Save answers from Ask to build your Wiki.",
-  "WIKI": "WIKI",
+  "Knowledge Graph": "Knowledge Graph",
+  "Search Knowledge Graph": "Search Knowledge Graph",
+  "No notes to map": "No notes to map",
+  "Create audio or text notes to see them here.": "Create audio or text notes to see them here.",
+  "Audio note": "Audio note",
+  "Text note": "Text note",
+  "Note sources": "Note sources",
+  "Note relationships": "Note relationships",
+  "{notes} notes · {relations} links": "{notes} notes · {relations} links",
+  "KNOWLEDGE GRAPH": "KNOWLEDGE GRAPH",
   "Search conversations": "Search conversations",
   "HISTORY": "HISTORY",
   "Thinking…": "Thinking…",
@@ -1500,5 +1518,30 @@
   "Cannot import an empty Markdown file": "Cannot import an empty Markdown file",
   "Could not move document to folder: {0}": "Could not move document to folder: {0}",
   "Move": "Move",
-  "Uncategorized": "Ungrouped"
+  "Uncategorized": "Ungrouped",
+  "Global Ask source": "Global Ask source",
+  "Choose SQLite search or the Wiki graph built from audio and text notes.": "Choose SQLite search or the Wiki graph built from audio and text notes.",
+  "SQLite": "SQLite",
+  "Wiki": "Wiki",
+  "Graph groups": "Graph groups",
+  "Show full graph": "Show full graph",
+  "Unlinked notes": "Unlinked notes",
+  "Try a different search or select another group.": "Try a different search or select another group."
+  ,"Hide unlinked": "Hide unlinked"
+  ,"Show unlinked": "Show unlinked"
+  ,"Hide arrows": "Hide arrows"
+  ,"Show arrows": "Show arrows"
+  ,"Graph detail": "Graph detail"
+  ,"Expand neighbors": "Expand neighbors"
+  ,"Back to overview": "Back to overview"
+  ,"Neighbors": "Neighbors"
+  ,"Viewing group": "Viewing group"
+  ,"Hide audio": "Hide audio"
+  ,"Show audio": "Show audio"
+  ,"Hide text": "Hide text"
+  ,"Show text": "Show text"
+  ,"Overview": "Overview"
+  ,"1 hop": "1 hop"
+  ,"2 hops": "2 hops"
+  ,"All": "All"
 }

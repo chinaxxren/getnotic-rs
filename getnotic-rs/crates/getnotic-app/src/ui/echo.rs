@@ -185,7 +185,7 @@ pub fn segmented(
         palette.separator,
         palette.elevated,
         palette.text_secondary,
-        palette.text,
+        palette.accent_text,
         palette.separator,
     );
     let mut row = h_flex()

@@ -1,5 +1,8 @@
 //! Whole-library questions over the local knowledge index.
 
+use std::rc::Rc;
+
+use getnotic_core::settings::GlobalAskMode;
 use getnotic_core::{AskSession, KnowledgeCitation};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -7,6 +10,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, Textar
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -31,7 +35,7 @@ const CLAUDE_MODELS: [(&str, &str); 5] = [
 use super::Page;
 use crate::state::{AppData, AppEvent};
 use crate::theme::{LbThemeExt as _, ty};
-use crate::ui::{self, Ico};
+use crate::ui::{self, Ico, answer_text};
 
 #[derive(Clone)]
 struct Message {
@@ -39,7 +43,12 @@ struct Message {
     role: String,
     content: String,
     citations: Vec<KnowledgeCitation>,
-    wiki_saved: bool,
+    loading: bool,
+}
+
+#[derive(Clone, Copy)]
+struct RetryTarget {
+    user_message_id: Uuid,
 }
 
 #[derive(Clone)]
@@ -177,6 +186,119 @@ fn model_label(backend: getnotic_core::settings::SummarizerBackend, id: &str) ->
     }
 }
 
+fn ask_history(messages: &[Message]) -> Vec<(String, String)> {
+    messages
+        .iter()
+        .rev()
+        .take(8)
+        .rev()
+        .map(|message| {
+            let files = message
+                .citations
+                .iter()
+                .filter(|citation| citation.source_type == "ask_attachment")
+                .map(|citation| {
+                    format!("[Attached file: {}]\n{}", citation.title, citation.excerpt)
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            let content = if files.is_empty() {
+                message.content.clone()
+            } else {
+                format!("{}\n\n{files}", message.content)
+            };
+            (message.role.clone(), content)
+        })
+        .collect()
+}
+
+fn ask_history_before(
+    messages: &[Message],
+    user_message_id: Uuid,
+) -> Option<(usize, Vec<(String, String)>)> {
+    let index = messages
+        .iter()
+        .position(|message| message.id == Some(user_message_id) && message.role == "user")?;
+    Some((index, ask_history(&messages[..index])))
+}
+
+fn ask_context(
+    hits: &[getnotic_core::library::KnowledgeHit],
+    attachments: &[KnowledgeCitation],
+) -> String {
+    let mut context = hits
+        .iter()
+        .enumerate()
+        .map(|(index, hit)| {
+            format!(
+                "[Source {}] {}\n{}",
+                index + 1,
+                hit.title,
+                hit.content.chars().take(6000).collect::<String>()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let mut remaining_chars = MAX_ASK_FILE_CHARS;
+    for file in attachments {
+        if remaining_chars == 0 {
+            context.push_str(
+                "\n\n[Additional attached file text omitted because the context limit was reached.]",
+            );
+            break;
+        }
+        let content = file
+            .excerpt
+            .chars()
+            .take(remaining_chars)
+            .collect::<String>();
+        remaining_chars = remaining_chars.saturating_sub(content.chars().count());
+        context.push_str(&format!("\n\n[Attached file: {}]\n{content}", file.title));
+        if file.excerpt.chars().count() > content.chars().count() {
+            context.push_str("\n[… file text truncated …]");
+        }
+    }
+    context
+}
+
+fn ask_hits(
+    library: &getnotic_core::Library,
+    question: &str,
+    mode: GlobalAskMode,
+) -> anyhow::Result<Vec<getnotic_core::library::KnowledgeHit>> {
+    if mode == GlobalAskMode::Sqlite {
+        return library.search_knowledge(question, 10);
+    }
+    let sources = ["note", "audio"];
+    let direct = library.search_knowledge_from_sources(question, 6, Some(&sources))?;
+    let ids = direct
+        .iter()
+        .map(|hit| {
+            let kind = if hit.source_type == "note" {
+                "note"
+            } else {
+                "audio"
+            };
+            format!("{kind}:{}", hit.source_id)
+        })
+        .collect::<Vec<_>>();
+    let remaining = 10 - direct.len();
+    let neighbors = library.knowledge_graph_neighbors(&ids, remaining)?;
+    let mut hits = direct;
+    for related in library.knowledge_sources_by_graph_ids(&neighbors)? {
+        if !hits
+            .iter()
+            .any(|hit| hit.source_type == related.source_type && hit.source_id == related.source_id)
+        {
+            hits.push(related);
+            if hits.len() == 10 {
+                break;
+            }
+        }
+    }
+    Ok(hits)
+}
+
 fn read_attachment(path: &std::path::Path) -> Result<Attachment, String> {
     const TEXT_EXTENSIONS: &[&str] = &[
         "txt", "md", "markdown", "csv", "json", "log", "yaml", "yml", "toml", "xml", "html", "css",
@@ -230,7 +352,6 @@ pub struct AskPage {
     active: Option<Uuid>,
     rename_session: Option<Uuid>,
     messages: Vec<Message>,
-    hits: Vec<getnotic_core::library::KnowledgeHit>,
     attachments: Vec<Attachment>,
     attachment_loading: bool,
     loading: bool,
@@ -239,6 +360,10 @@ pub struct AskPage {
     error: Option<String>,
     pending: Option<Uuid>,
     pending_session: Option<Uuid>,
+    pending_user_message: Option<Uuid>,
+    pending_citations: Vec<KnowledgeCitation>,
+    retry_target: Option<RetryTarget>,
+    copied_answer: Option<usize>,
     selected_model: Option<(getnotic_core::settings::SummarizerBackend, String)>,
     default_model: (getnotic_core::settings::SummarizerBackend, String),
     indexed_revision: Option<u64>,
@@ -316,7 +441,6 @@ impl AskPage {
             active: None,
             rename_session: None,
             messages: Vec::new(),
-            hits: Vec::new(),
             attachments: Vec::new(),
             attachment_loading: false,
             loading: false,
@@ -325,6 +449,10 @@ impl AskPage {
             error: None,
             pending: None,
             pending_session: None,
+            pending_user_message: None,
+            pending_citations: Vec::new(),
+            retry_target: None,
+            copied_answer: None,
             selected_model: None,
             default_model,
             indexed_revision: None,
@@ -380,6 +508,8 @@ impl AskPage {
             if self.active == Some(id) {
                 self.active = None;
                 self.messages.clear();
+                self.retry_target = None;
+                self.copied_answer = None;
             }
             self.load_sessions("", cx);
             self.error = None;
@@ -404,17 +534,34 @@ impl AskPage {
                         .iter()
                         .map(|entry| entry.id.clone())
                         .collect::<Vec<_>>();
+                    let mut graph_sources = Vec::new();
                     for entry in entries {
                         let text = format!("{}\n{}", entry.title, entry.body);
                         library.index_knowledge_source("note", &entry.id, &entry.title, &text)?;
+                        graph_sources.push(super::wiki::NoteSource {
+                            id: format!("note:{}", entry.id),
+                            title: entry.title,
+                            content: text,
+                            kind: "text",
+                            links: entry
+                                .links
+                                .into_iter()
+                                .filter_map(|link| {
+                                    (!link.target.is_empty())
+                                        .then(|| format!("note:{}", link.target))
+                                })
+                                .collect(),
+                        });
                     }
                     library.remove_missing_knowledge_sources("note", &note_ids)?;
                     let meetings = library.list_meetings()?;
                     let mut summary_ids = Vec::new();
                     let mut local_transcript_ids = Vec::new();
                     let mut official_transcript_ids = Vec::new();
+                    let mut audio_ids = Vec::new();
                     for meeting in meetings {
                         let id = meeting.id.to_string();
+                        let mut audio_parts = vec![meeting.title.clone()];
                         if let Some(summary) = library.summary(&meeting)? {
                             if !summary.trim().is_empty() {
                                 library.index_knowledge_source(
@@ -424,17 +571,20 @@ impl AskPage {
                                     &summary,
                                 )?;
                                 summary_ids.push(id.clone());
+                                super::wiki::push_unique_text(&mut audio_parts, summary);
                             }
                         }
                         if let Some(transcript) = library.transcript(&meeting)? {
                             if !transcript.segments.is_empty() {
+                                let markdown = transcript.markdown();
                                 library.index_knowledge_source(
                                     "transcript_local",
                                     &id,
                                     &meeting.title,
-                                    &transcript.markdown(),
+                                    &markdown,
                                 )?;
                                 local_transcript_ids.push(id.clone());
+                                super::wiki::push_unique_text(&mut audio_parts, markdown);
                             }
                         }
                         if let Some(transcript) = library.official_transcript(&meeting)? {
@@ -445,8 +595,25 @@ impl AskPage {
                                     &meeting.title,
                                     &transcript,
                                 )?;
-                                official_transcript_ids.push(id);
+                                official_transcript_ids.push(id.clone());
+                                super::wiki::push_unique_text(&mut audio_parts, transcript);
                             }
+                        }
+                        let notes = library.notes(&meeting)?;
+                        if !notes.trim().is_empty() {
+                            super::wiki::push_unique_text(&mut audio_parts, notes);
+                        }
+                        let audio = audio_parts.join("\n\n");
+                        if audio_parts.len() > 1 {
+                            library.index_knowledge_source("audio", &id, &meeting.title, &audio)?;
+                            audio_ids.push(id.clone());
+                            graph_sources.push(super::wiki::NoteSource {
+                                id: format!("audio:{id}"),
+                                title: meeting.title,
+                                content: audio,
+                                kind: "audio",
+                                links: Vec::new(),
+                            });
                         }
                     }
                     library.remove_missing_knowledge_sources("summary", &summary_ids)?;
@@ -458,6 +625,17 @@ impl AskPage {
                         "transcript_official",
                         &official_transcript_ids,
                     )?;
+                    library.remove_missing_knowledge_sources("audio", &audio_ids)?;
+                    let edges = super::wiki::graph_relationships(&graph_sources)
+                        .into_iter()
+                        .map(|(source, target)| {
+                            (
+                                graph_sources[source].id.clone(),
+                                graph_sources[target].id.clone(),
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    library.replace_knowledge_graph_edges(&edges)?;
                     Ok::<_, anyhow::Error>(())
                 })
                 .await;
@@ -492,26 +670,17 @@ impl AskPage {
     fn open_session(&mut self, id: Uuid, cx: &mut Context<Self>) {
         let result = self.data.read(cx).library.ask_messages(id);
         self.active = Some(id);
+        self.retry_target = None;
+        self.copied_answer = None;
         self.messages = result
             .unwrap_or_default()
             .into_iter()
-            .map(|message| {
-                let wiki_saved = message.role == "assistant"
-                    && self
-                        .data
-                        .read(cx)
-                        .library
-                        .wiki_page_for_source("ask_message", &message.id.to_string())
-                        .ok()
-                        .flatten()
-                        .is_some();
-                Message {
-                    id: Some(message.id),
-                    role: message.role,
-                    content: message.content,
-                    citations: message.citations,
-                    wiki_saved,
-                }
+            .map(|message| Message {
+                id: Some(message.id),
+                role: message.role,
+                content: message.content,
+                citations: message.citations,
+                loading: false,
             })
             .collect();
         self.error = None;
@@ -523,60 +692,12 @@ impl AskPage {
             Ok(session) => {
                 self.active = Some(session.id);
                 self.messages.clear();
+                self.retry_target = None;
+                self.copied_answer = None;
                 self.error = None;
                 self.load_sessions("", cx);
             }
             Err(error) => self.error = Some(format!("{error:#}")),
-        }
-        cx.notify();
-    }
-
-    fn save_to_wiki(&mut self, message_index: usize, cx: &mut Context<Self>) {
-        let Some(message) = self.messages.get(message_index).cloned() else {
-            return;
-        };
-        let Some(message_id) = message.id else {
-            return;
-        };
-        let title = self.messages[..message_index]
-            .iter()
-            .rev()
-            .find(|item| item.role == "user")
-            .map(|item| item.content.chars().take(80).collect::<String>())
-            .filter(|title| !title.trim().is_empty())
-            .unwrap_or_else(|| getnotic_i18n::tr("Saved answer").to_string());
-        let mut content = format!("# {title}\n\n{}", message.content);
-        if !message.citations.is_empty() {
-            content.push_str("\n\n## Sources\n");
-            for citation in &message.citations {
-                content.push_str(&format!("\n- **{}**", citation.title));
-                if !citation.excerpt.is_empty() {
-                    content.push_str(&format!(": {}", citation.excerpt));
-                }
-            }
-        }
-        let mut citations = message.citations;
-        citations.push(KnowledgeCitation {
-            source_type: "ask_message".into(),
-            source_id: message_id.to_string(),
-            title: title.clone(),
-            excerpt: message.content.chars().take(500).collect(),
-        });
-        let library = self.data.read(cx).library.clone();
-        let result = library
-            .wiki_page_for_source("ask_message", &message_id.to_string())
-            .and_then(|page| {
-                library.upsert_wiki_page(page.map(|page| page.id), &title, &content, &citations)
-            });
-        match result {
-            Ok(_) => {
-                if let Some(message) = self.messages.get_mut(message_index) {
-                    message.wiki_saved = true;
-                }
-                self.error = None;
-                self.data.update(cx, |_, cx| cx.notify());
-            }
-            Err(error) => self.error = Some(format!("Could not save to Wiki: {error:#}")),
         }
         cx.notify();
     }
@@ -674,79 +795,12 @@ impl AskPage {
         if question.is_empty() {
             return;
         }
-        let library = self.data.read(cx).library.clone();
-        let query = question.clone();
-        let hits = library.search_knowledge(&query, 10).unwrap_or_default();
-        if hits.is_empty() && self.attachments.is_empty() {
-            self.error = Some(if self.indexing {
-                getnotic_i18n::tr("Indexing your library…").to_string()
-            } else {
-                getnotic_i18n::tr("No matching sources found").to_string()
-            });
-            cx.notify();
-            return;
-        }
         if self.active.is_none() {
             self.new_session(cx);
         }
         let Some(session_id) = self.active else {
             return;
         };
-        let settings = self.data.read(cx).settings.clone();
-        let mut context = hits
-            .iter()
-            .enumerate()
-            .map(|(i, hit)| {
-                format!(
-                    "[Source {}] {}\n{}",
-                    i + 1,
-                    hit.title,
-                    hit.content.chars().take(6000).collect::<String>()
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        let mut remaining_chars = MAX_ASK_FILE_CHARS;
-        for file in &self.attachments {
-            if remaining_chars == 0 {
-                context.push_str("\n\n[Additional attached file text omitted because the context limit was reached.]");
-                break;
-            }
-            let content = file
-                .content
-                .chars()
-                .take(remaining_chars)
-                .collect::<String>();
-            remaining_chars = remaining_chars.saturating_sub(content.chars().count());
-            context.push_str(&format!("\n\n[Attached file: {}]\n{content}", file.name));
-            if file.content.chars().count() > content.chars().count() {
-                context.push_str("\n[… file text truncated …]");
-            }
-        }
-        let history: Vec<_> = self
-            .messages
-            .iter()
-            .rev()
-            .take(8)
-            .rev()
-            .map(|message| {
-                let files = message
-                    .citations
-                    .iter()
-                    .filter(|citation| citation.source_type == "ask_attachment")
-                    .map(|citation| {
-                        format!("[Attached file: {}]\n{}", citation.title, citation.excerpt)
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n\n");
-                let content = if files.is_empty() {
-                    message.content.clone()
-                } else {
-                    format!("{}\n\n{files}", message.content)
-                };
-                (message.role.clone(), content)
-            })
-            .collect();
         let attachment_citations = self
             .attachments
             .iter()
@@ -757,29 +811,124 @@ impl AskPage {
                 excerpt: file.content.clone(),
             })
             .collect::<Vec<_>>();
-        if let Err(error) =
-            library.add_ask_message(session_id, "user", &question, &attachment_citations)
-        {
-            self.error = Some(format!("{error:#}"));
+        let history = ask_history(&self.messages);
+        let library = self.data.read(cx).library.clone();
+        let user_message =
+            match library.add_ask_message(session_id, "user", &question, &attachment_citations) {
+                Ok(message) => message,
+                Err(error) => {
+                    self.error = Some(format!("{error:#}"));
+                    cx.notify();
+                    return;
+                }
+            };
+        self.messages.push(Message {
+            id: Some(user_message.id),
+            role: "user".into(),
+            content: question.clone(),
+            citations: attachment_citations.clone(),
+            loading: false,
+        });
+        self.load_sessions("", cx);
+        self.attachments.clear();
+        self.question
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        let hits = match ask_hits(
+            &library,
+            &question,
+            self.data.read(cx).settings.global_ask_mode,
+        ) {
+            Ok(hits) => hits,
+            Err(error) => {
+                self.error = Some(format!("Could not search notes: {error:#}"));
+                cx.notify();
+                return;
+            }
+        };
+        if hits.is_empty() && attachment_citations.is_empty() {
+            self.error = Some(if self.indexing {
+                getnotic_i18n::tr("Indexing your library…").to_string()
+            } else {
+                getnotic_i18n::tr("No matching sources found").to_string()
+            });
+            self.scroll.scroll_to_bottom();
             cx.notify();
             return;
         }
-        self.messages.push(Message {
-            id: None,
-            role: "user".into(),
-            content: question.clone(),
-            citations: attachment_citations,
-            wiki_saved: false,
-        });
-        self.hits = hits;
-        self.attachments.clear();
-        self.loading = true;
-        self.error = None;
-        self.question
-            .update(cx, |input, cx| input.set_value("", window, cx));
-        let request_id = Uuid::new_v4();
-        self.pending = Some(request_id);
-        self.pending_session = Some(session_id);
+        self.start_request(
+            question,
+            session_id,
+            user_message.id,
+            ask_context(&hits, &attachment_citations),
+            history,
+            &hits,
+            cx,
+        );
+    }
+
+    fn retry(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        let Some(target) = self.retry_target else {
+            return;
+        };
+        let Some(session_id) = self.active else {
+            return;
+        };
+        let Some((user_index, history)) =
+            ask_history_before(&self.messages, target.user_message_id)
+        else {
+            self.retry_target = None;
+            return;
+        };
+        let user_message = self.messages[user_index].clone();
+        let (library, mode) = {
+            let data = self.data.read(cx);
+            (data.library.clone(), data.settings.global_ask_mode)
+        };
+        let hits = match ask_hits(&library, &user_message.content, mode) {
+            Ok(hits) => hits,
+            Err(error) => {
+                self.error = Some(format!("Could not search notes: {error:#}"));
+                cx.notify();
+                return;
+            }
+        };
+        let attachments = user_message
+            .citations
+            .iter()
+            .filter(|citation| citation.source_type == "ask_attachment")
+            .cloned()
+            .collect::<Vec<_>>();
+        if hits.is_empty() && attachments.is_empty() {
+            self.error = Some(getnotic_i18n::tr("No matching sources found").to_string());
+            cx.notify();
+            return;
+        }
+        let context = ask_context(&hits, &attachments);
+        self.start_request(
+            user_message.content,
+            session_id,
+            target.user_message_id,
+            context,
+            history,
+            &hits,
+            cx,
+        );
+    }
+
+    fn start_request(
+        &mut self,
+        question: String,
+        session_id: Uuid,
+        user_message_id: Uuid,
+        context: String,
+        history: Vec<(String, String)>,
+        hits: &[getnotic_core::library::KnowledgeHit],
+        cx: &mut Context<Self>,
+    ) {
+        let settings = self.data.read(cx).settings.clone();
         let model_backend = self
             .selected_model
             .as_ref()
@@ -790,18 +939,41 @@ impl AskPage {
             .as_ref()
             .map(|(_, model)| model.clone())
             .unwrap_or_else(|| ask_model_id(&settings));
-        let reasoning_level = settings.ask_reasoning_level;
-        let data = self.data.clone();
-        data.update(cx, |data, cx| {
+        self.pending_citations = hits
+            .iter()
+            .map(|hit| KnowledgeCitation {
+                source_type: hit.source_type.clone(),
+                source_id: hit.source_id.clone(),
+                title: hit.title.clone(),
+                excerpt: hit.snippet.clone(),
+            })
+            .collect();
+        let request_id = Uuid::new_v4();
+        self.pending = Some(request_id);
+        self.pending_session = Some(session_id);
+        self.pending_user_message = Some(user_message_id);
+        self.retry_target = None;
+        self.loading = true;
+        self.error = None;
+        self.messages.push(Message {
+            id: Some(request_id),
+            role: "assistant".into(),
+            content: String::new(),
+            citations: Vec::new(),
+            loading: true,
+        });
+        self.scroll.scroll_to_bottom();
+        self.data.update(cx, |data, cx| {
             data.request(
                 AppEvent::AskKnowledge {
                     request_id,
                     question,
                     context,
                     history,
+                    answer_language: getnotic_i18n::current().code.into(),
                     model_backend,
                     model_id,
-                    reasoning_level,
+                    reasoning_level: settings.ask_reasoning_level,
                 },
                 cx,
             )
@@ -820,18 +992,10 @@ impl AskPage {
             self.pending = None;
             self.loading = false;
             let session_id = self.pending_session.take();
+            let user_message_id = self.pending_user_message.take();
+            let citations = std::mem::take(&mut self.pending_citations);
             match result {
                 Ok(answer) => {
-                    let citations: Vec<_> = self
-                        .hits
-                        .iter()
-                        .map(|hit| KnowledgeCitation {
-                            source_type: hit.source_type.clone(),
-                            source_id: hit.source_id.clone(),
-                            title: hit.title.clone(),
-                            excerpt: hit.snippet.clone(),
-                        })
-                        .collect();
                     let message_id = if let Some(session_id) = session_id {
                         match self.data.read(cx).library.add_ask_message(
                             session_id,
@@ -849,18 +1013,39 @@ impl AskPage {
                         None
                     };
                     if self.active == session_id {
-                        self.messages.push(Message {
+                        let message = Message {
                             id: message_id,
                             role: "assistant".into(),
                             content: answer,
                             citations,
-                            wiki_saved: false,
-                        });
+                            loading: false,
+                        };
+                        if let Some(index) = self
+                            .messages
+                            .iter()
+                            .position(|message| message.id == Some(id) && message.loading)
+                        {
+                            self.messages[index] = message;
+                        } else {
+                            self.messages.push(message);
+                        }
                     }
+                    self.retry_target = None;
                     self.load_sessions("", cx);
                     self.scroll.scroll_to_bottom();
                 }
-                Err(error) => self.error = Some(error),
+                Err(error) => {
+                    if self.active == session_id {
+                        self.messages
+                            .retain(|message| !(message.id == Some(id) && message.loading));
+                    }
+                    self.error = Some(error);
+                    self.retry_target = if self.active == session_id {
+                        user_message_id.map(|user_message_id| RetryTarget { user_message_id })
+                    } else {
+                        None
+                    };
+                }
             }
             cx.notify();
         }
@@ -950,6 +1135,19 @@ impl Render for AskPage {
             let renaming = self.rename_session == Some(id);
             let rename_input = self.rename_input.clone();
             let session_for_menu = session.clone();
+            let title = answer_text::render(
+                format!("ask-session-title-{id}"),
+                &answer_text::parse(&session.title),
+                answer_text::AnswerStyle {
+                    size: ty::CONTROL,
+                    line_height: px(18.),
+                    color: if selected { lb.accent_text } else { lb.text },
+                },
+                Rc::new(|_, _, _| {}),
+                cx,
+            )
+            .max_h(px(20.))
+            .overflow_hidden();
             div()
                 .id(format!("ask-session-{id}"))
                 .w_full()
@@ -969,8 +1167,10 @@ impl Render for AskPage {
                     div()
                         .text_size(ty::CONTROL)
                         .font_weight(FontWeight::MEDIUM)
-                        .truncate()
-                        .child(session.title)
+                        .w_full()
+                        .max_h(px(20.))
+                        .overflow_hidden()
+                        .child(title)
                         .into_any_element()
                 })
                 .child(
@@ -1020,83 +1220,151 @@ impl Render for AskPage {
                     }
                 })
         });
-        let messages =
-            self.messages.iter().enumerate().map(|(ix, message)| {
-                let user = message.role == "user";
-                let attachments = message
-                    .citations
-                    .iter()
-                    .filter(|cite| cite.source_type == "ask_attachment")
-                    .map(|cite| {
-                        h_flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .px(px(8.))
-                            .py(px(4.))
-                            .rounded(px(7.))
-                            .bg(lb.window)
-                            .text_size(ty::CAPTION)
-                            .text_color(lb.text_secondary)
-                            .child(ui::icon(Ico::Paperclip, px(12.), lb.text_secondary))
-                            .child(cite.title.clone())
-                    })
-                    .collect::<Vec<_>>();
-                let citations = message
-                    .citations
-                    .iter()
-                    .filter(|cite| {
-                        cite.source_type != "ask_message" && cite.source_type != "ask_attachment"
-                    })
-                    .map(|cite| {
-                        h_flex()
-                            .gap(px(6.))
-                            .items_center()
-                            .text_size(ty::CAPTION)
-                            .text_color(lb.accent_text)
-                            .child(ui::icon(Ico::FileText, px(12.), lb.accent_text))
-                            .child(cite.title.clone())
-                            .child(div().flex_1())
-                            .child(cite.excerpt.clone())
-                    })
-                    .collect::<Vec<_>>();
-                v_flex()
-                    .w_full()
-                    .items_end()
-                    .when(!user, |v| v.items_start())
-                    .child(
-                        v_flex()
-                            .max_w(px(760.))
-                            .gap(px(8.))
-                            .px(px(14.))
-                            .py(px(12.))
-                            .rounded(px(10.))
-                            .bg(if user { lb.group_fill } else { lb.accent_wash })
-                            .text_color(lb.text)
-                            .child(div().text_size(ty::BODY).child(message.content.clone()))
-                            .when(!attachments.is_empty(), |v| {
-                                v.child(h_flex().flex_wrap().gap(px(6.)).children(attachments))
-                            })
-                            .when(!citations.is_empty(), |v| {
-                                v.child(ui::divider(cx)).children(citations)
-                            })
-                            .when(!user, |v| {
-                                v.child(
-                                    Button::new(format!("ask-wiki-{ix}"))
+        let messages = self.messages.iter().enumerate().map(|(ix, message)| {
+            let user = message.role == "user";
+            let loading = message.loading;
+            let text = message.content.clone();
+            let copied = self.copied_answer == Some(ix);
+            let attachments = message
+                .citations
+                .iter()
+                .filter(|cite| cite.source_type == "ask_attachment")
+                .map(|cite| {
+                    h_flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .rounded(px(7.))
+                        .bg(lb.window)
+                        .text_size(ty::CAPTION)
+                        .text_color(lb.text_secondary)
+                        .child(ui::icon(Ico::Paperclip, px(12.), lb.text_secondary))
+                        .child(cite.title.clone())
+                })
+                .collect::<Vec<_>>();
+            let data = self.data.clone();
+            let sources = message
+                .citations
+                .iter()
+                .filter(|cite| {
+                    cite.source_type != "ask_message" && cite.source_type != "ask_attachment"
+                })
+                .enumerate()
+                .map(|(source_index, cite)| {
+                    let source_type = cite.source_type.clone();
+                    let source_id = cite.source_id.clone();
+                    let data = data.clone();
+                    div()
+                        .id(format!("ask-source-{ix}-{source_id}"))
+                        .text_color(lb.accent_text)
+                        .cursor_pointer()
+                        .hover(|this| this.text_color(lb.text))
+                        .child(format!(
+                            "{}{}",
+                            if source_index == 0 { "" } else { " " },
+                            cite.title
+                        ))
+                        .on_click(move |_, _, cx| {
+                            data.update(cx, |data, cx| {
+                                if source_type == "audio" {
+                                    if let Ok(meeting_id) = Uuid::parse_str(&source_id) {
+                                        data.open_meeting_from_ask(
+                                            meeting_id,
+                                            crate::state::MeetingTab::Summary,
+                                            None,
+                                            cx,
+                                        );
+                                    }
+                                } else if source_type == "note" {
+                                    data.open_document(source_id.clone(), cx);
+                                }
+                            });
+                        })
+                })
+                .collect::<Vec<_>>();
+            v_flex()
+                .w_full()
+                .items_end()
+                .when(!user, |v| v.items_start())
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .when(!user, |v| v.w_full())
+                        .max_w(px(760.))
+                        .gap(px(8.))
+                        .px(px(14.))
+                        .py(px(12.))
+                        .rounded(px(10.))
+                        .bg(if user { lb.group_fill } else { lb.accent_wash })
+                        .text_color(lb.text)
+                        .child(if loading {
+                            h_flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .text_size(ty::BODY)
+                                .text_color(lb.text_secondary)
+                                .child(Spinner::new().small())
+                                .child(getnotic_i18n::tr("Thinking…"))
+                                .into_any_element()
+                        } else {
+                            answer_text::render(
+                                format!("ask-message-content-{ix}"),
+                                &answer_text::parse(&message.content),
+                                answer_text::AnswerStyle {
+                                    size: ty::BODY,
+                                    line_height: px(22.),
+                                    color: lb.text,
+                                },
+                                Rc::new(|_, _, _| {}),
+                                cx,
+                            )
+                            .into_any_element()
+                        })
+                        .when(!attachments.is_empty(), |v| {
+                            v.child(h_flex().flex_wrap().gap(px(6.)).children(attachments))
+                        })
+                        .when(!user && !loading && !sources.is_empty(), |v| {
+                            v.child(ui::divider(cx)).child(
+                                h_flex()
+                                    .w_full()
+                                    .flex_wrap()
+                                    .gap(px(6.))
+                                    .text_size(ty::CAPTION)
+                                    .text_color(lb.text_secondary)
+                                    .child(getnotic_i18n::tr("Files"))
+                                    .children(sources),
+                            )
+                        })
+                        .when(!user && !loading, |v| {
+                            v.child(
+                                h_flex().w_full().justify_between().items_center().child(
+                                    Button::new(format!("ask-copy-{ix}"))
                                         .ghost()
-                                        .disabled(message.wiki_saved)
-                                        .label(getnotic_i18n::tr(if message.wiki_saved {
-                                            "Saved to Wiki"
+                                        .small()
+                                        .icon(ui::icon(
+                                            if copied { Ico::Check } else { Ico::Copy },
+                                            px(13.),
+                                            lb.text_secondary,
+                                        ))
+                                        .label(getnotic_i18n::tr(if copied {
+                                            "Copied"
                                         } else {
-                                            "Save answer to Wiki"
+                                            "Copy answer"
                                         }))
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.save_to_wiki(ix, cx)
+                                            cx.write_to_clipboard(
+                                                gpui_kit::ClipboardItem::new_string(text.clone()),
+                                            );
+                                            this.copied_answer = Some(ix);
+                                            cx.notify();
                                         })),
-                                )
-                            })
-                            .id(format!("ask-message-{ix}")),
-                    )
-            });
+                                ),
+                            )
+                        })
+                        .id(format!("ask-message-{ix}")),
+                )
+        });
         h_flex()
             .size_full()
             .bg(lb.window)
@@ -1145,7 +1413,7 @@ impl Render for AskPage {
                                             getnotic_i18n::tr(if self.indexing {
                                                 "Indexing your library…"
                                             } else {
-                                                "Ask questions across your audio notes."
+                                                "Ask questions across your audio and text notes."
                                             }),
                                             cx,
                                         ))
@@ -1153,11 +1421,29 @@ impl Render for AskPage {
                             )
                             .when_some(self.error.clone(), |v, error| {
                                 v.child(
-                                    div()
+                                    h_flex()
+                                        .w_full()
                                         .px(px(20.))
                                         .py(px(8.))
+                                        .gap(px(10.))
+                                        .items_center()
+                                        .justify_between()
                                         .text_color(lb.attention_text)
-                                        .child(error),
+                                        .child(div().flex_1().child(error))
+                                        .when(
+                                            self.retry_target.is_some() && !self.loading,
+                                            |row| {
+                                                row.child(
+                                                    Button::new("ask-retry")
+                                                        .outline()
+                                                        .small()
+                                                        .label(getnotic_i18n::tr("Retry"))
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.retry(cx)
+                                                        })),
+                                                )
+                                            },
+                                        ),
                                 )
                             }),
                     )
@@ -1324,8 +1610,11 @@ impl Render for AskPage {
 
 #[cfg(test)]
 mod tests {
-    use super::{ask_model_choices, ask_model_id, model_label, read_attachment};
-    use getnotic_core::{Settings, settings::SummarizerBackend};
+    use super::{
+        GlobalAskMode, Message, ask_history_before, ask_hits, ask_model_choices, ask_model_id,
+        model_label, read_attachment,
+    };
+    use getnotic_core::{Library, LibraryPaths, Settings, settings::SummarizerBackend};
 
     #[test]
     fn ask_defaults_to_the_text_model() {
@@ -1333,6 +1622,40 @@ mod tests {
         settings.built_in_model_id = "text-model".into();
         assert_eq!(ask_model_id(&settings), "text-model");
         assert_eq!(settings.summarizer_backend, SummarizerBackend::BuiltIn);
+    }
+
+    #[test]
+    fn retry_history_excludes_the_saved_question_being_retried() {
+        let retry_id = uuid::Uuid::new_v4();
+        let messages = vec![
+            Message {
+                id: Some(uuid::Uuid::new_v4()),
+                role: "user".into(),
+                content: "Earlier question".into(),
+                citations: vec![],
+                loading: false,
+            },
+            Message {
+                id: Some(uuid::Uuid::new_v4()),
+                role: "assistant".into(),
+                content: "Earlier answer".into(),
+                citations: vec![],
+                loading: false,
+            },
+            Message {
+                id: Some(retry_id),
+                role: "user".into(),
+                content: "Question to retry".into(),
+                citations: vec![],
+                loading: false,
+            },
+        ];
+
+        let (index, history) = ask_history_before(&messages, retry_id).unwrap();
+        assert_eq!(index, 2);
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].1, "Earlier question");
+        assert_eq!(history[1].1, "Earlier answer");
     }
 
     #[test]
@@ -1394,5 +1717,33 @@ mod tests {
         let pdf = dir.path().join("notes.pdf");
         std::fs::write(&pdf, b"%PDF-1.4").unwrap();
         assert!(read_attachment(&pdf).is_err());
+    }
+
+    #[test]
+    fn wiki_ask_uses_note_sources_and_one_hop_graph_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(LibraryPaths::new(dir.path())).unwrap();
+        library
+            .index_knowledge_source("note", "n-1", "Mango planning", "mango plans")
+            .unwrap();
+        library
+            .index_knowledge_source("audio", "a-1", "Voice meeting", "related decision")
+            .unwrap();
+        library
+            .index_knowledge_source("wiki", "w-1", "Old Wiki", "mango legacy page")
+            .unwrap();
+        library
+            .replace_knowledge_graph_edges(&[("note:n-1".into(), "audio:a-1".into())])
+            .unwrap();
+
+        let wiki = ask_hits(&library, "mango", GlobalAskMode::Wiki).unwrap();
+        assert_eq!(
+            wiki.iter()
+                .map(|hit| hit.source_type.as_str())
+                .collect::<Vec<_>>(),
+            vec!["note", "audio"]
+        );
+        let sqlite = ask_hits(&library, "mango", GlobalAskMode::Sqlite).unwrap();
+        assert!(sqlite.iter().any(|hit| hit.source_type == "wiki"));
     }
 }

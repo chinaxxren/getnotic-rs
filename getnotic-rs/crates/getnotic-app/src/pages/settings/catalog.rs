@@ -51,7 +51,7 @@ pub const ENTRIES: &[Entry] = &[
     },
     Entry {
         id: "settings.runInTray",
-        title: "Keep GetNotic running in the system tray",
+        title: "Keep GetNotic running in the background",
         category: General,
         aliases: "tray background close window menu bar",
         value: |s| on_off(s.run_in_tray),
@@ -181,6 +181,16 @@ pub const ENTRIES: &[Entry] = &[
         category: Models,
         aliases: "transcribe think model llm whisper qwen download",
         value: details,
+    },
+    Entry {
+        id: "settings.globalAskMode",
+        title: "Global Ask source",
+        category: General,
+        aliases: "SQLite Wiki graph knowledge notes search question answer",
+        value: |s| match s.global_ask_mode {
+            getnotic_core::settings::GlobalAskMode::Sqlite => "SQLite".into(),
+            getnotic_core::settings::GlobalAskMode::Wiki => "Wiki".into(),
+        },
     },
     Entry {
         id: "settings.officialNotesEnabled",
@@ -322,11 +332,22 @@ mod tests {
     }
 
     #[test]
-    fn current_privacy_settings_are_searchable() {
+    fn global_ask_source_is_searchable_and_defaults_to_wiki() {
+        let entry = ENTRIES
+            .iter()
+            .find(|entry| entry.id == "settings.globalAskMode")
+            .unwrap();
+        assert_eq!(entry.category, General);
+        assert_eq!((entry.value)(&Settings::default()), "Wiki");
         assert!(
-            search("agent")
+            search_in("sqlite graph", "en")
                 .iter()
-                .any(|e| e.id == "settings.agentAccess")
+                .any(|entry| entry.id == "settings.globalAskMode")
+        );
+        assert!(
+            search_in("全局问答", "zh-Hans")
+                .iter()
+                .any(|entry| entry.id == "settings.globalAskMode")
         );
     }
 }

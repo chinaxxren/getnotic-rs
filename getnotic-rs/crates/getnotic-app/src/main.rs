@@ -216,6 +216,7 @@ fn main() {
     }
 
     gpui_kit::application()
+        .with_quit_mode(gpui_kit::QuitMode::Explicit)
         .with_assets(assets::Assets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
@@ -374,7 +375,9 @@ pub(crate) fn open_main_window(data: Entity<AppData>, cx: &mut App) {
             }
             let keep = closing.read(cx).settings.run_in_tray
                 && desktop::desktop(cx).is_some_and(|d| d.has_tray());
-            if !keep {
+            if keep {
+                cx.set_activation_policy(gpui_kit::ActivationPolicy::Accessory);
+            } else {
                 cx.quit();
             }
             true

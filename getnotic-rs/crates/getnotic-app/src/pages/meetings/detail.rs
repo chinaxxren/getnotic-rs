@@ -9,7 +9,8 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Disableable as _, Sizable as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    Animation, AnimationExt as _, AnyElement, Context, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, ScrollDelta, ScrollWheelEvent,
     StatefulInteractiveElement as _, Styled as _, Window, div, px, white,
 };
 
@@ -101,6 +102,18 @@ impl MeetingsPage {
                 .overflow_y_scroll()
                 .track_scroll(&self.detail_scroll)
                 .vertical_scrollbar(&self.detail_scroll)
+                .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+                    let dy = match event.delta {
+                        ScrollDelta::Pixels(point) => f32::from(point.y),
+                        ScrollDelta::Lines(point) => point.y,
+                    };
+                    if dy < 0. {
+                        this.detail_title_visible = false;
+                    } else if dy > 0. {
+                        this.detail_title_visible = true;
+                    }
+                    cx.notify();
+                }))
                 .child(
                     v_flex()
                         .w_full()
@@ -114,6 +127,36 @@ impl MeetingsPage {
                 .into_any_element()
         };
 
+        let title_visible = self.detail_title_visible;
+        let floating_title = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .max_w(px(560.))
+                    .min_w_0()
+                    .px(px(16.))
+                    .py(px(8.))
+                    .bg(e.page_detail)
+                    .border_1()
+                    .border_color(e.border)
+                    .rounded(px(6.))
+                    .text_center()
+                    .text_size(ty::BODY)
+                    .text_color(lb.text)
+                    .truncate()
+                    .child(doc.meeting.display_title()),
+            )
+            .opacity(if self.detail_title_visible { 1. } else { 0. })
+            .with_animation(
+                "floating-meeting-title",
+                Animation::new(std::time::Duration::from_millis(180)),
+                move |this, delta| this.opacity(if title_visible { delta } else { 1. - delta }),
+            );
         let detail = v_flex()
             .size_full()
             .bg(e.page_detail)
@@ -121,7 +164,14 @@ impl MeetingsPage {
                 this.child(self.render_find_bar(cx))
                     .child(div().h(px(1.)).w_full().bg(lb.separator))
             })
-            .child(div().flex_1().min_h_0().relative().child(content))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(content)
+                    .child(floating_title),
+            )
             // EchoMind has no player; GetNotic keeps playback at the foot of
             // the transcript tabs only.
             .when(doc.has_audio && on_transcript, |this| {

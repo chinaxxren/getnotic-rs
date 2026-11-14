@@ -383,6 +383,7 @@ impl Panel {
                     request_id,
                     question,
                     history,
+                    answer_language: getnotic_i18n::current().code.into(),
                 },
                 cx,
             );

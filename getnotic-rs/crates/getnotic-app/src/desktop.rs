@@ -271,6 +271,8 @@ fn handle(data: &Entity<AppData>, event: DesktopEvent, cx: &mut App) {
 
 /// Activates the main window, reopening it if it was closed to the tray.
 pub fn show_main_window(cx: &mut App) {
+    cx.set_activation_policy(gpui_kit::ActivationPolicy::Regular);
+    cx.activate(true);
     let existing = desktop(cx).and_then(|d| *d.main_window.lock());
     if let Some(handle) = existing
         && handle

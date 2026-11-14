@@ -5,8 +5,8 @@
 //! then `/login`); GetNotic never reads, stores, or forwards Claude
 //! credentials and never offers a Claude login of its own. Every request
 //! runs `claude -p` in an empty private folder with tools, MCP servers,
-//! slash commands, settings files and customizations off, and without
-//! session persistence, so the prompt is never written to
+//! slash commands and project settings off, while loading user-level
+//! provider configuration and without session persistence, so the prompt is never written to
 //! `~/.claude/projects`, which GetNotic itself reads as coding-agent
 //! evidence. Content goes over stdin and a private file, never the command
 //! line. `--bare` is never used: it ignores the subscription sign-in.
@@ -38,6 +38,57 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(900);
 const STATUS_TIMEOUT: Duration = Duration::from_secs(20);
 /// Where Claude Code's installers put it; the page Settings links to.
 pub const SETUP_URL: &str = "https://code.claude.com/docs/en/setup";
+
+fn config_is_complete(env: &serde_json::Map<String, Value>) -> bool {
+    let has_key = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]
+        .iter()
+        .any(|key| {
+            env.get(*key)
+                .and_then(Value::as_str)
+                .is_some_and(|v| !v.trim().is_empty())
+        });
+    let has_helper = env
+        .get("apiKeyHelper")
+        .and_then(Value::as_str)
+        .is_some_and(|v| !v.trim().is_empty());
+    has_key || has_helper
+}
+
+/// Whether Claude Code has a complete user-level API configuration. Values
+/// are inspected only for presence and are never returned or logged.
+pub fn user_configured() -> bool {
+    let mut env = serde_json::Map::new();
+    for key in [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+    ] {
+        if let Some(value) = std::env::var_os(key).and_then(|v| v.into_string().ok()) {
+            env.insert(key.into(), Value::String(value));
+        }
+    }
+    if config_is_complete(&env) {
+        return true;
+    }
+    let Some(home) = home_dir() else { return false };
+    let path = home.join(".claude/settings.json");
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(json) = serde_json::from_str::<Value>(&text) else {
+        return false;
+    };
+    if json
+        .get("apiKeyHelper")
+        .and_then(Value::as_str)
+        .is_some_and(|v| !v.trim().is_empty())
+    {
+        return true;
+    }
+    json.get("env")
+        .and_then(Value::as_object)
+        .is_some_and(config_is_complete)
+}
 
 /// The names `claude` has on this platform. npm installs a `.cmd` shim on
 /// Windows; the native installer an `.exe`.
@@ -363,7 +414,7 @@ pub fn arguments(
             r#"{"mcpServers":{}}"#,
             "--disable-slash-commands",
             "--setting-sources",
-            "",
+            "user",
             "--system-prompt-file",
             SYSTEM_PROMPT_FILE,
         ]

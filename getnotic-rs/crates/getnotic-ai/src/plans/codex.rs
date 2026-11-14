@@ -18,6 +18,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(900);
 pub struct Provider {
     pub model: String,
     pub base_url: Option<String>,
+    pub configured: bool,
 }
 
 #[derive(Deserialize)]
@@ -38,6 +39,22 @@ struct Profile {
 #[derive(Deserialize)]
 struct ModelProvider {
     base_url: Option<String>,
+    api_key: Option<String>,
+    experimental_bearer_token: Option<String>,
+    requires_openai_auth: Option<bool>,
+}
+
+fn provider_is_configured(provider: &ModelProvider) -> bool {
+    let endpoint = provider
+        .base_url
+        .as_deref()
+        .is_some_and(|url| !url.trim().is_empty());
+    let credential = provider
+        .api_key
+        .as_deref()
+        .or(provider.experimental_bearer_token.as_deref())
+        .is_some_and(|key| !key.trim().is_empty());
+    endpoint && (credential || provider.requires_openai_auth == Some(false))
 }
 
 fn config_path() -> Option<PathBuf> {
@@ -62,12 +79,16 @@ pub fn provider() -> Result<Provider> {
         .and_then(|selected| config.model_providers.as_ref()?.get(selected.as_str()))
         .and_then(|provider| provider.base_url.clone())
         .map(|url| url.trim().trim_end_matches('/').to_string());
+    let configured = provider_id
+        .and_then(|selected| config.model_providers.as_ref()?.get(selected.as_str()))
+        .is_some_and(provider_is_configured);
     Ok(Provider {
         model: profile
             .and_then(|profile| profile.model.clone())
             .or(config.model)
             .unwrap_or_default(),
         base_url,
+        configured,
     })
 }
 
@@ -223,6 +244,35 @@ api_key = "must-not-be-read"
     }
 
     #[test]
+    fn provider_configuration_requires_endpoint_and_auth_or_explicit_no_auth() {
+        let with_key: ModelProvider = toml::from_str(
+            r#"base_url = "https://relay.example/v1"
+api_key = "secret"
+"#,
+        )
+        .unwrap();
+        assert!(provider_is_configured(&with_key));
+
+        let no_auth: ModelProvider = toml::from_str(
+            r#"base_url = "http://127.0.0.1:11434/v1"
+requires_openai_auth = false
+"#,
+        )
+        .unwrap();
+        assert!(provider_is_configured(&no_auth));
+
+        let incomplete: ModelProvider =
+            toml::from_str("base_url = \"https://relay.example/v1\"").unwrap();
+        assert!(!provider_is_configured(&incomplete));
+    }
+
+    #[test]
+    fn stderr_sanitization_removes_credential_lines() {
+        let text = sanitize_stderr("request failed\nAuthorization: Bearer secret-token");
+        assert_eq!(text, "request failed | [redacted credential line]");
+    }
+
+    #[test]
     fn streamed_cli_tool_requests_are_detectable_before_execution_is_allowed() {
         for event in [
             r#"{"type":"item.started","item":{"type":"agent_message"}}"#,
@@ -262,13 +312,13 @@ impl LiveRunner {
             .tempdir()
             .context("could not prepare the Codex request")?;
         let mut args = vec![
+            "--ask-for-approval".into(),
+            "never".into(),
             "exec".to_string(),
             "--ephemeral".into(),
             "--json".into(),
             "--sandbox".into(),
             "read-only".into(),
-            "--ask-for-approval".into(),
-            "never".into(),
             "--skip-git-repo-check".into(),
             "--cd".into(),
             directory.path().display().to_string(),
@@ -371,11 +421,24 @@ impl LiveRunner {
         }
         if !output.status.is_some_and(|status| status.success()) {
             let error = output.stderr.to_lowercase();
+            let status = output
+                .status
+                .map(|status| status.to_string())
+                .unwrap_or_else(|| "unknown".into());
+            log::warn!(
+                "codex CLI request failed status={status} stderr={}",
+                sanitize_stderr(&output.stderr)
+            );
             if error.contains("not logged in") {
                 return Err(anyhow::anyhow!("Sign in to Codex CLI, then try again"));
             }
+            if error.contains("unexpected argument") || error.contains("usage:") {
+                return Err(anyhow::anyhow!(
+                    "Codex CLI rejected the request arguments (status {status})"
+                ));
+            }
             return Err(anyhow::anyhow!(
-                "Codex CLI request failed; check its sign-in and provider configuration"
+                "Codex CLI request failed (status {status}); check its provider configuration"
             ));
         }
         let text = completed_message.unwrap_or(streamed);
@@ -389,6 +452,31 @@ impl LiveRunner {
             usage: None,
         })
     }
+}
+
+fn sanitize_stderr(stderr: &str) -> String {
+    let mut text = stderr
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            let lower = line.to_ascii_lowercase();
+            if lower.contains("api_key")
+                || lower.contains("authorization")
+                || lower.contains("bearer ")
+                || lower.contains("experimental_bearer_token")
+            {
+                "[redacted credential line]"
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" | ");
+    if text.len() > 800 {
+        text.truncate(800);
+        text.push_str("…");
+    }
+    text
 }
 
 fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {

@@ -145,8 +145,9 @@ impl MeetingsPage {
         }
 
         let header = crate::ui::list_table::header(cx);
+        let has_rows = !rows.is_empty();
 
-        let body: AnyElement = if rows.is_empty() {
+        let body: AnyElement = if !has_rows {
             let message = if self.remote_meetings_error.is_some()
                 && self.list_kind == MeetingListKind::Official
             {
@@ -163,35 +164,76 @@ impl MeetingsPage {
                 getnotic_i18n::tr("No matching notes found")
             }
             .to_string();
-            v_flex()
-                .flex_1()
-                .min_h_0()
-                .items_center()
-                .justify_center()
-                .gap(px(8.))
-                .text_size(px(12.))
-                .text_color(e.muted)
-                .child(ui::icon(Ico::FileText, px(32.), e.muted.opacity(0.6)))
-                .child(message)
-                .when(
-                    self.list_kind == MeetingListKind::Official
-                        && self.remote_meetings_error.is_some(),
-                    |this| {
-                        this.child(
-                            Button::new("history-retry-official")
-                                .outline()
-                                .small()
-                                .label(getnotic_i18n::tr("Retry"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.remote_meetings = None;
-                                    this.remote_meetings_error = None;
-                                    this.load_remote_meetings(cx);
-                                    cx.notify();
-                                })),
+            if loaded && self.query.is_empty() && self.remote_meetings_error.is_none() {
+                let local_empty = self.list_kind == MeetingListKind::Local;
+                let start_data = self.data.clone();
+                v_flex()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        ui::empty_state(
+                            Ico::AudioLines,
+                            getnotic_i18n::tr(if local_empty {
+                                "No meetings yet"
+                            } else {
+                                "No notes yet"
+                            }),
+                            getnotic_i18n::tr(if local_empty {
+                                "Start a recording to create your first meeting."
+                            } else {
+                                "No official notes are available yet."
+                            }),
+                            cx,
                         )
-                    },
-                )
-                .into_any_element()
+                        .w_full()
+                        .when(local_empty, |this| {
+                            this.child(
+                                div().pt(px(10.)).child(
+                                    Button::new("meetings-empty-start")
+                                        .primary()
+                                        .small()
+                                        .label(getnotic_i18n::tr("Start live transcription"))
+                                        .on_click(move |_, _, cx| {
+                                            start_data
+                                                .update(cx, |data, cx| data.toggle_recording(cx))
+                                        }),
+                                ),
+                            )
+                        }),
+                    )
+                    .into_any_element()
+            } else {
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.))
+                    .text_size(px(12.))
+                    .text_color(e.muted)
+                    .child(ui::icon(Ico::FileText, px(32.), e.muted.opacity(0.6)))
+                    .child(message)
+                    .when(
+                        self.list_kind == MeetingListKind::Official
+                            && self.remote_meetings_error.is_some(),
+                        |this| {
+                            this.child(
+                                Button::new("history-retry-official")
+                                    .outline()
+                                    .small()
+                                    .label(getnotic_i18n::tr("Retry"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.remote_meetings = None;
+                                        this.remote_meetings_error = None;
+                                        this.load_remote_meetings(cx);
+                                        cx.notify();
+                                    })),
+                            )
+                        },
+                    )
+                    .into_any_element()
+            }
         } else {
             v_flex()
                 .id("history-rows")
@@ -288,7 +330,7 @@ impl MeetingsPage {
             .child(
                 crate::ui::list_table::page_frame().child(
                     crate::ui::list_table::surface(cx)
-                        .child(header)
+                        .when(has_rows, |surface| surface.child(header))
                         .when_some(importing, |this, name| {
                             this.child(
                                 h_flex()
@@ -308,7 +350,7 @@ impl MeetingsPage {
                             )
                         })
                         .child(body)
-                        .child(footer),
+                        .when(total > 0, |surface| surface.child(footer)),
                 ),
             )
             .into_any_element()

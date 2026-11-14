@@ -35,6 +35,14 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GlobalAskMode {
+    Sqlite,
+    #[default]
+    Wiki,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TranscriptionConfig {
     pub default: TranscriptionProviderConfig,
@@ -133,6 +141,7 @@ pub struct Settings {
     #[serde(rename = "builtInModelID")]
     pub built_in_model_id: String,
     pub ask_reasoning_level: ReasoningLevel,
+    pub global_ask_mode: GlobalAskMode,
     #[serde(rename = "ollamaBaseURL")]
     pub ollama_base_url: String,
     pub ollama_model: String,
@@ -223,6 +232,7 @@ impl Default for Settings {
             summarizer_backend: SummarizerBackend::BuiltIn,
             built_in_model_id: "qwen3.5-4b".into(),
             ask_reasoning_level: ReasoningLevel::Automatic,
+            global_ask_mode: GlobalAskMode::Wiki,
             ollama_base_url: "http://localhost:11434".into(),
             ollama_model: String::new(),
             openai_base_url: "http://localhost:1234/v1".into(),
@@ -621,6 +631,9 @@ mod tests {
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back, Settings::default());
         assert!(json.contains("\"builtInModelID\":\"qwen3.5-4b\""));
+        assert!(json.contains("\"globalAskMode\":\"wiki\""));
+        let old: Settings = serde_json::from_str(r#"{"builtInModelID":"old"}"#).unwrap();
+        assert_eq!(old.global_ask_mode, GlobalAskMode::Wiki);
     }
 
     #[test]

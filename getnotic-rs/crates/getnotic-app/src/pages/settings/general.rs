@@ -40,13 +40,52 @@ impl SettingsPage {
                 "settings.runInTray",
                 self.toggle(
                     "settings.runInTray",
-                    getnotic_i18n::tr("Keep GetNotic running in the system tray"),
-                    Some(getnotic_i18n::tr("Closing the window keeps GetNotic running in the system tray, ready to catch meetings. Quit from the tray menu.")),
+                    getnotic_i18n::tr("Keep GetNotic running in the background"),
+                    Some(getnotic_i18n::tr("Closing the main window keeps GetNotic running in the menu bar on macOS or the system tray on Windows and Linux. Quit from its menu.")),
                     settings.run_in_tray,
                     |s, v| s.run_in_tray = v,
                     cx,
                 ),
             );
+
+        let selected =
+            usize::from(settings.global_ask_mode == getnotic_core::settings::GlobalAskMode::Wiki);
+        let ask_data = data.clone();
+        general = general.row(
+            "settings.globalAskMode",
+            settings_row::row(
+                "settings.globalAskMode",
+                getnotic_i18n::tr("Global Ask source"),
+                Some(
+                    getnotic_i18n::tr(
+                        "Choose SQLite search or the Wiki graph built from audio and text notes.",
+                    )
+                    .into(),
+                ),
+                settings_row::segmented(
+                    "settings-global-ask-mode",
+                    &[getnotic_i18n::tr("SQLite"), getnotic_i18n::tr("Wiki")],
+                    selected,
+                    move |index, _, cx| {
+                        ask_data.update(cx, |data, cx| {
+                            data.update_settings(
+                                |settings| {
+                                    settings.global_ask_mode = if index == 0 {
+                                        getnotic_core::settings::GlobalAskMode::Sqlite
+                                    } else {
+                                        getnotic_core::settings::GlobalAskMode::Wiki
+                                    }
+                                },
+                                cx,
+                            )
+                        });
+                    },
+                    cx,
+                ),
+                self.is_focused("settings.globalAskMode"),
+                cx,
+            ),
+        );
 
         let theme_data = data.clone();
         let appearance = Section::new(getnotic_i18n::tr("Appearance"))

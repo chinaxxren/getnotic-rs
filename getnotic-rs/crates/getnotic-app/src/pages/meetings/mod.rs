@@ -147,6 +147,7 @@ pub struct MeetingsPage {
     transcript_state: ListState,
     find: FindBar,
     detail_scroll: ScrollHandle,
+    detail_title_visible: bool,
     find_anchors: Rc<std::cell::RefCell<Vec<Option<ScrollAnchor>>>>,
     notes: NotesEditor,
     live_notes: NotesEditor,
@@ -283,6 +284,7 @@ impl MeetingsPage {
             speakers_expanded: false,
             transcript_state: ListState::new(0, ListAlignment::Top, px(600.)),
             detail_scroll: ScrollHandle::new(),
+            detail_title_visible: true,
             find: FindBar {
                 input: find_input,
                 open: false,
@@ -392,6 +394,7 @@ impl MeetingsPage {
             self.selection_anchor = Some(focus.meeting_id);
             if self.selected != Some(focus.meeting_id) {
                 self.selected = Some(focus.meeting_id);
+                self.detail_title_visible = true;
                 self.doc_loading = true;
                 self.load_doc(window, cx);
             } else {
@@ -559,6 +562,7 @@ impl MeetingsPage {
         self.flush_notes(cx);
         self.stop_playback();
         self.selected = Some(id);
+        self.detail_title_visible = true;
         self.focus_at = None;
         self.recap_expanded = false;
         self.full_notes_expanded = false;
@@ -1237,6 +1241,33 @@ impl Page for MeetingsPage {
             return getnotic_i18n::tr("Voice notes").into();
         };
         meeting.display_title().into()
+    }
+
+    fn leading(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.selected.is_none() {
+            return None;
+        }
+        let data = self.data.clone();
+        let return_to_ask = data.read(cx).return_to_ask;
+        Some(
+            Button::new("meeting-back")
+                .ghost()
+                .icon(ui::icon(Ico::ArrowLeft, px(16.), cx.lb().text))
+                .tooltip(getnotic_i18n::tr("Back"))
+                .on_click(move |_, _, cx| {
+                    data.update(cx, |data, cx| {
+                        data.return_to_ask = false;
+                        data.meeting_focus = None;
+                        if return_to_ask {
+                            data.navigate(crate::state::Section::Ask, cx);
+                        } else {
+                            data.meeting_list_requested = true;
+                            data.navigate(crate::state::Section::Meetings, cx);
+                        }
+                    });
+                })
+                .into_any_element(),
+        )
     }
 
     fn toolbar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {

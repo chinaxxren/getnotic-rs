@@ -29,8 +29,8 @@ pub fn paint_edges(
     let win_w = win_size.width.as_f32();
     let win_h = win_size.height.as_f32();
     let margin = 100.0;
-    let edge_color: Background = gpui_kit::rgb(0xb1b1b7).into();
-    let selected_color: Background = gpui_kit::rgb(0x555555).into();
+    let edge_color: Background = gpui_kit::rgba(0x90a4ae88).into();
+    let selected_color: Background = gpui_kit::rgba(0xf59e0bcc).into();
 
     for edge in &state.edges {
         if edge.hidden {
@@ -83,6 +83,9 @@ pub fn paint_edges(
 
         let color: Background = if edge.selected {
             selected_color.clone()
+        } else if let Some(opacity) = edge.stroke_opacity {
+            let color = edge.color.unwrap_or(0x90a4ae);
+            gpui_kit::rgba(color_with_opacity(color, opacity)).into()
         } else if let Some(c) = edge.color {
             gpui_kit::rgb(c).into()
         } else {
@@ -115,14 +118,16 @@ pub fn paint_edges(
                 }
 
                 // Draw arrowhead at target
-                paint_arrowhead(
-                    window,
-                    bezier.target.0,
-                    bezier.target.1,
-                    bezier.target_control.0,
-                    bezier.target_control.1,
-                    color,
-                );
+                if edge.arrowhead {
+                    paint_arrowhead(
+                        window,
+                        bezier.target.0,
+                        bezier.target.1,
+                        bezier.target_control.0,
+                        bezier.target_control.1,
+                        color,
+                    );
+                }
             }
             EdgeType::Straight => {
                 let straight = get_straight_path(sx, sy, tx, ty);
@@ -135,14 +140,16 @@ pub fn paint_edges(
                     window.paint_path(path, color.clone());
                 }
 
-                paint_arrowhead(
-                    window,
-                    straight.target.0,
-                    straight.target.1,
-                    straight.source.0,
-                    straight.source.1,
-                    color,
-                );
+                if edge.arrowhead {
+                    paint_arrowhead(
+                        window,
+                        straight.target.0,
+                        straight.target.1,
+                        straight.source.0,
+                        straight.source.1,
+                        color,
+                    );
+                }
             }
             EdgeType::SmoothStep {
                 border_radius: _,
@@ -176,9 +183,27 @@ pub fn paint_edges(
                     window.paint_path(path, color.clone());
                 }
 
-                paint_arrowhead(window, last.0, last.1, prev.0, prev.1, color);
+                if edge.arrowhead {
+                    paint_arrowhead(window, last.0, last.1, prev.0, prev.1, color);
+                }
             }
         }
+    }
+}
+
+fn color_with_opacity(color: u32, opacity: f32) -> u32 {
+    (color << 8) | (opacity.clamp(0.0, 1.0) * 255.0).round() as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::color_with_opacity;
+
+    #[test]
+    fn edge_opacity_is_encoded_as_clamped_rgba_alpha() {
+        assert_eq!(color_with_opacity(0x90a4ae, 0.18), 0x90a4ae2e);
+        assert_eq!(color_with_opacity(0x90a4ae, 1.5), 0x90a4aeff);
+        assert_eq!(color_with_opacity(0x90a4ae, -1.0), 0x90a4ae00);
     }
 }
 

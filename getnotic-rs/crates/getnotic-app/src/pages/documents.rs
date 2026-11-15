@@ -18,7 +18,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, Entity,
     Focusable as _, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Render, ScrollDelta, ScrollWheelEvent, SharedString,
+    ParentElement as _, Render, ScrollDelta, ScrollEvent, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 
@@ -46,6 +46,7 @@ pub struct DocumentsPage {
     error: Option<SharedString>,
     save_error: Option<SharedString>,
     save_generation: u64,
+    was_active: bool,
     floating_title_visible: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -91,6 +92,7 @@ impl DocumentsPage {
                     }
                 }),
             ];
+        let was_active = data.read(cx).section == crate::state::Section::Documents;
         let mut page = Self {
             data,
             store,
@@ -110,9 +112,27 @@ impl DocumentsPage {
             error,
             save_error: None,
             save_generation: 0,
+            was_active,
             floating_title_visible: true,
             _subscriptions: subscriptions,
         };
+        page._subscriptions
+            .push(cx.observe(&page.data, |page, _, cx| {
+                let active = page.data.read(cx).section == crate::state::Section::Documents;
+                let leaving = page.was_active && !active;
+                page.was_active = active;
+                if leaving {
+                    if let Err(error) = page.save_selected(cx) {
+                        page.save_error =
+                            Some(format!("Could not save document: {error:#}").into());
+                        page.data.update(cx, |data, cx| {
+                            data.section = crate::state::Section::Documents;
+                            cx.notify();
+                        });
+                        cx.notify();
+                    }
+                }
+            }));
         page._subscriptions.push(cx.on_app_quit(|page, cx| {
             if page.rename.is_some() {
                 page.finish_rename(true, cx);
@@ -383,6 +403,8 @@ impl DocumentsPage {
                     );
                 }
                 self.reload();
+                self.data
+                    .update(cx, |data, cx| data.mark_library_changed(cx));
                 self.open(new_id, window, cx);
             }
             Err(err) => {
@@ -398,7 +420,7 @@ impl DocumentsPage {
         }
     }
 
-    fn save_selected(&mut self, cx: &App) -> anyhow::Result<()> {
+    fn save_selected(&mut self, cx: &mut App) -> anyhow::Result<()> {
         let (Some(id), Some(editor), Some(store)) = (&self.selected, &self.editor, &self.store)
         else {
             return Ok(());
@@ -406,6 +428,8 @@ impl DocumentsPage {
         store.borrow_mut().save(id, &editor.read(cx).core.doc)?;
         self.save_generation = self.save_generation.wrapping_add(1);
         self.save_error = None;
+        self.data
+            .update(cx, |data, cx| data.mark_library_changed(cx));
         Ok(())
     }
 
@@ -498,6 +522,8 @@ impl DocumentsPage {
                 );
             } else {
                 self.reload();
+                self.data
+                    .update(cx, |data, cx| data.mark_library_changed(cx));
             }
         }
         if self.selected.as_deref() == Some(id.as_str())
@@ -586,6 +612,7 @@ impl DocumentsPage {
                                 page.save_error = None;
                                 page.reload();
                                 page.sync_links(cx);
+                                page.data.update(cx, |data, cx| data.mark_library_changed(cx));
                                 cx.notify();
                             }
                         });
@@ -600,6 +627,7 @@ impl DocumentsPage {
                         page.save_error = None;
                         page.reload();
                         page.sync_links(cx);
+                        page.data.update(cx, |data, cx| data.mark_library_changed(cx));
                         cx.notify();
                     }
                 }
@@ -681,6 +709,8 @@ impl DocumentsPage {
                     );
                 }
                 self.reload();
+                self.data
+                    .update(cx, |data, cx| data.mark_library_changed(cx));
                 self.open(id, window, cx);
             }
             Err(err) => {
@@ -777,6 +807,8 @@ impl DocumentsPage {
             }
             self.reload();
             self.sync_links(cx);
+            self.data
+                .update(cx, |data, cx| data.mark_library_changed(cx));
         }
         cx.notify();
     }
@@ -812,6 +844,8 @@ impl DocumentsPage {
                 self.reload();
                 self.reload_trash();
                 self.sync_links(cx);
+                self.data
+                    .update(cx, |data, cx| data.mark_library_changed(cx));
             }
             Err(err) => {
                 self.error = Some(
@@ -1130,6 +1164,10 @@ impl DocumentsPage {
                         );
                         continue;
                     };
+                    if imported.is_ok() {
+                        page.data
+                            .update(cx, |data, cx| data.mark_library_changed(cx));
+                    }
                     if let Err(err) = imported {
                         page.error = Some(
                             getnotic_i18n::format(
@@ -1883,7 +1921,7 @@ impl Render for DocumentsPage {
                 div()
                     .relative()
                     .size_full()
-                    .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+                    .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                         let dy = match event.delta {
                             ScrollDelta::Pixels(point) => f32::from(point.y),
                             ScrollDelta::Lines(point) => point.y,

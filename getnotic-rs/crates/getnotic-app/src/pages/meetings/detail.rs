@@ -10,8 +10,8 @@ use gpui_kit::component::{Disableable as _, Sizable as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, Context, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, ScrollDelta, ScrollWheelEvent,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px, white,
+    IntoElement, ParentElement as _, ScrollDelta, ScrollEvent, StatefulInteractiveElement as _,
+    Styled as _, Window, div, px, white,
 };
 
 use super::MeetingsPage;
@@ -102,7 +102,7 @@ impl MeetingsPage {
                 .overflow_y_scroll()
                 .track_scroll(&self.detail_scroll)
                 .vertical_scrollbar(&self.detail_scroll)
-                .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+                .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                     let dy = match event.delta {
                         ScrollDelta::Pixels(point) => f32::from(point.y),
                         ScrollDelta::Lines(point) => point.y,

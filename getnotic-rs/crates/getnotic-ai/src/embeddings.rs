@@ -274,3 +274,139 @@ mod tests {
         );
     }
 }
+
+/// Embeds changed local audio/text notes only; callers gate this on installed models and consent settings.
+pub fn index_knowledge(embedder: &EmbeddingClient, library: &Library) -> Result<()> {
+    for source in library.knowledge_needing_embeddings()? {
+        let texts = getnotic_core::embeddings::split_text(
+            &format!("{}\n{}", source.title, source.content),
+            700,
+        );
+        let vectors = embedder.embed_documents(&texts)?;
+        library.store_knowledge_embeddings(&source, &texts, &vectors)?;
+    }
+    Ok(())
+}
+
+pub fn hybrid_knowledge(
+    library: &Library,
+    embedder: Option<&EmbeddingClient>,
+    question: &str,
+    limit: usize,
+) -> Result<Vec<getnotic_core::KnowledgeHit>> {
+    let lexical =
+        library.search_knowledge_from_sources(question, limit, Some(&["note", "audio"]))?;
+    let semantic = match embedder {
+        Some(client) => match client
+            .embed_query(question)
+            .and_then(|v| library.semantic_knowledge(&v, limit))
+        {
+            Ok(hits) => hits,
+            Err(error) => {
+                log::warn!("local note meaning search unavailable: {error:#}");
+                Vec::new()
+            }
+        },
+        None => Vec::new(),
+    };
+    let key = |hit: &getnotic_core::KnowledgeHit| (hit.source_type.clone(), hit.source_id.clone());
+    let ranking = rrf_fuse(
+        &lexical.iter().map(key).collect::<Vec<_>>(),
+        &semantic.iter().map(key).collect::<Vec<_>>(),
+        RRF_K,
+    );
+    // Prefer the matching semantic passage over the start of a long note.
+    let mut by_id = lexical
+        .into_iter()
+        .chain(semantic)
+        .map(|hit| (key(&hit), hit))
+        .collect::<HashMap<_, _>>();
+    Ok(ranking
+        .into_iter()
+        .take(limit)
+        .filter_map(|(id, _)| by_id.remove(&id))
+        .collect())
+}
+
+#[cfg(test)]
+mod knowledge_tests {
+    use super::*;
+    use crate::http::testing::{Reply, StubServer};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn paraphrases_find_local_text_and_audio_and_fallback_needs_no_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(getnotic_core::LibraryPaths::new(dir.path())).unwrap();
+        library
+            .replace_knowledge_index(
+                &[
+                    (
+                        "note".into(),
+                        "n".into(),
+                        "Plan".into(),
+                        "The budget is approved".into(),
+                    ),
+                    (
+                        "audio".into(),
+                        "a".into(),
+                        "Call".into(),
+                        "The budget is approved".into(),
+                    ),
+                    (
+                        "note".into(),
+                        "other".into(),
+                        "Garden".into(),
+                        "Water the plants".into(),
+                    ),
+                ],
+                &[],
+            )
+            .unwrap();
+        let server = StubServer::start(|request| {
+            let data = request.json()["input"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .map(|(index, input)| {
+                    let text = input.as_str().unwrap();
+                    let vector = if text.contains("budget") || text.contains("spending") {
+                        vec![1., 0.]
+                    } else {
+                        vec![0., 1.]
+                    };
+                    json!({"index": index, "embedding": vector})
+                })
+                .collect::<Vec<Value>>();
+            Reply::Json(200, json!({"data": data}))
+        });
+        let embedder = EmbeddingClient::for_server(&server.url("/v1"), None);
+        index_knowledge(&embedder, &library).unwrap();
+        assert!(library.knowledge_needing_embeddings().unwrap().is_empty());
+        let hits = hybrid_knowledge(&library, Some(&embedder), "spending", 10).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert!(hits.iter().all(|h| h.content.contains("budget")));
+        assert!(hits.iter().any(|h| h.source_type == "audio"));
+        assert!(hits.iter().any(|h| h.source_type == "note"));
+        assert_eq!(
+            hybrid_knowledge(&library, None, "budget", 10)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(
+            hybrid_knowledge(&library, None, "spending", 10)
+                .unwrap()
+                .is_empty()
+        );
+        let unavailable = StubServer::start(|_| Reply::Json(503, json!({"error": "unavailable"})));
+        let unavailable = EmbeddingClient::for_server(&unavailable.url("/v1"), None);
+        assert_eq!(
+            hybrid_knowledge(&library, Some(&unavailable), "budget", 10)
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+}

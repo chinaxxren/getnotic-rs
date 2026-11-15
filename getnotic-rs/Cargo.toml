@@ -27,8 +27,9 @@ getnotic-update = { path = "crates/getnotic-update", default-features = false }
 
 # UI. GPUI Kit pins the exact GPUI snapshot it was released against; see
 # docs/dependency-provenance.md before changing either version.
-gpui-kit = "=0.7.3"
-gpui = { package = "gpui-pre", version = "=0.3.9" }
+gpui-kit = "=0.9.1"
+gpui = { package = "gpui-pre", version = "=0.3.12" }
+gpui-graph = { git = "https://github.com/JetSquirrel/gpui-graph", tag = "gpui-graph-v0.2.2" }
 typst-as-lib = { version = "0.17", features = ["typst-kit-fonts", "typst-kit-embed-fonts"] }
 typst-layout = "0.15"
 typst-pdf = "0.15"

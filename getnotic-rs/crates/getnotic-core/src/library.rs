@@ -69,6 +69,14 @@ CREATE TABLE IF NOT EXISTS knowledge_sources (
     content TEXT NOT NULL,
     updated_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS knowledge_embeddings (
+    source_id TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    model_id TEXT NOT NULL,
+    text TEXT NOT NULL,
+    vec BLOB NOT NULL,
+    PRIMARY KEY (source_id, ordinal)
+);
 CREATE TABLE IF NOT EXISTS knowledge_graph_edges (
     source_id TEXT NOT NULL,
     target_id TEXT NOT NULL,
@@ -272,11 +280,81 @@ impl Library {
         let now = crate::time::to_epoch(Utc::now());
         self.with_db(|db| {
             let tx = db.unchecked_transaction()?;
+            tx.execute(
+                "DELETE FROM knowledge_embeddings WHERE source_id = ?1 AND NOT EXISTS
+                 (SELECT 1 FROM knowledge_sources WHERE id = ?1 AND title = ?2 AND content = ?3)",
+                rusqlite::params![key, title, content],
+            )?;
             tx.execute("DELETE FROM knowledge_fts WHERE source_type = ?1 AND source_id = ?2", rusqlite::params![source_type, source_id])?;
             tx.execute("INSERT INTO knowledge_sources(id, source_type, source_id, title, content, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(id) DO UPDATE SET title=excluded.title, content=excluded.content, updated_at=excluded.updated_at", rusqlite::params![key, source_type, source_id, title, content, now])?;
             if !title.trim().is_empty() || !content.trim().is_empty() {
                 tx.execute("INSERT INTO knowledge_fts(title, content, source_type, source_id) VALUES (?1, ?2, ?3, ?4)", rusqlite::params![title, content, source_type, source_id])?;
             }
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    /// Replaces the rebuildable local note projection and its graph in one transaction.
+    pub fn replace_knowledge_index(
+        &self,
+        sources: &[(String, String, String, String)],
+        edges: &[(String, String)],
+    ) -> Result<()> {
+        if self.is_read_only() {
+            bail!("the library is open read-only");
+        }
+        let now = crate::time::to_epoch(Utc::now());
+        self.with_db(|db| {
+            let tx = db.unchecked_transaction()?;
+            for (kind, id, title, content) in sources {
+                anyhow::ensure!(matches!(kind.as_str(), "note" | "audio"), "unsupported knowledge source");
+                let key = format!("{kind}:{id}");
+                tx.execute(
+                    "DELETE FROM knowledge_embeddings WHERE source_id = ?1 AND NOT EXISTS
+                     (SELECT 1 FROM knowledge_sources WHERE id = ?1 AND title = ?2 AND content = ?3)",
+                    rusqlite::params![key, title, content],
+                )?;
+            }
+            tx.execute("DELETE FROM knowledge_fts", [])?;
+            tx.execute("DELETE FROM knowledge_sources", [])?;
+            tx.execute("DELETE FROM knowledge_graph_edges", [])?;
+            {
+                let mut source_statement = tx.prepare(
+                    "INSERT INTO knowledge_sources(id, source_type, source_id, title, content, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                )?;
+                let mut fts_statement = tx.prepare(
+                    "INSERT INTO knowledge_fts(title, content, source_type, source_id) VALUES (?1, ?2, ?3, ?4)",
+                )?;
+                for (source_type, source_id, title, content) in sources {
+                    let key = format!("{source_type}:{source_id}");
+                    source_statement.execute(rusqlite::params![
+                        key,
+                        source_type,
+                        source_id,
+                        title,
+                        content,
+                        now
+                    ])?;
+                    if !title.trim().is_empty() || !content.trim().is_empty() {
+                        fts_statement.execute(rusqlite::params![
+                            title,
+                            content,
+                            source_type,
+                            source_id
+                        ])?;
+                    }
+                }
+            }
+            {
+                let mut edge_statement = tx.prepare(
+                    "INSERT OR IGNORE INTO knowledge_graph_edges(source_id, target_id) VALUES (?1, ?2)",
+                )?;
+                for (source, target) in edges {
+                    edge_statement.execute([source, target])?;
+                }
+            }
+            tx.execute("DELETE FROM knowledge_embeddings WHERE source_id NOT IN (SELECT id FROM knowledge_sources)", [])?;
             tx.commit()?;
             Ok(())
         })
@@ -295,6 +373,15 @@ impl Library {
             tx.execute(
                 "DELETE FROM knowledge_sources WHERE source_type = ?1 AND source_id = ?2",
                 rusqlite::params![source_type, source_id],
+            )?;
+            let key = format!("{source_type}:{source_id}");
+            tx.execute(
+                "DELETE FROM knowledge_embeddings WHERE source_id = ?1",
+                [&key],
+            )?;
+            tx.execute(
+                "DELETE FROM knowledge_graph_edges WHERE source_id = ?1 OR target_id = ?1",
+                [&key],
             )?;
             tx.commit()?;
             Ok(())
@@ -328,6 +415,15 @@ impl Library {
                 tx.execute(
                     "DELETE FROM knowledge_sources WHERE source_type = ?1 AND source_id = ?2",
                     rusqlite::params![source_type, id],
+                )?;
+                let key = format!("{source_type}:{id}");
+                tx.execute(
+                    "DELETE FROM knowledge_embeddings WHERE source_id = ?1",
+                    [&key],
+                )?;
+                tx.execute(
+                    "DELETE FROM knowledge_graph_edges WHERE source_id = ?1 OR target_id = ?1",
+                    [&key],
                 )?;
             }
             tx.commit()?;
@@ -506,7 +602,11 @@ impl Library {
                     rank: 0.0,
                 })
             })?;
-            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            let mut hits = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+            let positions = graph_ids.iter().enumerate().map(|(i, id)| (id.as_str(), i))
+                .collect::<std::collections::HashMap<_, _>>();
+            hits.sort_by_key(|hit| positions[format!("{}:{}", hit.source_type, hit.source_id).as_str()]);
+            Ok(hits)
         })
     }
 
@@ -540,33 +640,25 @@ impl Library {
         if source_ids.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
-        let left = (1..=source_ids.len())
-            .map(|index| format!("?{index}"))
-            .collect::<Vec<_>>()
-            .join(",");
-        let right = (source_ids.len() + 1..=source_ids.len() * 2)
-            .map(|index| format!("?{index}"))
-            .collect::<Vec<_>>()
-            .join(",");
+        let seeds = serde_json::to_string(source_ids)?;
         self.with_db(|db| {
-            let mut statement = db.prepare(&format!(
-                "SELECT target_id FROM knowledge_graph_edges WHERE source_id IN ({left}) \
-                 UNION SELECT source_id FROM knowledge_graph_edges WHERE target_id IN ({right}) \
-                 ORDER BY 1 LIMIT ?{}",
-                source_ids.len() * 2 + 1
-            ))?;
-            let limit = limit as i64;
-            let params: Vec<&dyn rusqlite::ToSql> = source_ids
-                .iter()
-                .map(|source_id| source_id as &dyn rusqlite::ToSql)
-                .chain(
-                    source_ids
-                        .iter()
-                        .map(|source_id| source_id as &dyn rusqlite::ToSql),
-                )
-                .chain(std::iter::once(&limit as &dyn rusqlite::ToSql))
-                .collect();
-            let rows = statement.query_map(params_from_iter(params), |row| row.get(0))?;
+            let mut statement = db.prepare(
+                "WITH seeds AS (SELECT value AS id, CAST(key AS INTEGER) AS rank FROM json_each(?1)),
+                 neighbors AS (
+                     SELECT edge.target_id AS id, seeds.id AS seed, seeds.rank
+                     FROM knowledge_graph_edges edge JOIN seeds ON edge.source_id = seeds.id
+                     UNION
+                     SELECT edge.source_id AS id, seeds.id AS seed, seeds.rank
+                     FROM knowledge_graph_edges edge JOIN seeds ON edge.target_id = seeds.id
+                 )
+                 SELECT neighbors.id FROM neighbors
+                 JOIN knowledge_sources source ON source.id = neighbors.id
+                 WHERE neighbors.id NOT IN (SELECT id FROM seeds) AND source.source_type IN ('note', 'audio')
+                 GROUP BY neighbors.id
+                 ORDER BY COUNT(*) DESC, SUM(1.0 / (rank + 1)) DESC, neighbors.id
+                 LIMIT ?2",
+            )?;
+            let rows = statement.query_map(rusqlite::params![seeds, limit as i64], |row| row.get(0))?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })
     }
@@ -1129,20 +1221,28 @@ impl Library {
     /// with a tombstone, as deleting or folding them into a merge does.
     pub fn tombstone_meetings(&self, meetings: &[Meeting]) -> Result<()> {
         self.with_db(|db| {
+            let tx = db.unchecked_transaction()?;
             for meeting in meetings {
                 let id = ids::uuid_upper(&meeting.id);
-                db.execute(
+                tx.execute(
                     "INSERT OR REPLACE INTO deleted_meetings(meeting_id, deleted_at) VALUES (?1, ?2)",
                     rusqlite::params![id, crate::time::to_epoch(Utc::now())],
                 )?;
-                crate::search::delete_documents(db, &id)?;
-                db.execute("DELETE FROM indexed_meetings WHERE meeting_id = ?1", [&id])?;
-                db.execute("DELETE FROM embeddings WHERE meeting_id = ?1", [&id])?;
-                db.execute("DELETE FROM embedded_meetings WHERE meeting_id = ?1", [&id])?;
-                db.execute("DELETE FROM pipeline_jobs WHERE meeting_id = ?1", [&id])?;
-                db.execute("DELETE FROM meeting_transcripts WHERE meeting_id = ?1", [&id])?;
-                db.execute("DELETE FROM official_transcripts WHERE meeting_id = ?1", [&id])?;
+                crate::search::delete_documents(&tx, &id)?;
+                tx.execute("DELETE FROM indexed_meetings WHERE meeting_id = ?1", [&id])?;
+                tx.execute("DELETE FROM embeddings WHERE meeting_id = ?1", [&id])?;
+                tx.execute("DELETE FROM embedded_meetings WHERE meeting_id = ?1", [&id])?;
+                tx.execute("DELETE FROM pipeline_jobs WHERE meeting_id = ?1", [&id])?;
+                tx.execute("DELETE FROM meeting_transcripts WHERE meeting_id = ?1", [&id])?;
+                tx.execute("DELETE FROM official_transcripts WHERE meeting_id = ?1", [&id])?;
+                let source_id = meeting.id.to_string();
+                let key = format!("audio:{source_id}");
+                tx.execute("DELETE FROM knowledge_fts WHERE source_type = 'audio' AND source_id = ?1 COLLATE NOCASE", [&source_id])?;
+                tx.execute("DELETE FROM knowledge_sources WHERE source_type = 'audio' AND source_id = ?1 COLLATE NOCASE", [&source_id])?;
+                tx.execute("DELETE FROM knowledge_embeddings WHERE source_id = ?1 COLLATE NOCASE", [&key])?;
+                tx.execute("DELETE FROM knowledge_graph_edges WHERE source_id = ?1 COLLATE NOCASE OR target_id = ?1 COLLATE NOCASE", [&key])?;
             }
+            tx.commit()?;
             Ok(())
         })
     }

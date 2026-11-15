@@ -437,6 +437,20 @@ impl LiveTranscriptionPage {
             .items_center()
             .gap(px(14.))
             .child(
+                Button::new("show-live-hud")
+                    .outline()
+                    .small()
+                    .h(metric::CONTROL_HEIGHT)
+                    .border_color(e.border)
+                    .bg(e.card)
+                    .text_color(e.text)
+                    .label(getnotic_i18n::tr("Floating window"))
+                    .on_click(move |_, window, cx| {
+                        crate::hud::set_visible(true, cx);
+                        window.remove_window();
+                    }),
+            )
+            .child(
                 h_flex()
                     .h(metric::CONTROL_HEIGHT)
                     .items_center()
@@ -482,20 +496,6 @@ impl LiveTranscriptionPage {
                             .child("→"),
                     )
                     .child(target_menu),
-            )
-            .child(
-                Button::new("show-live-hud")
-                    .outline()
-                    .small()
-                    .h(metric::CONTROL_HEIGHT)
-                    .border_color(e.border)
-                    .bg(e.card)
-                    .text_color(e.text)
-                    .label(getnotic_i18n::tr("Mini window"))
-                    .on_click(move |_, window, cx| {
-                        crate::hud::set_visible(true, cx);
-                        window.remove_window();
-                    }),
             )
             .into_any_element()
     }

@@ -583,7 +583,7 @@ impl Panel {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .vertical_scrollbar(&self.scroll)
-                    .on_scroll_wheel(cx.listener(|page, _, _, cx| {
+                    .on_scroll(cx.listener(|page, _, _, cx| {
                         let offset = page.ask_ai.scroll.offset();
                         let max = page.ask_ai.scroll.max_offset();
                         page.ask_ai.follow_latest = max.y + offset.y < px(96.);

@@ -1,13 +1,16 @@
 //! A cross-reference graph built only from audio and text notes.
 
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::sync::Arc;
 
+use gpui_graph::{
+    ColorBy, Edge, GraphData, LabelMode, NetworkGraph, NetworkGraphEvent, Node, Selection,
+};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _,
@@ -17,7 +20,6 @@ use gpui_kit::{
 use super::Page;
 use crate::state::AppData;
 use crate::theme::{LbThemeExt as _, ty};
-use crate::ui::flow::{EdgeType, FlowEdge, FlowGraph, FlowNode, FlowState};
 
 #[derive(Clone)]
 pub(super) struct NoteSource {
@@ -51,7 +53,10 @@ const MAX_EGO_DEPTH: u8 = 3;
 pub struct WikiPageView {
     data: Entity<AppData>,
     search: Entity<InputState>,
-    sources: Vec<NoteSource>,
+    sources: Arc<Vec<NoteSource>>,
+    relationships: Arc<Vec<(usize, usize)>>,
+    loading: bool,
+    filter_task: Option<gpui_kit::Task<()>>,
     visible_sources: Vec<NoteSource>,
     groups: Vec<GraphGroup>,
     active_group: Option<usize>,
@@ -62,11 +67,10 @@ pub struct WikiPageView {
     show_audio: bool,
     show_text: bool,
     detail_level: u8,
-    graph_state: Entity<FlowState>,
-    label_visibility: Rc<RefCell<HashMap<String, ((f32, f32, f32, f32), bool)>>>,
-    loaded_revision: u64,
+    selected_id: Option<String>,
+    loaded_revision: Option<u64>,
     error: Option<String>,
-    _graph: Entity<FlowGraph>,
+    graph: Entity<NetworkGraph>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -75,93 +79,16 @@ impl WikiPageView {
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(getnotic_i18n::tr("Search Knowledge Graph"))
         });
-        let (sources, error) = load_sources(&data, cx);
-        let groups = graph_groups(&sources);
-        let (nodes, edges) = graph_layout(&sources);
-        let graph_state = cx.new(|_| {
-            let mut state = FlowState::new(nodes, edges);
-            state.min_zoom = 0.1;
-            state
-        });
-        let graph_state_for_view = graph_state.clone();
-        let label_visibility = Rc::new(RefCell::new(HashMap::new()));
-        let labels_for_renderer = label_visibility.clone();
+        let sources = Arc::new(Vec::new());
+        let groups = Vec::new();
         let graph = cx.new(|cx| {
-            FlowGraph::new(graph_state_for_view, cx)
-                .no_node_chrome()
-                .no_selection_chrome()
-                .no_handles()
-                .fit_view_on_mount(48.)
-                .transparent_background()
-                .no_background_pattern()
-                .show_zoom_controls()
-                .on_node_click(|id, state| focus_graph_node(id.as_ref(), state))
-                .on_node_hover(|id, hovered, state| focus_graph_hover(id.as_ref(), hovered, state))
-                .default_renderer(move |node, _, cx| {
-                    let dark = cx.lb().dark;
-                    let audio = node.node_type.as_deref() == Some("audio");
-                    let (dot, foreground) = if audio && dark {
-                        (0x52b788, 0xe4e7ec)
-                    } else if audio {
-                        (0x29946b, 0x39424e)
-                    } else if dark {
-                        (0x6ea8fe, 0xe4e7ec)
-                    } else {
-                        (0x3978d4, 0x39424e)
-                    };
-                    let diameter = node
-                        .measured_width
-                        .map(|width| width.as_f32())
-                        .unwrap_or(10.);
-                    let label_side = labels_for_renderer.borrow().get(node.id.as_ref()).copied();
-                    let label = if let Some((_, label_on_left)) = label_side {
-                        let label = div()
-                            .absolute()
-                            .top(px(-5.))
-                            .w(px(132.))
-                            .px(px(5.))
-                            .py(px(2.))
-                            .rounded(px(4.))
-                            .bg(gpui_kit::rgba(if dark { 0x17191ed9 } else { 0xfffffff0 }))
-                            .truncate()
-                            .text_color(rgb(if node.selected {
-                                if dark { 0x93c5fd } else { 0x1d5fbf }
-                            } else {
-                                foreground
-                            }))
-                            .text_size(ty::SECONDARY)
-                            .font_weight(if node.selected {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .child(node.label.clone());
-                        if label_on_left {
-                            label.right(px(diameter + 8.))
-                        } else {
-                            label.left(px(diameter + 8.))
-                        }
-                    } else {
-                        div()
-                    };
-                    div()
-                        .relative()
-                        .size(px(diameter))
-                        .when(node.selected, |this| {
-                            this.border_2()
-                                .border_color(rgb(if dark { 0x93c5fd } else { 0x1d5fbf }))
-                                .rounded_full()
-                        })
-                        .child(
-                            div()
-                                .absolute()
-                                .size(px(diameter))
-                                .rounded_full()
-                                .bg(rgb(dot)),
-                        )
-                        .child(label)
-                        .into_any_element()
-                })
+            NetworkGraph::new(cx)
+                .with_label_mode(LabelMode::Auto)
+                .with_color_by(ColorBy::Category)
+                .arrows(true)
+                .edge_labels(false)
+                .group_hulls(false)
+                .sticky_drag(true)
         });
         let subscriptions = vec![
             cx.subscribe_in(&search, window, |this, input, event, _, cx| {
@@ -172,18 +99,39 @@ impl WikiPageView {
             cx.observe(&data, |this, _, cx| {
                 let data = this.data.read(cx);
                 if data.section == crate::state::Section::Wiki
-                    && data.revision != this.loaded_revision
+                    && Some(data.revision) != this.loaded_revision
                 {
                     this.refresh(cx);
                 }
             }),
-            cx.observe(&graph_state, |_, _, cx| cx.notify()),
+            cx.subscribe_in(
+                &graph,
+                window,
+                |this, _, event: &NetworkGraphEvent, _, cx| {
+                    match event {
+                        NetworkGraphEvent::SelectionChanged(Selection::Node(node)) => {
+                            this.selected_id = Some(node.id.to_string());
+                        }
+                        NetworkGraphEvent::SelectionChanged(Selection::None) => {
+                            this.selected_id = None;
+                        }
+                        NetworkGraphEvent::NodeActivated(node) => {
+                            this.set_ego(Some(node.id.to_string()), cx);
+                        }
+                        _ => {}
+                    }
+                    cx.notify();
+                },
+            ),
         ];
         let mut this = Self {
             data,
             search,
-            visible_sources: sources.clone(),
+            visible_sources: Vec::new(),
             sources,
+            relationships: Arc::new(Vec::new()),
+            loading: false,
+            filter_task: None,
             groups,
             active_group: None,
             ego_center: None,
@@ -192,40 +140,61 @@ impl WikiPageView {
             show_arrows: true,
             show_audio: true,
             show_text: true,
-            detail_level: 2,
-            graph_state,
-            label_visibility,
-            loaded_revision: 0,
-            error,
-            _graph: graph,
+            detail_level: 3,
+            selected_id: None,
+            loaded_revision: None,
+            error: None,
+            graph,
             _subscriptions: subscriptions,
         };
-        this.loaded_revision = this.data.read(cx).revision;
-        this.filter("", cx);
+        if this.data.read(cx).section == crate::state::Section::Wiki {
+            this.refresh(cx);
+        }
         this
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let (sources, error) = load_sources(&self.data, cx);
-        self.sources = sources;
-        self.groups = graph_groups(&self.sources);
-        self.active_group = None;
-        self.ego_center = None;
-        self.ego_depth = 1;
-        self.error = error;
-        let (nodes, edges) = graph_layout(&self.sources);
-        let show_arrows = self.show_arrows;
-        self.graph_state.update(cx, |state, _| {
-            state.set_nodes(nodes);
-            let mut edges = edges;
-            for edge in &mut edges {
-                edge.arrowhead = show_arrows;
-            }
-            state.set_edges(edges);
-        });
-        self.loaded_revision = self.data.read(cx).revision;
-        let query = self.search.read(cx).value();
-        self.filter(&query, cx);
+        if self.loading {
+            return;
+        }
+        self.loading = true;
+        self.filter_task = None;
+        let library = self.data.read(cx).library.clone();
+        let revision = self.data.read(cx).revision;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let sources = load_sources(&library)?;
+                    let relationships =
+                        graph_display_relationships(&sources, &graph_relationships(&sources));
+                    let groups = graph_groups(&sources, &relationships);
+                    Ok::<_, anyhow::Error>((sources, relationships, groups))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.loading = false;
+                if this.data.read(cx).revision != revision {
+                    this.refresh(cx);
+                    return;
+                }
+                match result {
+                    Ok((sources, relationships, groups)) => {
+                        this.sources = Arc::new(sources);
+                        this.relationships = Arc::new(relationships);
+                        this.groups = groups;
+                        this.active_group = None;
+                        this.error = None;
+                        this.loaded_revision = Some(revision);
+                        let query = this.search.read(cx).value();
+                        this.filter(&query, cx);
+                    }
+                    Err(error) => this.error = Some(format!("Could not load notes: {error:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn set_group(&mut self, group: Option<usize>, cx: &mut Context<Self>) {
@@ -234,9 +203,6 @@ impl WikiPageView {
         self.ego_depth = 1;
         let query = self.search.read(cx).value();
         self.filter(&query, cx);
-        let nodes = self.graph_state.read(cx).nodes.clone();
-        self.graph_state
-            .update(cx, |state, _| state.set_nodes(nodes));
     }
 
     fn set_ego(&mut self, center: Option<String>, cx: &mut Context<Self>) {
@@ -245,9 +211,6 @@ impl WikiPageView {
         self.ego_depth = 1;
         let query = self.search.read(cx).value();
         self.filter(&query, cx);
-        let nodes = self.graph_state.read(cx).nodes.clone();
-        self.graph_state
-            .update(cx, |state, _| state.set_nodes(nodes));
     }
 
     fn expand_ego(&mut self, cx: &mut Context<Self>) {
@@ -257,26 +220,18 @@ impl WikiPageView {
         self.ego_depth += 1;
         let query = self.search.read(cx).value();
         self.filter(&query, cx);
-        let nodes = self.graph_state.read(cx).nodes.clone();
-        self.graph_state
-            .update(cx, |state, _| state.set_nodes(nodes));
     }
 
     fn toggle_unlinked(&mut self, cx: &mut Context<Self>) {
         self.show_unlinked = !self.show_unlinked;
         let query = self.search.read(cx).value();
         self.filter(&query, cx);
-        let nodes = self.graph_state.read(cx).nodes.clone();
-        self.graph_state
-            .update(cx, |state, _| state.set_nodes(nodes));
     }
 
     fn toggle_arrows(&mut self, cx: &mut Context<Self>) {
         self.show_arrows = !self.show_arrows;
-        self.graph_state.update(cx, |state, _| {
-            for edge in &mut state.edges {
-                edge.arrowhead = self.show_arrows;
-            }
+        self.graph.update(cx, |graph, cx| {
+            graph.set_arrows(self.show_arrows, cx);
         });
         cx.notify();
     }
@@ -289,172 +244,156 @@ impl WikiPageView {
         }
         let query = self.search.read(cx).value();
         self.filter(&query, cx);
-        let nodes = self.graph_state.read(cx).nodes.clone();
-        self.graph_state
-            .update(cx, |state, _| state.set_nodes(nodes));
     }
 
     fn set_detail_level(&mut self, level: u8, cx: &mut Context<Self>) {
         self.detail_level = level.min(3);
         let query = self.search.read(cx).value();
         self.filter(&query, cx);
-        let nodes = self.graph_state.read(cx).nodes.clone();
-        self.graph_state
-            .update(cx, |state, _| state.set_nodes(nodes));
     }
 
     fn filter(&mut self, query: &str, cx: &mut Context<Self>) {
         let query = query.trim().to_lowercase();
-        let relationships =
-            graph_display_relationships(&self.sources, &graph_relationships(&self.sources));
-        let detailed = graph_detail_visible(
-            &self.sources,
-            &relationships,
-            self.detail_level,
-            self.show_unlinked,
-        );
-        let ego_ids = self
-            .ego_center
-            .as_deref()
-            .map(|center| graph_ego_visible(&self.sources, &relationships, center, self.ego_depth));
-        let linked: HashSet<&str> = relationships
-            .iter()
-            .flat_map(|(left, right)| {
-                [
-                    self.sources[*left].id.as_str(),
-                    self.sources[*right].id.as_str(),
-                ]
-            })
-            .collect();
-        self.visible_sources = self
-            .sources
-            .iter()
-            .filter(|source| {
-                let in_group = self
-                    .active_group
-                    .and_then(|index| self.groups.get(index))
-                    .is_none_or(|group| group.ids.contains(&source.id));
-                let in_ego = ego_ids.as_ref().is_none_or(|ids| ids.contains(&source.id));
-                let included = self.ego_center.is_some()
-                    || self.show_unlinked
-                    || linked.contains(source.id.as_str());
-                let in_detail = self.ego_center.is_some()
-                    || self.detail_level >= 3
-                    || detailed.contains(&source.id);
-                let in_kind = (source.kind == "audio" && self.show_audio)
-                    || (source.kind == "text" && self.show_text);
-                in_group
-                    && in_ego
-                    && included
-                    && in_detail
-                    && in_kind
-                    && (query.is_empty()
-                        || source.title.to_lowercase().contains(&query)
-                        || source.content.to_lowercase().contains(&query))
-            })
-            .cloned()
-            .collect();
-        if query.is_empty()
-            && self.ego_center.is_none()
-            && self.detail_level < 3
-            && self.visible_sources.len() > OVERVIEW_NODE_LIMIT
-        {
-            let visible_ids = graph_overview_visible(
-                &self.sources,
-                &relationships,
-                &self.visible_sources,
-                OVERVIEW_NODE_LIMIT,
-            );
-            self.visible_sources
-                .retain(|source| visible_ids.contains(&source.id));
-        }
-        let (layout_nodes, _) = graph_layout(&self.visible_sources);
-        let positions = layout_nodes
-            .into_iter()
-            .map(|node| (node.id.to_string(), node.position))
-            .collect::<HashMap<_, _>>();
-        self.graph_state.update(cx, |state, _| {
-            let visible: HashSet<&str> = self
-                .visible_sources
-                .iter()
-                .map(|source| source.id.as_str())
-                .collect();
-            for node in &mut state.nodes {
-                node.hidden = !visible.contains(node.id.as_ref());
-                if let Some(position) = positions.get(node.id.as_ref()) {
-                    node.position = *position;
-                }
-            }
-            for edge in &mut state.edges {
-                edge.hidden = !visible.contains(edge.source.as_ref())
-                    || !visible.contains(edge.target.as_ref());
-            }
-        });
-        cx.notify();
+        let sources = self.sources.clone();
+        let relationships = self.relationships.clone();
+        let groups = self.groups.clone();
+        let active_group = self.active_group;
+        let ego_center = self.ego_center.clone();
+        let ego_depth = self.ego_depth;
+        let detail_level = self.detail_level;
+        let show_unlinked = self.show_unlinked;
+        let show_audio = self.show_audio;
+        let show_text = self.show_text;
+        self.filter_task = Some(cx.spawn(async move |this, cx| {
+            smol::Timer::after(std::time::Duration::from_millis(120)).await;
+            let (visible_sources, edges) = cx
+                .background_spawn(async move {
+                    let detailed =
+                        graph_detail_visible(&sources, &relationships, detail_level, show_unlinked);
+                    let ego_ids = ego_center.as_deref().map(|center| {
+                        graph_ego_visible(&sources, &relationships, center, ego_depth)
+                    });
+                    let linked: HashSet<&str> = relationships
+                        .iter()
+                        .flat_map(|(left, right)| {
+                            [sources[*left].id.as_str(), sources[*right].id.as_str()]
+                        })
+                        .collect();
+                    let mut visible_sources: Vec<NoteSource> = sources
+                        .iter()
+                        .filter(|source| {
+                            let in_group = active_group
+                                .and_then(|index| groups.get(index))
+                                .is_none_or(|group| group.ids.contains(&source.id));
+                            let in_ego =
+                                ego_ids.as_ref().is_none_or(|ids| ids.contains(&source.id));
+                            let included = ego_center.is_some()
+                                || show_unlinked
+                                || linked.contains(source.id.as_str());
+                            let in_detail = ego_center.is_some()
+                                || !query.is_empty()
+                                || detail_level >= 3
+                                || detailed.contains(&source.id);
+                            let in_kind = (source.kind == "audio" && show_audio)
+                                || (source.kind == "text" && show_text);
+                            in_group
+                                && in_ego
+                                && included
+                                && in_detail
+                                && in_kind
+                                && (query.is_empty()
+                                    || source.title.to_lowercase().contains(&query)
+                                    || source.content.to_lowercase().contains(&query))
+                        })
+                        .cloned()
+                        .collect();
+                    if query.is_empty()
+                        && ego_center.is_none()
+                        && detail_level < 3
+                        && visible_sources.len() > OVERVIEW_NODE_LIMIT
+                    {
+                        let visible_ids = graph_overview_visible(
+                            &sources,
+                            &relationships,
+                            &visible_sources,
+                            OVERVIEW_NODE_LIMIT,
+                        );
+                        visible_sources.retain(|source| visible_ids.contains(&source.id));
+                    }
+                    let remap = visible_sources
+                        .iter()
+                        .enumerate()
+                        .map(|(i, source)| (source.id.as_str(), i))
+                        .collect::<HashMap<_, _>>();
+                    let edges = relationships
+                        .iter()
+                        .filter_map(|&(left, right)| {
+                            Some((
+                                *remap.get(sources[left].id.as_str())?,
+                                *remap.get(sources[right].id.as_str())?,
+                            ))
+                        })
+                        .collect::<Vec<_>>();
+                    (visible_sources, edges)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.visible_sources = visible_sources.clone();
+                let graph_data = graph_data(&visible_sources, &edges, &this.groups);
+                let show_arrows = this.show_arrows;
+                this.graph.update(cx, |graph, cx| {
+                    graph.set_data(graph_data, cx);
+                    graph.set_arrows(show_arrows, cx);
+                });
+                cx.notify();
+            });
+        }));
     }
 }
 
-pub(super) fn load_sources(data: &Entity<AppData>, cx: &App) -> (Vec<NoteSource>, Option<String>) {
-    let data = data.read(cx);
-    let mut sources = Vec::new();
-    let mut error = None;
-
-    match getnotic_document_core::store::Store::open() {
-        Ok(mut store) => {
-            sources.extend(store.search_entries().into_iter().map(|entry| {
-                let title = entry.title;
-                let content = format!("{title}\n\n{}", entry.body);
-                NoteSource {
-                    id: format!("note:{}", entry.id),
-                    title,
-                    content,
-                    kind: "text",
-                    links: entry
-                        .links
-                        .into_iter()
-                        .filter_map(|link| {
-                            (!link.target.is_empty()).then(|| format!("note:{}", link.target))
-                        })
-                        .collect(),
-                }
-            }));
+pub(super) fn load_sources(library: &getnotic_core::Library) -> anyhow::Result<Vec<NoteSource>> {
+    let store = getnotic_document_core::store::Store::open()?;
+    let mut sources = store
+        .search_entries()?
+        .into_iter()
+        .map(|entry| NoteSource {
+            id: format!("note:{}", entry.id),
+            content: format!("{}\n\n{}", entry.title, entry.body),
+            title: entry.title,
+            kind: "text",
+            links: entry
+                .links
+                .into_iter()
+                .filter(|link| !link.target.is_empty())
+                .map(|link| format!("note:{}", link.target))
+                .collect(),
+        })
+        .collect::<Vec<_>>();
+    for meeting in library.list_meetings()? {
+        let mut parts = vec![meeting.title.clone()];
+        if let Some(summary) = library.summary(&meeting)? {
+            push_unique_text(&mut parts, summary);
         }
-        Err(err) => error = Some(format!("Could not load text notes: {err:#}")),
-    }
-
-    match data.library.list_meetings() {
-        Ok(meetings) => {
-            for meeting in meetings {
-                let mut parts = vec![meeting.title.clone()];
-                if let Ok(Some(summary)) = data.library.summary(&meeting) {
-                    push_unique_text(&mut parts, summary);
-                }
-                if let Ok(Some(transcript)) = data.library.official_transcript(&meeting) {
-                    push_unique_text(&mut parts, transcript);
-                }
-                if let Ok(Some(transcript)) = data.library.transcript(&meeting) {
-                    if !transcript.segments.is_empty() {
-                        push_unique_text(&mut parts, transcript.markdown());
-                    }
-                }
-                if let Ok(notes) = data.library.notes(&meeting) {
-                    push_unique_text(&mut parts, notes);
-                }
-                if parts.len() == 1 {
-                    continue;
-                }
-                sources.push(NoteSource {
-                    id: format!("audio:{}", meeting.id),
-                    title: meeting.title,
-                    content: parts.join("\n\n"),
-                    kind: "audio",
-                    links: Vec::new(),
-                });
+        if let Some(transcript) = library.official_transcript(&meeting)? {
+            push_unique_text(&mut parts, transcript);
+        }
+        if let Some(transcript) = library.transcript(&meeting)? {
+            if !transcript.segments.is_empty() {
+                push_unique_text(&mut parts, transcript.markdown());
             }
         }
-        Err(err) => error = Some(format!("Could not load audio notes: {err:#}")),
+        push_unique_text(&mut parts, library.notes(&meeting)?);
+        if parts.len() > 1 {
+            sources.push(NoteSource {
+                id: format!("audio:{}", meeting.id),
+                title: meeting.title,
+                content: parts.join("\n\n"),
+                kind: "audio",
+                links: Vec::new(),
+            });
+        }
     }
-    (sources, error)
+    Ok(sources)
 }
 
 pub(super) fn graph_relationships(sources: &[NoteSource]) -> Vec<(usize, usize)> {
@@ -470,17 +409,24 @@ pub(super) fn graph_relationships(sources: &[NoteSource]) -> Vec<(usize, usize)>
         .collect::<Vec<_>>();
     let mut mentions = Vec::new();
     let mut mention_count = vec![0usize; sources.len()];
+    let by_id = sources
+        .iter()
+        .enumerate()
+        .map(|(i, source)| (source.id.as_str(), i))
+        .collect::<HashMap<_, _>>();
     for (source_ix, source) in sources.iter().enumerate() {
-        for (target_ix, target) in sources.iter().enumerate().skip(source_ix + 1) {
-            let explicit = source.links.iter().any(|id| id == &target.id)
-                || target.links.iter().any(|id| id == &source.id);
-            if explicit && unique_edges.insert((source_ix, target_ix)) {
-                relationships.push((source_ix, target_ix));
+        for link in &source.links {
+            if let Some(&target_ix) = by_id.get(link.as_str()) {
+                if source_ix != target_ix
+                    && unique_edges.insert((source_ix.min(target_ix), source_ix.max(target_ix)))
+                {
+                    relationships.push((source_ix, target_ix));
+                }
             }
         }
         for target_ix in 0..sources.len() {
             if source_ix != target_ix
-                && title_mentioned(
+                && title_mentioned_normalized(
                     &normalized_content[source_ix],
                     &normalized_titles[target_ix],
                 )
@@ -618,8 +564,7 @@ fn graph_overview_visible(
         .collect()
 }
 
-fn graph_groups(sources: &[NoteSource]) -> Vec<GraphGroup> {
-    let relationships = graph_display_relationships(sources, &graph_relationships(sources));
+fn graph_groups(sources: &[NoteSource], relationships: &[(usize, usize)]) -> Vec<GraphGroup> {
     if sources.is_empty() {
         return Vec::new();
     }
@@ -627,7 +572,7 @@ fn graph_groups(sources: &[NoteSource]) -> Vec<GraphGroup> {
     let communities = louvain_communities(sources.len(), &relationships);
     let mut members = vec![Vec::new(); communities.iter().copied().max().unwrap_or(0) + 1];
     let mut degrees = vec![0; sources.len()];
-    for &(left, right) in &relationships {
+    for &(left, right) in relationships {
         degrees[left] += 1;
         degrees[right] += 1;
     }
@@ -680,6 +625,33 @@ fn graph_groups(sources: &[NoteSource]) -> Vec<GraphGroup> {
             .then_with(|| left.title.cmp(&right.title))
     });
     groups
+}
+
+fn graph_data(
+    sources: &[NoteSource],
+    relationships: &[(usize, usize)],
+    groups: &[GraphGroup],
+) -> GraphData {
+    let nodes = sources
+        .iter()
+        .map(|source| {
+            let group = groups.iter().enumerate().find_map(|(index, group)| {
+                (group.relations > 0 && group.ids.contains(&source.id))
+                    .then(|| format!("group-{index}"))
+            });
+            let mut node = Node::new(&source.id, &source.title, source.kind)
+                .property("source_type", source.kind);
+            if let Some(group) = group {
+                node = node.group(group);
+            }
+            node
+        })
+        .collect();
+    let edges = relationships
+        .iter()
+        .map(|&(source, target)| Edge::new(&sources[source].id, &sources[target].id, "related"))
+        .collect();
+    GraphData::new(nodes, edges)
 }
 
 fn louvain_communities(node_count: usize, edges: &[(usize, usize)]) -> Vec<usize> {
@@ -769,50 +741,6 @@ fn louvain_communities(node_count: usize, edges: &[(usize, usize)]) -> Vec<usize
     membership
 }
 
-fn graph_layout(sources: &[NoteSource]) -> (Vec<FlowNode>, Vec<FlowEdge>) {
-    let relationships = graph_relationships(sources);
-    let relationships = graph_display_relationships(sources, &relationships);
-
-    let positions = clustered_layout(sources.len(), &relationships);
-    let mut degree = vec![0usize; sources.len()];
-    for &(source, target) in &relationships {
-        degree[source] += 1;
-        degree[target] += 1;
-    }
-    let nodes = sources
-        .iter()
-        .enumerate()
-        .map(|(index, source)| {
-            let diameter = (8. + (degree[index] as f32).sqrt() * 2.).min(16.);
-            let mut node = FlowNode::new(source.id.clone(), positions[index].0, positions[index].1)
-                .label(source.title.clone())
-                .node_type(source.kind)
-                .size(diameter, diameter);
-            node.draggable = true;
-            node
-        })
-        .collect::<Vec<_>>();
-    let edges = relationships
-        .into_iter()
-        .enumerate()
-        .map(|(index, (source, target))| {
-            let mut edge = FlowEdge::new(
-                format!("note-link-{index}"),
-                sources[source].id.clone(),
-                sources[target].id.clone(),
-            )
-            .edge_type(EdgeType::Bezier { curvature: 0.18 })
-            .stroke_width(1.)
-            .stroke_opacity(0.18)
-            .arrowhead(true);
-            edge.selectable = false;
-            edge.deletable = false;
-            edge
-        })
-        .collect();
-    (nodes, edges)
-}
-
 fn graph_detail_visible(
     sources: &[NoteSource],
     relationships: &[(usize, usize)],
@@ -832,7 +760,7 @@ fn graph_detail_visible(
         .enumerate()
         .map(|(index, source)| (source.id.as_str(), index))
         .collect::<HashMap<_, _>>();
-    let roots = graph_groups(sources)
+    let roots = graph_groups(sources, relationships)
         .into_iter()
         .filter(|group| group.relations > 0)
         .filter_map(|group| {
@@ -868,14 +796,18 @@ fn graph_detail_visible(
         .enumerate()
         .filter_map(|(index, source)| {
             let is_unlinked = adjacency[index].is_empty();
-            ((distance[index] <= level as usize && !is_unlinked)
-                || (level >= 3 && show_unlinked && is_unlinked))
+            ((distance[index] <= level as usize && !is_unlinked) || (show_unlinked && is_unlinked))
                 .then(|| source.id.clone())
         })
         .collect()
 }
 
+#[cfg(test)]
 pub(super) fn title_mentioned(content: &str, title: &str) -> bool {
+    title_mentioned_normalized(&content.to_lowercase(), &title.trim().to_lowercase())
+}
+
+fn title_mentioned_normalized(content: &str, title: &str) -> bool {
     let title = title.trim();
     let char_count = title.chars().count();
     if title.is_empty()
@@ -884,8 +816,8 @@ pub(super) fn title_mentioned(content: &str, title: &str) -> bool {
     {
         return false;
     }
-    let content_lower = content.to_lowercase();
-    let title_lower = title.to_lowercase();
+    let content_lower = content;
+    let title_lower = title;
     if !title.is_ascii() {
         return content_lower.contains(&title_lower);
     }
@@ -903,280 +835,6 @@ pub(super) fn title_mentioned(content: &str, title: &str) -> bool {
     })
 }
 
-fn tree_layout(node_count: usize, edges: &[(usize, usize)]) -> Vec<(f32, f32)> {
-    if node_count <= 1 {
-        return vec![(0., 0.); node_count];
-    }
-    if edges.is_empty() {
-        let columns = (node_count as f32).sqrt().ceil() as usize;
-        return (0..node_count)
-            .map(|index| {
-                (
-                    (index % columns) as f32 * 190.,
-                    (index / columns) as f32 * 110.,
-                )
-            })
-            .collect();
-    }
-
-    let mut adjacency = vec![Vec::new(); node_count];
-    for &(left, right) in edges {
-        adjacency[left].push(right);
-        adjacency[right].push(left);
-    }
-    let mut points = vec![(0., 0.); node_count];
-    let mut headings = vec![0.; node_count];
-    let mut visited = vec![false; node_count];
-    let mut roots = (0..node_count).collect::<Vec<_>>();
-    roots.sort_by_key(|&index| (std::cmp::Reverse(adjacency[index].len()), index));
-    let mut offset_x = 0.;
-    for root in roots {
-        if visited[root] {
-            continue;
-        }
-        points[root].0 = offset_x;
-        visited[root] = true;
-        let mut queue = vec![root];
-        let mut cursor = 0;
-        while cursor < queue.len() {
-            let parent = queue[cursor];
-            let mut children = adjacency[parent]
-                .iter()
-                .copied()
-                .filter(|&child| !visited[child])
-                .collect::<Vec<_>>();
-            children.sort_unstable();
-            let child_count = children.len();
-            for (index, child) in children.into_iter().enumerate() {
-                visited[child] = true;
-                let heading = if parent == root {
-                    index as f32 * 2.399_963_1
-                } else if child_count == 1 {
-                    headings[parent]
-                } else {
-                    headings[parent] + (index as f32 / (child_count - 1) as f32 - 0.5) * 1.5
-                };
-                let distance = 160. + (child_count.saturating_sub(1).min(8) as f32 * 10.);
-                points[child] = (
-                    points[parent].0 + heading.cos() * distance,
-                    points[parent].1 + heading.sin() * distance,
-                );
-                headings[child] = heading;
-                queue.push(child);
-            }
-            cursor += 1;
-        }
-        let min_x = queue
-            .iter()
-            .map(|&node| points[node].0)
-            .fold(f32::INFINITY, f32::min);
-        let max_x = queue
-            .iter()
-            .map(|&node| points[node].0)
-            .fold(f32::NEG_INFINITY, f32::max);
-        for &node in &queue {
-            points[node].0 += offset_x - min_x;
-        }
-        offset_x += max_x - min_x + 240.;
-    }
-
-    let min_x = points
-        .iter()
-        .map(|point| point.0)
-        .fold(f32::INFINITY, f32::min);
-    let min_y = points
-        .iter()
-        .map(|point| point.1)
-        .fold(f32::INFINITY, f32::min);
-    points
-        .into_iter()
-        .map(|(x, y)| (x - min_x, y - min_y))
-        .collect()
-}
-
-fn weknora_component_layout(node_count: usize, edges: &[(usize, usize)]) -> Vec<(f32, f32)> {
-    let mut points = tree_layout(node_count, edges);
-    if node_count < 2 {
-        return points;
-    }
-
-    let mut degree = vec![0usize; node_count];
-    for &(left, right) in edges {
-        degree[left] += 1;
-        degree[right] += 1;
-    }
-    let mut temperature = 28.;
-    for _ in 0..80 {
-        let mut dx = vec![0.; node_count];
-        let mut dy = vec![0.; node_count];
-        for left in 0..node_count {
-            for right in left + 1..node_count {
-                let mut vx = points[left].0 - points[right].0;
-                let mut vy = points[left].1 - points[right].1;
-                let raw_distance = (vx * vx + vy * vy).sqrt();
-                let distance = raw_distance.max(1.);
-                if raw_distance < 1. {
-                    vx = 1.;
-                    vy = 0.;
-                }
-                let force = 18_000. / (distance * distance).max(100.);
-                dx[left] += vx / distance * force;
-                dy[left] += vy / distance * force;
-                dx[right] -= vx / distance * force;
-                dy[right] -= vy / distance * force;
-            }
-        }
-        for &(source, target) in edges {
-            let vx = points[target].0 - points[source].0;
-            let vy = points[target].1 - points[source].1;
-            let distance = (vx * vx + vy * vy).sqrt().max(1.);
-            let force = (distance - 180.) * 0.012
-                / (degree[source].min(degree[target]).max(1) as f32).sqrt();
-            dx[source] += vx / distance * force;
-            dy[source] += vy / distance * force;
-            dx[target] -= vx / distance * force;
-            dy[target] -= vy / distance * force;
-        }
-        for node in 0..node_count {
-            let magnitude = (dx[node] * dx[node] + dy[node] * dy[node]).sqrt().max(1.);
-            let step = magnitude.min(temperature);
-            points[node].0 += dx[node] / magnitude * step;
-            points[node].1 += dy[node] / magnitude * step;
-        }
-        temperature *= 0.95;
-    }
-
-    for _ in 0..3 {
-        for left in 0..node_count {
-            for right in left + 1..node_count {
-                let mut vx = points[right].0 - points[left].0;
-                let mut vy = points[right].1 - points[left].1;
-                let distance = (vx * vx + vy * vy).sqrt();
-                let minimum = 116.;
-                if distance >= minimum {
-                    continue;
-                }
-                if distance < 1. {
-                    vx = 1.;
-                    vy = 0.;
-                }
-                let distance = distance.max(1.);
-                let shift = (minimum - distance) / 2.;
-                points[left].0 -= vx / distance * shift;
-                points[left].1 -= vy / distance * shift;
-                points[right].0 += vx / distance * shift;
-                points[right].1 += vy / distance * shift;
-            }
-        }
-    }
-
-    let min_x = points
-        .iter()
-        .map(|point| point.0)
-        .fold(f32::INFINITY, f32::min);
-    let min_y = points
-        .iter()
-        .map(|point| point.1)
-        .fold(f32::INFINITY, f32::min);
-    points
-        .into_iter()
-        .map(|(x, y)| (x - min_x + 80., y - min_y + 80.))
-        .collect()
-}
-
-fn clustered_layout(node_count: usize, edges: &[(usize, usize)]) -> Vec<(f32, f32)> {
-    let communities = louvain_communities(node_count, edges);
-    let mut components =
-        vec![Vec::new(); communities.iter().copied().max().map_or(0, |max| max + 1)];
-    let mut degree = vec![0; node_count];
-    for &(left, right) in edges {
-        degree[left] += 1;
-        degree[right] += 1;
-    }
-    let mut unlinked = Vec::new();
-    for (node, &community) in communities.iter().enumerate() {
-        if degree[node] == 0 {
-            unlinked.push(node);
-        } else {
-            components[community].push(node);
-        }
-    }
-    if !unlinked.is_empty() {
-        components.push(unlinked);
-    }
-    components.retain(|component| !component.is_empty());
-    components.sort_by_key(|component| std::cmp::Reverse(component.len()));
-
-    let mut layouts = components
-        .into_iter()
-        .map(|component| {
-            let local_index = component
-                .iter()
-                .enumerate()
-                .map(|(index, node)| (*node, index))
-                .collect::<std::collections::HashMap<_, _>>();
-            let local_edges = edges
-                .iter()
-                .filter_map(|(source, target)| {
-                    Some((*local_index.get(source)?, *local_index.get(target)?))
-                })
-                .collect::<Vec<_>>();
-            let points = weknora_component_layout(component.len(), &local_edges);
-            let min_x = points
-                .iter()
-                .map(|point| point.0)
-                .fold(f32::INFINITY, f32::min);
-            let min_y = points
-                .iter()
-                .map(|point| point.1)
-                .fold(f32::INFINITY, f32::min);
-            let max_x = points
-                .iter()
-                .map(|point| point.0)
-                .fold(f32::NEG_INFINITY, f32::max);
-            let max_y = points
-                .iter()
-                .map(|point| point.1)
-                .fold(f32::NEG_INFINITY, f32::max);
-            let points = points
-                .into_iter()
-                .map(|(x, y)| (x - min_x, y - min_y))
-                .collect::<Vec<_>>();
-            (
-                component,
-                points,
-                (max_x - min_x + 280.).max(280.),
-                (max_y - min_y + 72.).max(72.),
-            )
-        })
-        .collect::<Vec<_>>();
-
-    let total_area = layouts.iter().map(|item| item.2 * item.3).sum::<f32>();
-    let row_limit = (total_area.sqrt() * 1.35).max(900.);
-    let mut x = 0.;
-    let mut y = 0.;
-    let mut row_height: f32 = 0.;
-    let mut placements = Vec::with_capacity(layouts.len());
-    for (_, _, width, height) in &layouts {
-        if x > 0. && x + width > row_limit {
-            x = 0.;
-            y += row_height + 260.;
-            row_height = 0.;
-        }
-        placements.push((x, y));
-        x += width + 260.;
-        row_height = row_height.max(*height);
-    }
-
-    let mut result = vec![(0., 0.); node_count];
-    for ((component, points, _, _), (offset_x, offset_y)) in layouts.drain(..).zip(placements) {
-        for (node, (local_x, local_y)) in component.into_iter().zip(points) {
-            result[node] = (local_x + offset_x, local_y + offset_y);
-        }
-    }
-    result
-}
-
 impl Page for WikiPageView {
     fn title(&self, _cx: &App) -> SharedString {
         getnotic_i18n::tr("Knowledge Graph").into()
@@ -1190,14 +848,8 @@ impl Page for WikiPageView {
 impl Render for WikiPageView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.lb().clone();
-        *self.label_visibility.borrow_mut() = graph_label_layout(self.graph_state.read(cx));
-        let relation_count = self
-            .graph_state
-            .read(cx)
-            .edges
-            .iter()
-            .filter(|edge| !edge.hidden)
-            .count();
+        let page = cx.entity();
+        let relation_count = self.graph.read(cx).edge_count();
         let notes = self.visible_sources.len();
         let groups = self.groups.clone();
         let active_group = self.active_group;
@@ -1211,15 +863,10 @@ impl Render for WikiPageView {
         let detail_level = self.detail_level;
         let active_group_name =
             active_group.and_then(|index| self.groups.get(index).map(|group| group.title.clone()));
-        let selected_id = self
-            .graph_state
-            .read(cx)
-            .nodes
-            .iter()
-            .find(|node| node.selected)
-            .map(|node| node.id.to_string());
-        let selected =
-            selected_id.and_then(|id| self.visible_sources.iter().find(|source| source.id == id));
+        let selected = self
+            .selected_id
+            .as_deref()
+            .and_then(|id| self.visible_sources.iter().find(|source| source.id == id));
         let audio = self
             .visible_sources
             .iter()
@@ -1236,23 +883,40 @@ impl Render for WikiPageView {
             .relative()
             .bg(theme.window)
             .when(self.visible_sources.is_empty(), |this| {
-                this.child(crate::ui::empty_state(
-                    crate::ui::Ico::Network,
-                    if self.sources.is_empty() {
-                        getnotic_i18n::tr("No notes to map")
-                    } else {
-                        getnotic_i18n::tr("No matching sources found")
-                    },
-                    if self.sources.is_empty() {
-                        self.error.as_deref().map_or_else(
-                            || getnotic_i18n::tr("Create audio or text notes to see them here."),
-                            |error| error,
-                        )
-                    } else {
-                        getnotic_i18n::tr("Try a different search or select another group.")
-                    },
-                    cx,
-                ))
+                this.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(crate::ui::empty_state(
+                            crate::ui::Ico::Network,
+                            if self.loading {
+                                getnotic_i18n::tr("Indexing your library…")
+                            } else if self.sources.is_empty() {
+                                getnotic_i18n::tr("No notes to map")
+                            } else {
+                                getnotic_i18n::tr("No matching sources found")
+                            },
+                            if self.sources.is_empty() {
+                                self.error.as_deref().map_or_else(
+                                    || {
+                                        getnotic_i18n::tr(
+                                            "Create audio or text notes to see them here.",
+                                        )
+                                    },
+                                    |error| error,
+                                )
+                            } else {
+                                getnotic_i18n::tr("Try a different search or select another group.")
+                            },
+                            cx,
+                        )),
+                )
             })
             .when(!self.visible_sources.is_empty(), |this| {
                 this.child(
@@ -1262,7 +926,17 @@ impl Render for WikiPageView {
                         .bottom_0()
                         .left_0()
                         .right(px(216.))
-                        .child(self._graph.clone()),
+                        .child(self.graph.clone()),
+                )
+            })
+            .when_some(self.error.clone(), |this, error| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top(px(60.))
+                        .left(px(16.))
+                        .text_color(theme.attention_text)
+                        .child(error),
                 )
             })
             .child(
@@ -1439,7 +1113,6 @@ impl Render for WikiPageView {
                     .child(
                         h_flex()
                             .w_full()
-                            .flex_wrap()
                             .items_center()
                             .justify_between()
                             .child(
@@ -1448,17 +1121,28 @@ impl Render for WikiPageView {
                                     .text_color(theme.text_secondary)
                                     .child(getnotic_i18n::tr("Graph detail")),
                             )
-                            .children((0..=3).map(|level| {
-                                let selected = detail_level == level;
-                                Button::new(format!("wiki-detail-{level}"))
-                                    .ghost()
+                            .child(
+                                Button::new("wiki-detail")
+                                    .outline()
                                     .small()
-                                    .label(graph_detail_label(level))
-                                    .when(selected, |button| button.text_color(theme.accent_text))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.set_detail_level(level, cx)
-                                    }))
-                            })),
+                                    .label(graph_detail_label(detail_level))
+                                    .dropdown_caret(true)
+                                    .dropdown_menu(move |mut menu, _, _| {
+                                        for level in 0..=3 {
+                                            let page = page.clone();
+                                            menu = menu.item(
+                                                PopupMenuItem::new(graph_detail_label(level))
+                                                    .checked(detail_level == level)
+                                                    .on_click(move |_, _, cx| {
+                                                        page.update(cx, |this, cx| {
+                                                            this.set_detail_level(level, cx)
+                                                        });
+                                                    }),
+                                            );
+                                        }
+                                        menu
+                                    }),
+                            ),
                     )
                     .child(
                         v_flex()
@@ -1507,9 +1191,12 @@ impl Render for WikiPageView {
                                             Button::new(format!("wiki-group-{index}"))
                                                 .ghost()
                                                 .small()
+                                                .selected(selected)
                                                 .label(label)
                                                 .when(selected, |button| {
-                                                    button.text_color(theme.accent_text)
+                                                    button
+                                                        .bg(theme.accent_wash)
+                                                        .text_color(theme.accent_text)
                                                 })
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.set_group(Some(index), cx)
@@ -1524,7 +1211,7 @@ impl Render for WikiPageView {
                 let source_id = source.id.clone();
                 let is_center = ego_center.as_deref() == Some(source.id.as_str());
                 let neighbor_titles =
-                    graph_neighbor_titles(&self.graph_state.read(cx), &source.id, &self.sources);
+                    graph_neighbor_titles(&self.relationships, &source.id, &self.sources);
                 this.child(
                     v_flex()
                         .absolute()
@@ -1622,19 +1309,22 @@ impl Render for WikiPageView {
     }
 }
 
-fn graph_neighbor_titles(state: &FlowState, id: &str, sources: &[NoteSource]) -> Vec<String> {
+fn graph_neighbor_titles(
+    relationships: &[(usize, usize)],
+    id: &str,
+    sources: &[NoteSource],
+) -> Vec<String> {
     let titles = sources
         .iter()
         .map(|source| (source.id.as_str(), source.title.as_str()))
         .collect::<HashMap<_, _>>();
-    state
-        .edges
+    relationships
         .iter()
-        .filter_map(|edge| {
-            let neighbor = if edge.source.as_ref() == id {
-                edge.target.as_ref()
-            } else if edge.target.as_ref() == id {
-                edge.source.as_ref()
+        .filter_map(|&(left, right)| {
+            let neighbor = if sources[left].id == id {
+                sources[right].id.as_str()
+            } else if sources[right].id == id {
+                sources[left].id.as_str()
             } else {
                 return None;
             };
@@ -1642,101 +1332,6 @@ fn graph_neighbor_titles(state: &FlowState, id: &str, sources: &[NoteSource]) ->
         })
         .take(4)
         .collect()
-}
-
-fn graph_label_layout(state: &FlowState) -> HashMap<String, ((f32, f32, f32, f32), bool)> {
-    let visible = state
-        .nodes
-        .iter()
-        .filter(|node| !node.hidden)
-        .collect::<Vec<_>>();
-    let degree = |id: &str| {
-        state
-            .edges
-            .iter()
-            .filter(|edge| {
-                !edge.hidden && (edge.source.as_ref() == id || edge.target.as_ref() == id)
-            })
-            .count()
-    };
-    let mut ordered = visible.clone();
-    ordered.sort_by(|left, right| {
-        right
-            .selected
-            .cmp(&left.selected)
-            .then_with(|| degree(right.id.as_ref()).cmp(&degree(left.id.as_ref())))
-            .then_with(|| left.id.cmp(&right.id))
-    });
-
-    let mut labels: Vec<(f32, f32, f32, f32)> = Vec::new();
-    let mut visible_labels = HashMap::new();
-    let dense_graph = visible.len() > 18;
-    for node in ordered {
-        if dense_graph && !node.selected && degree(node.id.as_ref()) < 2 {
-            continue;
-        }
-        let (x, y) = state.viewport.flow_to_screen(node.position);
-        let diameter = node.measured_width.map_or(10., |width| width.as_f32());
-        let width = 132.;
-        let height = 24.;
-        let label_on_left = node.id.bytes().fold(0u8, |sum, byte| sum ^ byte) % 2 == 0;
-        let candidates = if label_on_left {
-            [
-                (x - width - 8., y - 5., true),
-                (x + diameter + 8., y - 5., false),
-            ]
-        } else {
-            [
-                (x + diameter + 8., y - 5., false),
-                (x - width - 8., y - 5., true),
-            ]
-        };
-        let candidate = candidates.into_iter().find(|(left, top, _)| {
-            let bounds = (*left, *top, *left + width, *top + height);
-            let label_collision = labels.iter().any(|other| {
-                bounds.0 < other.2 && bounds.2 > other.0 && bounds.1 < other.3 && bounds.3 > other.1
-            });
-            !label_collision
-        });
-        if let Some((left, top, placed_left)) = candidate {
-            let bounds = (left, top, left + width, top + height);
-            labels.push(bounds);
-            visible_labels.insert(node.id.to_string(), (bounds, placed_left));
-        } else if node.selected {
-            let (left, top, placed_left) = candidates[0];
-            visible_labels.insert(
-                node.id.to_string(),
-                ((left, top, left + width, top + height), placed_left),
-            );
-        }
-    }
-    visible_labels
-}
-
-fn focus_graph_node(id: &str, state: &mut FlowState) {
-    for node in &mut state.nodes {
-        node.selected = node.id.as_ref() == id;
-    }
-    for edge in &mut state.edges {
-        edge.selected = edge.source.as_ref() == id || edge.target.as_ref() == id;
-    }
-}
-
-fn focus_graph_hover(id: &str, hovered: bool, state: &mut FlowState) {
-    if hovered {
-        for edge in &mut state.edges {
-            edge.selected = edge.source.as_ref() == id || edge.target.as_ref() == id;
-        }
-    } else if let Some(selected) = state.nodes.iter().find(|node| node.selected) {
-        let selected_id = selected.id.clone();
-        for edge in &mut state.edges {
-            edge.selected = edge.source == selected_id || edge.target == selected_id;
-        }
-    } else {
-        for edge in &mut state.edges {
-            edge.selected = false;
-        }
-    }
 }
 
 fn legend_row(color: u32, label: &str, count: usize, text: gpui_kit::Hsla) -> impl IntoElement {
@@ -1771,10 +1366,9 @@ fn graph_detail_label(level: u8) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{
-        FlowEdge, FlowNode, FlowState, NoteSource, clustered_layout, focus_graph_hover,
-        focus_graph_node, graph_detail_visible, graph_display_relationships, graph_ego_visible,
-        graph_groups, graph_label_layout, graph_layout, graph_overview_visible,
-        graph_relationships, push_unique_text, title_mentioned, tree_layout,
+        GraphGroup, NoteSource, graph_data, graph_detail_visible, graph_display_relationships,
+        graph_ego_visible, graph_groups, graph_overview_visible, graph_relationships,
+        push_unique_text, title_mentioned,
     };
 
     #[test]
@@ -1802,7 +1396,7 @@ mod tests {
             sources[left].links.push(target);
         }
 
-        let groups = graph_groups(&sources);
+        let groups = graph_groups(&sources, &graph_relationships(&sources));
         let group_for = |id: &str| groups.iter().find(|group| group.ids.contains(id));
         let first = group_for("note:0").unwrap();
         let second = group_for("note:3").unwrap();
@@ -1818,106 +1412,43 @@ mod tests {
     }
 
     #[test]
-    fn knowledge_graph_fit_can_scale_below_the_default_minimum() {
-        let mut sources = (0..19)
-            .map(|index| NoteSource {
-                id: format!("note:{index}"),
-                title: format!("Note {index}"),
+    fn graph_data_maps_note_types_groups_and_relationships() {
+        let sources = vec![
+            NoteSource {
+                id: "audio:one".into(),
+                title: "Planning".into(),
+                content: String::new(),
+                kind: "audio",
+                links: Vec::new(),
+            },
+            NoteSource {
+                id: "text:two".into(),
+                title: "Project Atlas".into(),
                 content: String::new(),
                 kind: "text",
                 links: Vec::new(),
-            })
-            .collect::<Vec<_>>();
-        for index in 1..sources.len() {
-            let previous = sources[index - 1].id.clone();
-            sources[index].links.push(previous);
-        }
-        let (nodes, edges) = graph_layout(&sources);
-        let mut state = FlowState::new(nodes, edges);
-        state.min_zoom = 0.1;
-        state.fit_view(48., 1200., 800.);
+            },
+        ];
+        let groups = vec![GraphGroup {
+            title: "Planning".into(),
+            ids: ["audio:one".into(), "text:two".into()].into(),
+            relations: 1,
+        }];
 
-        assert!(state.viewport.zoom < 0.8);
-        for node in &state.nodes {
-            let (x, y) = state.viewport.flow_to_screen(node.position);
-            assert!((0.0..=1200.0).contains(&x));
-            assert!((0.0..=800.0).contains(&y));
-        }
+        let graph = graph_data(&sources, &[(0, 1)], &groups);
+
+        assert_eq!(graph.nodes.len(), 2);
+        assert_eq!(graph.nodes[0].category.as_ref(), "audio");
+        assert_eq!(graph.nodes[0].group.as_deref(), Some("group-0"));
+        assert_eq!(graph.nodes[1].properties[0].0.as_ref(), "source_type");
+        assert_eq!(graph.nodes[1].properties[0].1.as_ref(), "text");
+        assert_eq!(graph.edges.len(), 1);
+        assert_eq!(graph.edges[0].source.as_ref(), "audio:one");
+        assert_eq!(graph.edges[0].target.as_ref(), "text:two");
     }
 
     #[test]
-    fn overlapping_graph_labels_keep_selected_note_visible() {
-        let mut selected = FlowNode::new("c", 20., 20.).label("Selected note");
-        selected.selected = true;
-        let state = FlowState::new(
-            vec![
-                FlowNode::new("a", 20., 20.).label("First note"),
-                FlowNode::new("b", 20., 20.).label("Second note"),
-                selected,
-            ],
-            Vec::new(),
-        );
-
-        let labels = graph_label_layout(&state);
-        assert!(labels.len() < state.nodes.len());
-        assert!(labels.contains_key("c"));
-    }
-
-    #[test]
-    fn graph_label_collision_uses_the_same_side_as_rendering() {
-        let state = FlowState::new(
-            vec![
-                FlowNode::new("a", 0., 0.).label("First note"),
-                FlowNode::new("b", 170., 0.).label("Second note"),
-            ],
-            Vec::new(),
-        );
-        let labels = graph_label_layout(&state);
-        let first = labels["a"].0;
-        let second = labels["b"].0;
-        assert!(
-            first.2 <= second.0
-                || second.2 <= first.0
-                || first.3 <= second.1
-                || second.3 <= first.1
-        );
-    }
-
-    #[test]
-    fn focusing_a_note_highlights_only_its_direct_relations() {
-        let mut state = FlowState::new(
-            vec![
-                FlowNode::new("a", 0., 0.),
-                FlowNode::new("b", 0., 0.),
-                FlowNode::new("c", 0., 0.),
-            ],
-            vec![FlowEdge::new("ab", "a", "b"), FlowEdge::new("bc", "b", "c")],
-        );
-
-        focus_graph_node("a", &mut state);
-        assert!(state.nodes[0].selected);
-        assert!(!state.nodes[1].selected);
-        assert!(state.edges[0].selected);
-        assert!(!state.edges[1].selected);
-    }
-
-    #[test]
-    fn hovering_a_note_highlights_its_edges_and_restores_selection() {
-        let mut state = FlowState::new(
-            vec![FlowNode::new("a", 0., 0.), FlowNode::new("b", 0., 0.)],
-            vec![FlowEdge::new("ab", "a", "b")],
-        );
-        focus_graph_hover("a", true, &mut state);
-        assert!(state.edges[0].selected);
-        focus_graph_hover("a", false, &mut state);
-        assert!(!state.edges[0].selected);
-        state.nodes[1].selected = true;
-        focus_graph_hover("a", false, &mut state);
-        assert!(state.edges[0].selected);
-    }
-
-    #[test]
-    fn graph_detail_levels_follow_community_roots_and_hide_shelves_until_all() {
+    fn graph_detail_levels_respect_unlinked_toggle() {
         let mut sources = (0..5)
             .map(|index| NoteSource {
                 id: format!("note:{index}"),
@@ -1932,45 +1463,14 @@ mod tests {
         sources[1].links.push(first);
         sources[2].links.push(second);
         let edges = graph_relationships(&sources);
-        let overview = graph_detail_visible(&sources, &edges, 0, true);
-        let one_hop = graph_detail_visible(&sources, &edges, 1, true);
+        let overview = graph_detail_visible(&sources, &edges, 0, false);
+        let one_hop = graph_detail_visible(&sources, &edges, 1, false);
+        assert!(graph_detail_visible(&sources, &edges, 0, true).contains("note:4"));
         let all = graph_detail_visible(&sources, &edges, 3, true);
         assert!(overview.len() <= one_hop.len());
         assert!(one_hop.len() < all.len());
         assert!(!overview.contains("note:4"));
         assert!(all.contains("note:4"));
-    }
-
-    #[test]
-    fn graph_connects_notes_mentioned_by_title() {
-        let sources = vec![
-            NoteSource {
-                id: "text:one".into(),
-                title: "Project Atlas".into(),
-                content: "Decisions for the project.".into(),
-                kind: "text",
-                links: Vec::new(),
-            },
-            NoteSource {
-                id: "audio:two".into(),
-                title: "Planning".into(),
-                content: "We discussed Project Atlas today.".into(),
-                kind: "audio",
-                links: Vec::new(),
-            },
-        ];
-        let (nodes, edges) = graph_layout(&sources);
-        assert_eq!(nodes.len(), 2);
-        assert_eq!(edges.len(), 1);
-        assert!(nodes.iter().all(|node| {
-            node.measured_width.unwrap().as_f32() <= 16.
-                && node.measured_height.unwrap().as_f32() <= 16.
-        }));
-        assert!(
-            (edges[0].source.as_ref() == "text:one" && edges[0].target.as_ref() == "audio:two")
-                || (edges[0].source.as_ref() == "audio:two"
-                    && edges[0].target.as_ref() == "text:one")
-        );
     }
 
     #[test]
@@ -2039,32 +1539,5 @@ mod tests {
         assert!(!title_mentioned("adjust the setting", "ju"));
         assert!(title_mentioned("open Project Atlas now", "Project Atlas"));
         assert!(!title_mentioned("Subproject Atlas", "Project Atlas"));
-    }
-
-    #[test]
-    fn tree_layout_is_stable_and_separates_nodes() {
-        let edges = [(0, 1), (1, 2)];
-        let positions = tree_layout(4, &edges);
-        assert_eq!(positions, tree_layout(4, &edges));
-        for left in 0..positions.len() {
-            for right in left + 1..positions.len() {
-                assert_ne!(positions[left], positions[right]);
-            }
-        }
-    }
-
-    #[test]
-    fn disconnected_note_groups_are_spatially_separated() {
-        let positions = clustered_layout(4, &[(0, 1), (2, 3)]);
-        let center = |a: usize, b: usize| {
-            (
-                (positions[a].0 + positions[b].0) / 2.,
-                (positions[a].1 + positions[b].1) / 2.,
-            )
-        };
-        let first = center(0, 1);
-        let second = center(2, 3);
-        assert!((first.0 - second.0).hypot(first.1 - second.1) > 300.);
-        assert_eq!(clustered_layout(1, &[]), vec![(0., 0.)]);
     }
 }

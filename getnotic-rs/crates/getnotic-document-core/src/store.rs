@@ -556,8 +556,27 @@ impl Store {
     }
 
     /// Read-only search projection for the GetNotic SQLite knowledge index.
-    pub fn search_entries(&mut self) -> Vec<Entry> {
-        self.list()
+    pub fn search_entries(&self) -> Result<Vec<Entry>> {
+        let mut statement = self
+            .db
+            .prepare("SELECT id, content FROM documents ORDER BY rowid")?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.map(|row| {
+            let (id, xml) = row?;
+            let doc = docxml::parse(&xml)?;
+            Ok(Entry {
+                meta: self.index.get(&id).cloned().unwrap_or_default(),
+                id,
+                title: doc.title.text.clone(),
+                icon: doc.icon.clone(),
+                body: doc.plain_text(),
+                reminders: doc.reminders(),
+                links: doc.doc_links(),
+            })
+        })
+        .collect()
     }
 
     pub fn open_at(root: PathBuf) -> Result<Self> {
@@ -1212,6 +1231,28 @@ mod tests {
             title: crate::model::RichText::plain(title),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn knowledge_projection_reads_edits_and_trash_and_propagates_corruption() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open_at(dir.path().to_path_buf()).unwrap();
+        let (id, mut doc) = store.create().unwrap();
+        doc.title = crate::model::RichText::plain("Changed title");
+        store.save(&id, &doc).unwrap();
+        assert_eq!(store.search_entries().unwrap()[0].title, "Changed title");
+        store.delete(&id, None).unwrap();
+        assert!(store.search_entries().unwrap().is_empty());
+        store.restore(&id).unwrap();
+        assert_eq!(store.search_entries().unwrap().len(), 1);
+        store
+            .db
+            .execute(
+                "UPDATE documents SET content = '<document><p>broken</document>' WHERE id = ?1",
+                [&id],
+            )
+            .unwrap();
+        assert!(store.search_entries().is_err());
     }
 
     #[test]

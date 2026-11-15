@@ -147,6 +147,20 @@ Global Ask defaults to the text model selected for meetings. Its composer lets y
 choose another model from that provider and a reasoning level; it reuses the configured provider
 connection and its existing consent.
 
+Knowledge Graph and Global Ask index only local text notes and audio notes (their notes,
+transcripts, and summaries). Both Ask retrieval modes exclude legacy Wiki pages and screen
+memory. Document saves, renames, imports, trash, and restores invalidate the projection;
+keyword sources and graph links are replaced together, so a failed rebuild cannot expose
+half an index. Ask waits for a current index before searching.
+
+When semantic search is enabled and its local model is already installed, Ask combines keyword
+and meaning matches. It downloads nothing for this feature and falls back to keyword search if
+the embedding model is unavailable. Initial embedding time depends on library size and hardware;
+unchanged notes reuse their vectors. Answer generation still uses the provider selected above.
+Graph loading, filtering, and layout run in the background. Communities over 240 nodes use a
+bounded layout; their relationships remain available. The unlinked-note toggle applies at every
+detail level.
+
 ## Install
 
 Download the archive for your platform from [GitHub Releases](https://github.com/chinaxxren/getnotic-rs/releases).

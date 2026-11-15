@@ -220,6 +220,7 @@ fn main() {
         .with_assets(assets::Assets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
+            gpui_graph::init(cx);
             i18n::apply(&settings.app_language, cx);
             assets::load_fonts(cx);
             getnotic_document_editor::bind_keys(cx);

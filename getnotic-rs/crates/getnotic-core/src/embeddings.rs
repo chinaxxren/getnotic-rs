@@ -28,7 +28,7 @@ pub const RRF_K: f64 = 60.0;
 
 /// Pieces of at most `maximum` characters, cut at whitespace in the second
 /// half when possible; concatenating them reproduces the input.
-fn split_text(text: &str, maximum: usize) -> Vec<String> {
+pub fn split_text(text: &str, maximum: usize) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     let mut pieces = Vec::new();
     let mut start = 0;
@@ -166,11 +166,11 @@ pub fn rrf_fuse<K: Clone + Eq + Hash + Ord>(
         .collect()
 }
 
-fn vector_bytes(vector: &[f32]) -> Vec<u8> {
+pub(crate) fn vector_bytes(vector: &[f32]) -> Vec<u8> {
     vector.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 
-fn dot(blob: &[u8], query: &[f32]) -> Option<f32> {
+pub(crate) fn dot(blob: &[u8], query: &[f32]) -> Option<f32> {
     if blob.len() != query.len() * 4 {
         return None;
     }

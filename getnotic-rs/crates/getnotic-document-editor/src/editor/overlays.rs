@@ -802,7 +802,7 @@ impl Editor {
             .relative()
             .w(px(SLASH_W))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
+            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
             .child(list)
             .children(thumb);
         out.push(at(self.rel(pos), corner, el));
@@ -2030,7 +2030,7 @@ impl Editor {
                     .p(px(8.))
                     .max_h(turn_height)
                     .overflow_y_scroll()
-                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation());
+                    .on_scroll(|_, _, cx| cx.stop_propagation());
                 for (i, it) in TURN_ITEMS.iter().enumerate() {
                     let k = (it.kind)();
                     let active = menus::same_kind(&head_kind, &k);
@@ -2587,7 +2587,7 @@ impl Editor {
                     .p(px(8.))
                     .max_h(turn_height)
                     .overflow_y_scroll()
-                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation());
+                    .on_scroll(|_, _, cx| cx.stop_propagation());
                 for (i, it) in TURN_ITEMS.iter().enumerate() {
                     let k = (it.kind)();
                     if matches!(k, BlockKind::Callout { .. }) {

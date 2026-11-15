@@ -2190,7 +2190,7 @@ impl Editor {
                     cx.notify();
                 }),
             )
-            .on_scroll_wheel(cx.listener(|e, ev: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(|e, ev: &ScrollEvent, _, cx| {
                 let (dx, dy, lines) = match ev.delta {
                     ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y), false),
                     ScrollDelta::Lines(l) => (l.x, l.y, true),

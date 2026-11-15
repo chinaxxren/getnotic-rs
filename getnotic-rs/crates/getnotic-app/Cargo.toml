@@ -30,6 +30,7 @@ getnotic-platform.workspace = true
 getnotic-speech.workspace = true
 getnotic-update = { workspace = true, features = ["client"] }
 gpui-kit.workspace = true
+gpui-graph.workspace = true
 typst-as-lib.workspace = true
 typst-layout.workspace = true
 typst-pdf.workspace = true

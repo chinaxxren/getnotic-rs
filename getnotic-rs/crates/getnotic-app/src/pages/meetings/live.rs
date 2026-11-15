@@ -349,7 +349,7 @@ impl MeetingsPage {
                         .size_full()
                         .overflow_y_scroll()
                         .track_scroll(&self.live_scroll)
-                        .on_scroll_wheel(cx.listener(|this, _, _, cx| {
+                        .on_scroll(cx.listener(|this, _, _, cx| {
                             let offset = this.live_scroll.offset();
                             let max = this.live_scroll.max_offset();
                             this.live_follow = max.y + offset.y < px(80.);

@@ -18,6 +18,7 @@ pub mod identity;
 pub mod ids;
 pub mod import;
 pub mod jobs;
+pub mod knowledge;
 pub mod library;
 pub mod merge;
 pub mod model;

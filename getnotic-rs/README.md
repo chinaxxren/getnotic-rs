@@ -41,7 +41,7 @@ More screenshots of both apps are in [docs/screenshots](docs/screenshots).
 | Feature | Linux | Windows | Notes |
 | --- | --- | --- | --- |
 | Meetings: record mic + system audio | ✓ (PulseAudio/PipeWire monitor) | ✓ (WASAPI loopback) | No bot joins the call. Tracks are 16 kHz WAV files; meetings recorded on macOS (AAC `.m4a`) play and transcribe too. A recording cut short by a crash or power loss is closed at its last audio when GetNotic starts again, then processed as usual. |
-| On-device transcription | ✓ | ✓ | sherpa-onnx: Qwen3-ASR 0.6B by default; Parakeet v3, SenseVoice and Whisper turbo optional. Speakers are separated with pyannote segmentation and TitaNet embeddings. |
+| On-device transcription | ✓ | ✓ | sherpa-onnx: Qwen3-ASR 0.6B by default; Qwen3-ASR 1.7B, Nemotron 3.5 ASR 0.6B, Parakeet v3, SenseVoice, Whisper turbo and Whisper large-v3 optional. Qwen3-ASR 1.7B downloads about 2.4 GB; Whisper large-v3 uses substantially more memory. Nemotron uses the 560 ms streaming export for low-latency multilingual transcription. Speakers are separated with pyannote segmentation and TitaNet embeddings. |
 | Notes, actions, decisions, day digest, project notes, follow-up drafts | ✓ | ✓ | The macOS prompts, run by the built-in llama.cpp server (Vulkan, experimental CUDA or CPU), Ollama, an OpenAI-compatible server you approve, or your own ChatGPT or Claude plan (see [Think providers](#think-providers)). Follow-ups are written only by a model on your computer, and GetNotic never sends them. |
 | Keyword and meaning search | ✓ | ✓ | SQLite FTS5 plus EmbeddingGemma vectors, kept up to date in the background. |
 | Manual meeting recording | ✓ | ✓ | Recording starts only when you choose Record. |

@@ -441,6 +441,7 @@ impl LiveTranscriptionPage {
                     .outline()
                     .small()
                     .h(metric::CONTROL_HEIGHT)
+                    .disabled(!recording_active)
                     .border_color(e.border)
                     .bg(e.card)
                     .text_color(e.text)

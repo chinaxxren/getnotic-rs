@@ -57,3 +57,34 @@ pub use shortcuts::{
     ShortcutProblem,
 };
 pub use tray::{Tray, TrayEvent, TrayItem, TrayMenuState, TrayUpdate, TrayUpdateAction};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PermissionStatus {
+    NotDetermined,
+    Granted,
+    Denied,
+}
+
+#[cfg(target_os = "macos")]
+pub fn microphone_permission_status() -> PermissionStatus {
+    match macos_bridge::microphone_access_state() {
+        0 => PermissionStatus::NotDetermined,
+        1 => PermissionStatus::Granted,
+        _ => PermissionStatus::Denied,
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn request_microphone_permission() {
+    macos_bridge::request_microphone_access();
+}
+
+#[cfg(target_os = "macos")]
+pub fn request_system_audio_permission() -> bool {
+    macos_bridge::request_screen_capture_access()
+}
+
+#[cfg(target_os = "macos")]
+pub fn system_audio_permission_granted() -> bool {
+    macos_bridge::system_audio_access_granted()
+}

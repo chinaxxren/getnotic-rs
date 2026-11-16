@@ -2,11 +2,10 @@
 //! and speaker separation, all sherpa-onnx exports pinned by URL, size and
 //! SHA-256 (GitHub release assets of `k2-fsa/sherpa-onnx`).
 //!
-//! Each model is one download: a `.tar.bz2` archive extracted into
-//! [`model_dir`], or a single file saved straight into it. The engine
-//! downloads [`download_info`] to [`download_dest`], extracts archives into
-//! `model_dir`, then calls [`finish_install`], which flattens the archive's
-//! top folder, checks the files and writes the install marker.
+//! Most models are one `.tar.bz2` archive extracted into [`model_dir`]. Some
+//! Hugging Face exports are pinned as several files and downloaded into the
+//! same folder. The engine checks every file before [`finish_install`] writes
+//! the install marker.
 
 use std::path::{Path, PathBuf};
 
@@ -23,6 +22,8 @@ pub enum Family {
     Qwen3Asr,
     /// NeMo transducer (Parakeet TDT); token timestamps, automatic language.
     NemoTransducer,
+    /// Streaming Nemotron 3.5 ASR transducer.
+    NemotronStreaming,
     /// SenseVoice CTC; language fixed per recognizer.
     SenseVoice,
     /// Whisper encoder/decoder; language fixed per recognizer, 30 s windows.
@@ -41,6 +42,7 @@ pub enum ModelKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DownloadInfo {
     pub url: &'static str,
+    /// Archive digest, or a manifest digest for a multi-file export.
     pub sha256: &'static str,
     pub size: u64,
     /// Top folder inside a `.tar.bz2`; `None` for a single file.
@@ -56,6 +58,8 @@ pub struct SpeechModel {
     /// ISO 639 codes the model transcribes (empty for support models).
     pub languages: &'static [&'static str],
     pub archive: DownloadInfo,
+    /// Individually pinned files for models not published as one archive.
+    pub downloads: &'static [DownloadPart],
     /// Files that must exist in the model folder once installed.
     pub files: &'static [&'static str],
     /// Short description for the model picker.
@@ -63,6 +67,14 @@ pub struct SpeechModel {
     pub license: &'static str,
     /// Uses the vocabulary prompt (names and terms) as decoding context.
     pub supports_prompt: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DownloadPart {
+    pub url: &'static str,
+    pub sha256: &'static str,
+    pub size: u64,
+    pub file: &'static str,
 }
 
 impl SpeechModel {
@@ -87,6 +99,11 @@ const QWEN3_LANGUAGES: &[&str] = &[
     "zh", "en", "yue", "ar", "de", "fr", "es", "pt", "id", "it", "ko", "ru", "th", "vi", "ja",
     "tr", "hi", "ms", "nl", "sv", "da", "fi", "pl", "cs", "fil", "fa", "el", "hu", "mk", "ro",
 ];
+const NEMOTRON_LANGUAGES: &[&str] = &[
+    "en", "es", "fr", "it", "pt", "nl", "de", "tr", "ru", "ar", "hi", "ja", "ko", "vi", "uk", "pl",
+    "sv", "cs", "nb", "no", "da", "bg", "fi", "hr", "sk", "zh", "hu", "ro", "et", "el", "lt", "lv",
+    "mt", "sl", "he", "th",
+];
 const PARAKEET_V3_LANGUAGES: &[&str] = &[
     "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt",
     "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk",
@@ -98,12 +115,54 @@ const WHISPER_LANGUAGES: &[&str] = &[
     "yue", "ja", "ko", "ar", "hi", "th", "vi",
 ];
 
+const QWEN3_1_7B_DOWNLOADS: &[DownloadPart] = &[
+    DownloadPart {
+        url: "https://huggingface.co/ilmina/qwen3-asr-1.7b-sherpa-onnx/resolve/66fb5ea2d4d1682ff8a663bf7e788913604996a0/conv_frontend.onnx",
+        sha256: "fa894a4ba53da6a4238f2a6ca0b09362e505d39cecbd646051b033e2e8d7e2fb",
+        size: 48_080_441,
+        file: "conv_frontend.onnx",
+    },
+    DownloadPart {
+        url: "https://huggingface.co/ilmina/qwen3-asr-1.7b-sherpa-onnx/resolve/66fb5ea2d4d1682ff8a663bf7e788913604996a0/encoder.int8.onnx",
+        sha256: "436fbd910a0c8914851e5ac1354e807be9f283d08a5da728adaa609731c41469",
+        size: 314_222_162,
+        file: "encoder.int8.onnx",
+    },
+    DownloadPart {
+        url: "https://huggingface.co/ilmina/qwen3-asr-1.7b-sherpa-onnx/resolve/66fb5ea2d4d1682ff8a663bf7e788913604996a0/decoder.int8.onnx",
+        sha256: "c43c853fa6e97d08365cb8a5502b360b595cd43c00dc60e4d8ca7cc18cad460b",
+        size: 2_037_458_645,
+        file: "decoder.int8.onnx",
+    },
+    DownloadPart {
+        url: "https://huggingface.co/ilmina/qwen3-asr-1.7b-sherpa-onnx/resolve/66fb5ea2d4d1682ff8a663bf7e788913604996a0/tokenizer/vocab.json",
+        sha256: "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+        size: 2_776_833,
+        file: "tokenizer/vocab.json",
+    },
+    DownloadPart {
+        url: "https://huggingface.co/ilmina/qwen3-asr-1.7b-sherpa-onnx/resolve/66fb5ea2d4d1682ff8a663bf7e788913604996a0/tokenizer/merges.txt",
+        sha256: "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+        size: 1_671_853,
+        file: "tokenizer/merges.txt",
+    },
+    DownloadPart {
+        url: "https://huggingface.co/ilmina/qwen3-asr-1.7b-sherpa-onnx/resolve/66fb5ea2d4d1682ff8a663bf7e788913604996a0/tokenizer/tokenizer_config.json",
+        sha256: "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c",
+        size: 12_487,
+        file: "tokenizer/tokenizer_config.json",
+    },
+];
+// SHA-256 of the pinned `path:sha256:size` manifest for this multi-file export.
+const QWEN3_1_7B_MANIFEST_SHA256: &str =
+    "cc781f3b2801d0386354c1b88e1cf64037dfd9c194ca7b47996c07774674ff11";
+
 pub const DEFAULT_TRANSCRIPTION_MODEL: &str = "qwen3-asr-0.6b";
 pub const VAD_MODEL: &str = "silero-vad";
 pub const SEGMENTATION_MODEL: &str = "pyannote-segmentation-3.0";
 pub const EMBEDDING_MODEL: &str = "speaker-titanet-small";
 
-static MODELS: [SpeechModel; 7] = [
+static MODELS: [SpeechModel; 10] = [
     SpeechModel {
         id: DEFAULT_TRANSCRIPTION_MODEL,
         display_name: "Qwen3-ASR 0.6B",
@@ -115,6 +174,7 @@ static MODELS: [SpeechModel; 7] = [
             size: 878_702_423,
             archive_root: Some("sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25"),
         },
+        downloads: &[],
         files: &[
             "conv_frontend.onnx",
             "encoder.int8.onnx",
@@ -128,6 +188,52 @@ static MODELS: [SpeechModel; 7] = [
         supports_prompt: true,
     },
     SpeechModel {
+        id: "qwen3-asr-1.7b",
+        display_name: "Qwen3-ASR 1.7B",
+        kind: ModelKind::Transcription(Family::Qwen3Asr),
+        languages: QWEN3_LANGUAGES,
+        archive: DownloadInfo {
+            url: "https://huggingface.co/ilmina/qwen3-asr-1.7b-sherpa-onnx/resolve/66fb5ea2d4d1682ff8a663bf7e788913604996a0/conv_frontend.onnx",
+            sha256: QWEN3_1_7B_MANIFEST_SHA256,
+            size: 2_404_222_421,
+            archive_root: None,
+        },
+        downloads: QWEN3_1_7B_DOWNLOADS,
+        files: &[
+            "conv_frontend.onnx",
+            "encoder.int8.onnx",
+            "decoder.int8.onnx",
+            "tokenizer/vocab.json",
+            "tokenizer/merges.txt",
+            "tokenizer/tokenizer_config.json",
+        ],
+        summary: "Community sherpa-onnx export with higher capacity. About 2.4 GB; uses substantially more memory.",
+        license: "Apache-2.0",
+        supports_prompt: true,
+    },
+    SpeechModel {
+        id: "nemotron-3.5-asr-0.6b",
+        display_name: "NVIDIA Nemotron 3.5 ASR 0.6B",
+        kind: ModelKind::Transcription(Family::NemotronStreaming),
+        languages: NEMOTRON_LANGUAGES,
+        archive: DownloadInfo {
+            url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11.tar.bz2",
+            sha256: "c6bf5e0df765f9d5b43bc9e0536d4b4b3e7d40bdf5ecf13e45f134c51c05ae3a",
+            size: 475_271_763,
+            archive_root: Some("sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11"),
+        },
+        downloads: &[],
+        files: &[
+            "encoder.int8.onnx",
+            "decoder.int8.onnx",
+            "joiner.int8.onnx",
+            "tokens.txt",
+        ],
+        summary: "Streaming multilingual transcription, optimized for 560 ms chunks.",
+        license: "OpenMDW-1.1",
+        supports_prompt: false,
+    },
+    SpeechModel {
         id: "parakeet-v3",
         display_name: "Parakeet TDT 0.6B v3",
         kind: ModelKind::Transcription(Family::NemoTransducer),
@@ -138,6 +244,7 @@ static MODELS: [SpeechModel; 7] = [
             size: 487_170_055,
             archive_root: Some("sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"),
         },
+        downloads: &[],
         files: &[
             "encoder.int8.onnx",
             "decoder.int8.onnx",
@@ -159,6 +266,7 @@ static MODELS: [SpeechModel; 7] = [
             size: 165_783_878,
             archive_root: Some("sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09"),
         },
+        downloads: &[],
         files: &["model.int8.onnx", "tokens.txt"],
         summary: "Chinese, Japanese, Korean, Cantonese and English. Very fast.",
         license: "FunASR Model License",
@@ -175,12 +283,34 @@ static MODELS: [SpeechModel; 7] = [
             size: 563_790_207,
             archive_root: Some("sherpa-onnx-whisper-turbo"),
         },
+        downloads: &[],
         files: &[
             "turbo-encoder.int8.onnx",
             "turbo-decoder.int8.onnx",
             "turbo-tokens.txt",
         ],
         summary: "About 100 languages. Slower on most computers.",
+        license: "MIT",
+        supports_prompt: false,
+    },
+    SpeechModel {
+        id: "whisper-large-v3",
+        display_name: "Whisper large-v3",
+        kind: ModelKind::Transcription(Family::Whisper),
+        languages: WHISPER_LANGUAGES,
+        archive: DownloadInfo {
+            url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-large-v3.tar.bz2",
+            sha256: WHISPER_LARGE_V3_SHA256,
+            size: 1_068_482_488,
+            archive_root: Some("sherpa-onnx-whisper-large-v3"),
+        },
+        downloads: &[],
+        files: &[
+            "large-v3-encoder.int8.onnx",
+            "large-v3-decoder.int8.onnx",
+            "large-v3-tokens.txt",
+        ],
+        summary: "Higher-accuracy multilingual transcription. Uses substantially more memory.",
         license: "MIT",
         supports_prompt: false,
     },
@@ -195,6 +325,7 @@ static MODELS: [SpeechModel; 7] = [
             size: 643_854,
             archive_root: None,
         },
+        downloads: &[],
         files: &["silero_vad.onnx"],
         summary: "Finds speech in recordings.",
         license: "MIT",
@@ -211,6 +342,7 @@ static MODELS: [SpeechModel; 7] = [
             size: 6_958_444,
             archive_root: Some("sherpa-onnx-pyannote-segmentation-3-0"),
         },
+        downloads: &[],
         files: &["model.onnx"],
         summary: "Finds where each voice speaks.",
         license: "MIT",
@@ -227,6 +359,7 @@ static MODELS: [SpeechModel; 7] = [
             size: 40_257_283,
             archive_root: None,
         },
+        downloads: &[],
         files: &["nemo_en_titanet_small.onnx"],
         summary: "Tells voices apart.",
         // NVIDIA's NGC card for titanet_small (the model sherpa-onnx
@@ -239,6 +372,8 @@ static MODELS: [SpeechModel; 7] = [
 /// Pinned after downloading the release asset (GitHub publishes no digest for it).
 const WHISPER_TURBO_SHA256: &str =
     "b11acbbcd660b44a8e0df33724feb5aaa709cf65668f2823d59f656312544f22";
+const WHISPER_LARGE_V3_SHA256: &str =
+    "2d0e134b3b5fc4a0533baf24a0c9d473b629aa47f030af0a165a05f461df7a03";
 
 /// Every speech model: transcription models first, then VAD and speaker separation.
 pub fn all() -> &'static [SpeechModel] {
@@ -246,16 +381,16 @@ pub fn all() -> &'static [SpeechModel] {
 }
 
 pub fn transcription_models() -> &'static [SpeechModel] {
-    &MODELS[..4]
+    &MODELS[..7]
 }
 
 pub fn vad_model() -> &'static SpeechModel {
-    &MODELS[4]
+    &MODELS[7]
 }
 
 /// Segmentation and speaker-embedding models used for "Separate speakers".
 pub fn diarization_models() -> &'static [SpeechModel] {
-    &MODELS[5..7]
+    &MODELS[8..10]
 }
 
 pub fn find(id: &str) -> Option<&'static SpeechModel> {
@@ -286,10 +421,15 @@ pub fn model_file(paths: &LibraryPaths, model: &SpeechModel, file: &str) -> Path
 }
 
 pub fn is_archive(model: &SpeechModel) -> bool {
-    model.archive.archive_root.is_some()
+    model.downloads.is_empty() && model.archive.archive_root.is_some()
 }
 
-/// What to download for a model, for the engine's downloader.
+pub fn download_parts(model: &SpeechModel) -> &'static [DownloadPart] {
+    model.downloads
+}
+
+/// The primary download metadata, kept for the catalog/example output.
+/// Multi-file models use [`download_parts`] in the engine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelDownload {
     pub url: String,
@@ -323,6 +463,14 @@ pub fn download_dest(paths: &LibraryPaths, model: &SpeechModel) -> PathBuf {
     }
 }
 
+pub fn download_part_dest(
+    paths: &LibraryPaths,
+    model: &SpeechModel,
+    part: &DownloadPart,
+) -> PathBuf {
+    model_file(paths, model, part.file)
+}
+
 #[derive(Serialize, Deserialize)]
 struct Marker {
     id: String,
@@ -352,7 +500,11 @@ fn files_present(paths: &LibraryPaths, model: &SpeechModel) -> bool {
 pub fn finish_install(paths: &LibraryPaths, model: &SpeechModel) -> Result<()> {
     let dir = model_dir(paths, model);
     std::fs::create_dir_all(&dir).with_context(|| format!("could not create {}", dir.display()))?;
-    if let Some(root) = model.archive.archive_root {
+    if let Some(root) = model
+        .archive
+        .archive_root
+        .filter(|_| model.downloads.is_empty())
+    {
         let nested = dir.join(root);
         if nested.is_dir() {
             flatten(&nested, &dir)?;
@@ -429,17 +581,37 @@ mod tests {
         let mut ids = std::collections::HashSet::new();
         for model in all() {
             assert!(ids.insert(model.id), "duplicate id {}", model.id);
-            assert!(model.archive.url.starts_with(RELEASES), "{}", model.id);
+            if model.downloads.is_empty() {
+                assert!(model.archive.url.starts_with(RELEASES), "{}", model.id);
+            } else {
+                assert_eq!(
+                    model.downloads.iter().map(|part| part.size).sum::<u64>(),
+                    model.archive.size
+                );
+                assert_eq!(model.archive.url, model.downloads[0].url);
+                for part in model.downloads {
+                    assert!(part.url.starts_with("https://huggingface.co/"));
+                    assert_eq!(part.sha256.len(), 64);
+                    assert_eq!(
+                        part.url.rsplit('/').next(),
+                        Some(part.file.rsplit('/').next().unwrap())
+                    );
+                }
+            }
             assert_eq!(model.archive.sha256.len(), 64, "{}", model.id);
             assert!(model.archive.size > 0);
             assert!(!model.files.is_empty());
-            if let Some(root) = model.archive.archive_root {
+            if let Some(root) = model
+                .archive
+                .archive_root
+                .filter(|_| model.downloads.is_empty())
+            {
                 assert!(
                     model.archive.url.ends_with(&format!("/{root}.tar.bz2")),
                     "{}",
                     model.id
                 );
-            } else {
+            } else if model.downloads.is_empty() {
                 assert!(model.archive.url.ends_with(model.files[0]), "{}", model.id);
             }
         }
@@ -452,6 +624,26 @@ mod tests {
         assert_eq!(
             find(DEFAULT_TRANSCRIPTION_MODEL).unwrap().display_name,
             "Qwen3-ASR 0.6B"
+        );
+        assert_eq!(
+            find("nemotron-3.5-asr-0.6b").unwrap().archive.size,
+            475_271_763
+        );
+        assert_eq!(
+            find("nemotron-3.5-asr-0.6b").unwrap().family(),
+            Some(Family::NemotronStreaming)
+        );
+        assert_eq!(
+            find("whisper-large-v3").unwrap().archive.size,
+            1_068_482_488
+        );
+        assert_eq!(download_parts(find("qwen3-asr-1.7b").unwrap()).len(), 6);
+        assert_eq!(
+            download_parts(find("qwen3-asr-1.7b").unwrap())
+                .iter()
+                .map(|part| part.size)
+                .sum::<u64>(),
+            2_404_222_421
         );
         assert_eq!(supporting_ids(false), vec!["silero-vad"]);
         assert_eq!(supporting_ids(true).len(), 3);

@@ -10,6 +10,7 @@ use parking_lot::Mutex;
 use sherpa_onnx::{
     OfflineQwen3ASRModelConfig, OfflineRecognizer, OfflineRecognizerConfig,
     OfflineSenseVoiceModelConfig, OfflineTransducerModelConfig, OfflineWhisperModelConfig,
+    OnlineRecognizer, OnlineRecognizerConfig,
 };
 
 use crate::models::{Family, SpeechModel, model_file};
@@ -19,7 +20,7 @@ pub fn max_span_seconds(family: Family) -> f64 {
     match family {
         // `QwenASREngine`: spans of at most 15 s.
         Family::Qwen3Asr => 15.0,
-        Family::NemoTransducer | Family::SenseVoice => 30.0,
+        Family::NemoTransducer | Family::NemotronStreaming | Family::SenseVoice => 30.0,
         Family::Whisper => 28.0,
     }
 }
@@ -88,9 +89,10 @@ pub struct Asr {
     model: &'static SpeechModel,
     family: Family,
     base: OfflineRecognizerConfig,
+    online: Option<OnlineRecognizer>,
     /// Language the current recognizer was built for (SenseVoice and Whisper
     /// fix it at creation), and the recognizer.
-    current: Mutex<(Option<String>, Arc<OfflineRecognizer>)>,
+    current: Option<Mutex<(Option<String>, Arc<OfflineRecognizer>)>>,
 }
 
 impl Asr {
@@ -99,9 +101,28 @@ impl Asr {
             .family()
             .ok_or_else(|| anyhow!("{} is not a transcription model", model.display_name))?;
         let file = |name: &str| path(model_file(paths, model, name));
+        let threads = threads.clamp(1, 64) as i32;
         let mut config = OfflineRecognizerConfig::default();
-        config.model_config.num_threads = threads.clamp(1, 64) as i32;
+        config.model_config.num_threads = threads;
         config.model_config.provider = Some("cpu".into());
+        let online = if family == Family::NemotronStreaming {
+            let mut online_config = OnlineRecognizerConfig::default();
+            online_config.model_config.num_threads = threads;
+            online_config.model_config.provider = Some("cpu".into());
+            online_config.model_config.transducer.encoder = file("encoder.int8.onnx");
+            online_config.model_config.transducer.decoder = file("decoder.int8.onnx");
+            online_config.model_config.transducer.joiner = file("joiner.int8.onnx");
+            online_config.model_config.tokens = file("tokens.txt");
+            online_config.decoding_method = Some("greedy_search".into());
+            Some(OnlineRecognizer::create(&online_config).ok_or_else(|| {
+                anyhow!(
+                    "Could not load {}. Download it again in Settings → Models.",
+                    model.display_name
+                )
+            })?)
+        } else {
+            None
+        };
         match family {
             Family::Qwen3Asr => {
                 config.model_config.qwen3_asr = OfflineQwen3ASRModelConfig {
@@ -125,6 +146,7 @@ impl Asr {
                 config.model_config.model_type = Some("nemo_transducer".into());
                 config.decoding_method = Some("greedy_search".into());
             }
+            Family::NemotronStreaming => {}
             Family::SenseVoice => {
                 config.model_config.sense_voice = OfflineSenseVoiceModelConfig {
                     model: file("model.int8.onnx"),
@@ -134,23 +156,33 @@ impl Asr {
                 config.model_config.tokens = file("tokens.txt");
             }
             Family::Whisper => {
+                let prefix = if model.id == "whisper-large-v3" {
+                    "large-v3"
+                } else {
+                    "turbo"
+                };
                 config.model_config.whisper = OfflineWhisperModelConfig {
-                    encoder: file("turbo-encoder.int8.onnx"),
-                    decoder: file("turbo-decoder.int8.onnx"),
+                    encoder: file(&format!("{prefix}-encoder.int8.onnx")),
+                    decoder: file(&format!("{prefix}-decoder.int8.onnx")),
                     language: Some(String::new()),
                     task: Some("transcribe".into()),
                     tail_paddings: -1,
                     ..Default::default()
                 };
-                config.model_config.tokens = file("turbo-tokens.txt");
+                config.model_config.tokens = file(&format!("{prefix}-tokens.txt"));
             }
         }
-        let recognizer = create(&config, model)?;
+        let recognizer = if online.is_none() {
+            Some(Arc::new(create(&config, model)?))
+        } else {
+            None
+        };
         Ok(Self {
             model,
             family,
             base: config,
-            current: Mutex::new((None, Arc::new(recognizer))),
+            online,
+            current: recognizer.map(|recognizer| Mutex::new((None, recognizer))),
         })
     }
 
@@ -166,9 +198,9 @@ impl Asr {
                 .filter(|l| self.model.supports_language(l))
                 .map(str::to_string),
             Family::Whisper => language.map(str::to_string),
-            Family::Qwen3Asr | Family::NemoTransducer => None,
+            Family::Qwen3Asr | Family::NemoTransducer | Family::NemotronStreaming => None,
         };
-        let mut current = self.current.lock();
+        let mut current = self.current.as_ref().expect("offline recognizer").lock();
         if current.0 == fixed_language {
             return Ok(Arc::clone(&current.1));
         }
@@ -200,6 +232,9 @@ impl Asr {
         if samples.is_empty() {
             return Ok(Decoded::default());
         }
+        if self.family == Family::NemotronStreaming {
+            return self.decode_streaming(samples, language);
+        }
         let decoded = self.decode_once(samples, language, hotwords)?;
         if self.family != Family::NemoTransducer {
             return Ok(decoded);
@@ -230,6 +265,28 @@ impl Asr {
             decoded.text
         );
         Ok(retry)
+    }
+
+    fn decode_streaming(&self, samples: &[f32], language: Option<&str>) -> Result<Decoded> {
+        let recognizer = self.online.as_ref().expect("streaming recognizer");
+        let stream = recognizer.create_stream();
+        let language = language
+            .filter(|code| self.model.supports_language(code))
+            .unwrap_or("auto");
+        stream.set_option("language", language);
+        stream.accept_waveform(16_000, samples);
+        stream.input_finished();
+        while recognizer.is_ready(&stream) {
+            recognizer.decode(&stream);
+        }
+        let result = recognizer
+            .get_result(&stream)
+            .ok_or_else(|| anyhow!("{} returned no result", self.model.display_name))?;
+        Ok(Decoded {
+            text: result.text,
+            tokens: result.tokens,
+            timestamps: result.timestamps.unwrap_or_default(),
+        })
     }
 
     fn decode_once(

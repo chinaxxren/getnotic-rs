@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import AVFoundation
 import CoreGraphics
 import ScreenCaptureKit
 import Network
@@ -570,6 +571,27 @@ public func getnotic_macos_request_notifications() {
 @_cdecl("getnotic_macos_system_audio_access_granted")
 public func getnotic_macos_system_audio_access_granted() -> Bool {
     CGPreflightScreenCaptureAccess()
+}
+
+/// 0 = not determined, 1 = authorized, 2 = denied/restricted.
+@_cdecl("getnotic_macos_microphone_access_state")
+public func getnotic_macos_microphone_access_state() -> Int32 {
+    switch AVCaptureDevice.authorizationStatus(for: .audio) {
+    case .notDetermined: return 0
+    case .authorized: return 1
+    case .denied, .restricted: return 2
+    @unknown default: return 2
+    }
+}
+
+@_cdecl("getnotic_macos_request_microphone_access")
+public func getnotic_macos_request_microphone_access() {
+    AVCaptureDevice.requestAccess(for: .audio) { _ in }
+}
+
+@_cdecl("getnotic_macos_request_screen_capture_access")
+public func getnotic_macos_request_screen_capture_access() -> Bool {
+    CGRequestScreenCaptureAccess()
 }
 
 @_cdecl("getnotic_macos_free_string")

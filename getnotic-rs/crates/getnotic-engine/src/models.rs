@@ -296,21 +296,50 @@ impl Models {
                 getnotic_ai::download::download(&spec, cancel, &mut progress)
             }
             ModelRef::Speech(model) => {
-                let info = getnotic_speech::models::download_info(model);
-                let spec = getnotic_ai::download::DownloadSpec {
-                    url: info.url,
-                    sha256: info.sha256,
-                    size: info.size,
-                    dest: getnotic_speech::models::download_dest(&paths, model),
+                let parts = getnotic_speech::models::download_parts(model);
+                let total = if parts.is_empty() {
+                    model.archive.size
+                } else {
+                    parts.iter().map(|part| part.size).sum()
                 };
-                if let Some(parent) = spec.dest.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                getnotic_ai::download::download(&spec, cancel, &mut progress)?;
-                if info.archive {
-                    let target = getnotic_speech::models::model_dir(&paths, model);
-                    getnotic_ai::download::extract_archive(&spec.dest, &target)?;
-                    let _ = std::fs::remove_file(&spec.dest);
+                let mut completed = 0;
+                if parts.is_empty() {
+                    let info = getnotic_speech::models::download_info(model);
+                    let spec = getnotic_ai::download::DownloadSpec {
+                        url: info.url,
+                        sha256: info.sha256,
+                        size: info.size,
+                        dest: getnotic_speech::models::download_dest(&paths, model),
+                    };
+                    if let Some(parent) = spec.dest.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    getnotic_ai::download::download(&spec, cancel, &mut |done, _| {
+                        progress(done, total)
+                    })?;
+                    if info.archive {
+                        let target = getnotic_speech::models::model_dir(&paths, model);
+                        getnotic_ai::download::extract_archive(&spec.dest, &target)?;
+                        let _ = std::fs::remove_file(&spec.dest);
+                    }
+                } else {
+                    for part in parts {
+                        let dest = getnotic_speech::models::download_part_dest(&paths, model, part);
+                        let spec = getnotic_ai::download::DownloadSpec {
+                            url: part.url.to_string(),
+                            sha256: part.sha256.to_string(),
+                            size: part.size,
+                            dest,
+                        };
+                        if let Some(parent) = spec.dest.parent() {
+                            std::fs::create_dir_all(parent)?;
+                        }
+                        let base = completed;
+                        getnotic_ai::download::download(&spec, cancel, &mut |done, _| {
+                            progress(base + done, total)
+                        })?;
+                        completed += part.size;
+                    }
                 }
                 getnotic_speech::models::finish_install(&paths, model)
             }

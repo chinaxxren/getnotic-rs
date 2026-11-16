@@ -23,6 +23,10 @@ unsafe extern "C" {
         output: *mut f32,
         capacity: usize,
     ) -> usize;
+    fn getnotic_macos_microphone_access_state() -> i32;
+    fn getnotic_macos_request_microphone_access();
+    fn getnotic_macos_request_screen_capture_access() -> bool;
+    fn getnotic_macos_system_audio_access_granted() -> bool;
     fn getnotic_macos_menu_bar_start(icon_png: *const u8, length: usize) -> bool;
     fn getnotic_macos_menu_bar_stop();
     fn getnotic_macos_menu_bar_recording(recording: bool);
@@ -56,6 +60,22 @@ pub(crate) fn input_monitoring_granted() -> bool {
 }
 pub(crate) fn request_input_monitoring() -> bool {
     unsafe { getnotic_macos_request_input_monitoring() }
+}
+
+pub(crate) fn microphone_access_state() -> i32 {
+    unsafe { getnotic_macos_microphone_access_state() }
+}
+
+pub(crate) fn request_microphone_access() {
+    unsafe { getnotic_macos_request_microphone_access() }
+}
+
+pub(crate) fn request_screen_capture_access() -> bool {
+    unsafe { getnotic_macos_request_screen_capture_access() }
+}
+
+pub(crate) fn system_audio_access_granted() -> bool {
+    unsafe { getnotic_macos_system_audio_access_granted() }
 }
 pub(crate) fn ax_selection_json() -> Option<String> {
     unsafe { take_string(getnotic_macos_ax_selection_json()) }

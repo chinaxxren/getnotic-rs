@@ -27,6 +27,9 @@ const TEXT: &[(&str, &str)] = &[
     ("Input.Select All", "Select All"),
     ("Input.Go to Definition", "Go to Definition"),
     ("Input.Show Code Actions", "Show Code Actions"),
+    ("Input.Show Password", "Show password"),
+    ("Input.Hide Password", "Hide password"),
+    ("Input.Clear", "Clear"),
 ];
 
 struct ComponentTranslations;

@@ -7,6 +7,7 @@
 //! window-information extension).
 
 pub mod autostart;
+pub mod browser_profile;
 pub mod insert;
 pub mod instance;
 #[cfg(target_os = "macos")]

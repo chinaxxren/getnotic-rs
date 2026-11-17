@@ -4,7 +4,7 @@
 use getnotic_core::Settings;
 use getnotic_core::settings::AppTheme;
 
-use crate::state::SettingsCategory::{self, AudioNotes, General, Meetings, Models, Privacy};
+use crate::state::SettingsCategory::{self, General, Meetings, Models, Privacy};
 
 pub struct Entry {
     pub id: &'static str,
@@ -193,20 +193,6 @@ pub const ENTRIES: &[Entry] = &[
         },
     },
     Entry {
-        id: "settings.officialNotesEnabled",
-        title: "Official notes",
-        category: AudioNotes,
-        aliases: "audio notes sidebar visibility official hide show",
-        value: |s| on_off(s.official_notes_enabled),
-    },
-    Entry {
-        id: "settings.localNotesEnabled",
-        title: "Local notes",
-        category: AudioNotes,
-        aliases: "audio notes sidebar visibility local hide show",
-        value: |s| on_off(s.local_notes_enabled),
-    },
-    Entry {
         id: "settings.llamaBackend",
         title: "llama.cpp",
         category: Models,
@@ -280,7 +266,6 @@ fn category_key(category: SettingsCategory) -> &'static str {
         General => "General",
         Meetings => "Meetings",
         Models => "Models",
-        AudioNotes => "Audio notes",
         Privacy => "Privacy & Data",
     }
 }

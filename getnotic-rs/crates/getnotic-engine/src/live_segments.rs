@@ -21,6 +21,8 @@ pub struct LiveMessage {
     pub utterance_id: Option<String>,
     /// The message's wall-clock `timestamp` (ms), to pair translations by time.
     pub timestamp: Option<f64>,
+    /// A final with the same utterance id replaces its provisional text completely.
+    pub is_final: bool,
 }
 
 /// Translations further than this from every segment of the speaker are
@@ -38,6 +40,7 @@ pub struct LiveSegment {
     pub settled: String,
     pub pending: String,
     pub translation: String,
+    pub translation_language: String,
     pub translation_pending: String,
     pub completed: bool,
 }
@@ -89,6 +92,9 @@ pub fn apply(segments: &mut Vec<LiveSegment>, message: &LiveMessage) -> bool {
             return false;
         };
         let segment = &mut segments[index];
+        if !message.language.trim().is_empty() {
+            segment.translation_language = message.language.clone();
+        }
         if !text.is_empty() {
             segment.translation = append(&segment.translation, text, &message.language);
         }
@@ -143,7 +149,17 @@ pub fn apply(segments: &mut Vec<LiveSegment>, message: &LiveMessage) -> bool {
             }
             if !text.is_empty() {
                 last.settled = append(&last.settled, text, &last.language);
-                last.pending = remove_overlap(&last.pending, text);
+                last.pending = if message.is_final
+                    && temp.is_empty()
+                    && message
+                        .utterance_id
+                        .as_ref()
+                        .is_some_and(|id| last.utterance_ids.contains(id))
+                {
+                    String::new()
+                } else {
+                    remove_overlap(&last.pending, text)
+                };
             }
             if !language.is_empty() {
                 last.language = language;

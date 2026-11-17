@@ -12,6 +12,8 @@ pub enum Command {
         audio_source: AudioSource,
     },
     StopRecording,
+    /// Wake already-persisted background work without allowing model downloads.
+    ResumeProcessing(Uuid),
     /// Retry or redo processing. User-initiated jobs may download missing models.
     ProcessMeeting {
         meeting_id: Uuid,

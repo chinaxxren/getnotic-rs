@@ -1,21 +1,19 @@
-//! Sheets of the meeting workspace: delete confirmation, action correction,
-//! naming a speaker, merging meetings and undoing a merge.
+//! Sheets of the meeting workspace: deletion, merging, and processing.
 
 use crate::i18n::h_flex;
-use getnotic_core::{Meeting, Transcript};
+use getnotic_core::Meeting;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputState};
 
 use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Window, div, px,
+    SharedString, Styled as _, Subscription, Window, div, px,
 };
 use uuid::Uuid;
 
-use super::model::ReviewSpeaker;
-use crate::state::{AppData, AppEvent, MeetingTab};
+use crate::state::{AppData, AppEvent, MeetingTab, ProcessingStage};
 use crate::theme::{LbThemeExt as _, ty};
 
 /// "Delete N meeting(s)?" with the macOS wording.
@@ -82,177 +80,6 @@ pub(crate) fn confirm_delete(
                     ),
             )
     });
-}
-
-// --------------------------------------------------------- name speaker
-
-pub(crate) struct NameSpeakerSheet {
-    data: Entity<AppData>,
-    meeting: Meeting,
-    transcript: Transcript,
-    speaker: ReviewSpeaker,
-    name: Entity<InputState>,
-    error: Option<SharedString>,
-}
-
-impl NameSpeakerSheet {
-    pub(crate) fn open(
-        data: Entity<AppData>,
-        meeting: Meeting,
-        transcript: Transcript,
-        speaker: ReviewSpeaker,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let current = transcript
-            .speaker_aliases
-            .get(&speaker.key)
-            .cloned()
-            .unwrap_or_default();
-        let sheet = cx.new(|cx| {
-            let name = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(crate::i18n::placeholder("Name this speaker", window, cx))
-                    .default_value(current)
-            });
-            cx.subscribe_in(
-                &name,
-                window,
-                |this: &mut Self, input, event: &InputEvent, window, cx| {
-                    if let InputEvent::PressEnter { .. } = event {
-                        let name = input.read(cx).value().to_string();
-                        if !name.trim().is_empty() {
-                            this.save(Some(name), window, cx);
-                        }
-                    }
-                },
-            )
-            .detach();
-            Self {
-                data,
-                meeting,
-                transcript,
-                speaker,
-                name,
-                error: None,
-            }
-        });
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog.w(px(560.)).close_button(false).child(sheet.clone())
-        });
-    }
-
-    fn save(&mut self, alias: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let mut transcript = self.transcript.clone();
-        match alias.filter(|a| !a.trim().is_empty()) {
-            Some(alias) => {
-                transcript
-                    .speaker_aliases
-                    .insert(self.speaker.key.clone(), alias.trim().to_string());
-            }
-            None => {
-                transcript.speaker_aliases.remove(&self.speaker.key);
-            }
-        }
-        let library = self.data.read(cx).library.clone();
-        let meeting = self.meeting.clone();
-        let data = self.data.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { library.save_transcript(&meeting, &transcript) })
-                .await;
-            let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(()) => {
-                    data.update(cx, |data, cx| data.mark_library_changed(cx));
-                    window.close_dialog(cx);
-                }
-                Err(err) => {
-                    this.error = Some(
-                        getnotic_i18n::format(
-                            "The name could not be saved. {err}",
-                            &[("err", format!("{:#}", err))],
-                        )
-                        .into(),
-                    );
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-}
-
-impl Render for NameSpeakerSheet {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let lb = cx.lb().clone();
-        v_flex()
-            .gap(px(14.))
-            .child(div().text_size(ty::QUESTION).font_weight(FontWeight::BOLD).text_color(lb.text).child(crate::ui::text::paragraph(getnotic_i18n::tr("Name Speaker"))))
-            .child(match &self.speaker.sample {
-                Some((start, text)) => v_flex()
-                    .gap(px(4.))
-                    .p(px(12.))
-                    .rounded(px(10.))
-                    .bg(lb.group_fill)
-                    .border_1()
-                    .border_color(lb.group_stroke)
-                    .child(div().text_size(ty::BODY).text_color(lb.text).child(format!("“{text}”")))
-                    .child(
-                        div()
-                            .text_size(ty::CAPTION)
-                            .text_color(lb.text_secondary)
-                            .child(getnotic_core::time::stamp(*start)),
-                    )
-                    .into_any_element(),
-                None => div()
-                    .text_size(ty::SECONDARY)
-                    .text_color(lb.text_secondary)
-                    .child(crate::ui::text::paragraph(getnotic_i18n::tr("No clear voice excerpt available. Check the transcript before confirming this speaker.")))
-                    .into_any_element(),
-            })
-            .child(
-                v_flex()
-                    .gap(px(6.))
-                    .child(div().text_size(ty::SECONDARY).text_color(lb.text_secondary).child(crate::ui::text::paragraph(getnotic_i18n::tr("Name"))))
-                    .child(Input::new(&self.name)),
-            )
-            .child(
-                h_flex()
-                    .gap(px(6.))
-                    .items_start()
-                    .child(crate::ui::icon(crate::ui::Ico::ShieldCheck, px(14.), lb.accent_text))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(ty::CAPTION)
-                            .text_color(lb.text_secondary)
-                            .child(crate::ui::text::paragraph(getnotic_i18n::tr("Names are saved with this meeting."))),
-                    ),
-            )
-            .when_some(self.error.clone(), |this, error| {
-                this.child(div().text_size(ty::SECONDARY).text_color(lb.attention_text).child(error))
-            })
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("speaker-unidentified")
-                            .ghost()
-                            .label(getnotic_i18n::tr("Leave Unidentified"))
-                            .on_click(cx.listener(|this, _, window, cx| this.save(None, window, cx))),
-                    )
-                    .child(div().flex_1())
-                    .child(crate::ui::controls::bordered("speaker-cancel", getnotic_i18n::tr("Cancel")).on_click(|_, window, cx| {
-                        window.close_dialog(cx);
-                    }))
-                    .child(
-                        Button::new("speaker-save").primary().label(getnotic_i18n::tr("Save")).on_click(cx.listener(|this, _, window, cx| {
-                            let name = this.name.read(cx).value().to_string();
-                            this.save(Some(name), window, cx)
-                        })),
-                    ),
-            )
-    }
 }
 
 // ---------------------------------------------------------------- merge
@@ -639,4 +466,177 @@ pub(crate) fn confirm_undo_merge(
                     ),
             )
     });
+}
+
+pub(super) struct TranscriptionProgress {
+    data: Entity<AppData>,
+    meeting_id: Uuid,
+    _subscription: Subscription,
+}
+
+impl TranscriptionProgress {
+    pub(super) fn open(data: Entity<AppData>, meeting_id: Uuid, window: &mut Window, cx: &mut App) {
+        data.update(cx, |data, cx| {
+            if !data.is_processing(meeting_id) {
+                data.processing.insert(meeting_id, ProcessingStage::Queued);
+                data.request(
+                    AppEvent::ProcessMeeting {
+                        meeting_id,
+                        transcribe: true,
+                        summarize: false,
+                    },
+                    cx,
+                );
+                cx.notify();
+            }
+        });
+        let sheet = cx.new(|cx| {
+            let subscription = cx.observe_in(&data, window, |this: &mut Self, _, window, cx| {
+                if !this.data.read(cx).processing.contains_key(&this.meeting_id) {
+                    window.close_dialog(cx);
+                }
+                cx.notify();
+            });
+            Self {
+                data,
+                meeting_id,
+                _subscription: subscription,
+            }
+        });
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .w(px(420.))
+                .title(getnotic_i18n::tr("Retranscribe"))
+                .overlay_closable(false)
+                .child(sheet.clone())
+        });
+    }
+}
+
+impl Render for TranscriptionProgress {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let lb = cx.lb().clone();
+        let data = self.data.read(cx);
+        let stage = data
+            .processing
+            .get(&self.meeting_id)
+            .cloned()
+            .unwrap_or(ProcessingStage::Queued);
+        let active = !matches!(
+            stage,
+            ProcessingStage::Failed(_) | ProcessingStage::WaitingForModels
+        );
+        let waiting_for_recording = active && data.recording.is_active();
+        let background_id = format!("meeting:{}", self.meeting_id);
+        let progress = transcription_percentage(
+            &stage,
+            data.background
+                .iter()
+                .find(|item| item.id.as_ref() == background_id)
+                .and_then(|item| item.progress),
+        );
+        let label = if waiting_for_recording {
+            getnotic_i18n::tr(
+                "Recording takes priority. Retranscription will continue when recording ends.",
+            )
+            .to_string()
+        } else if matches!(stage, ProcessingStage::PreparingModel(_)) {
+            getnotic_i18n::tr("Preparing speech model").to_string()
+        } else {
+            super::detail::stage_label(&stage)
+        };
+        v_flex()
+            .w_full()
+            .gap(px(16.))
+            .child(
+                h_flex()
+                    .gap(px(10.))
+                    .items_center()
+                    .when(active, |this| {
+                        this.child(gpui_kit::component::spinner::Spinner::new().small())
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(ty::BODY)
+                            .text_color(if matches!(stage, ProcessingStage::Failed(_)) {
+                                lb.attention_text
+                            } else {
+                                lb.text
+                            })
+                            .child(label),
+                    )
+                    .when_some(progress, |this, value| {
+                        this.child(
+                            div()
+                                .text_size(ty::SECONDARY)
+                                .text_color(lb.text_secondary)
+                                .child(format!("{value:.0}%")),
+                        )
+                    }),
+            )
+            .when(active, |this| {
+                this.child(
+                    gpui_kit::component::progress::Progress::new("retranscription-progress")
+                        .loading(progress.is_none())
+                        .when_some(progress, |bar, value| bar.value(value)),
+                )
+            })
+            .child(
+                div()
+                    .text_size(ty::SECONDARY)
+                    .text_color(lb.text_secondary)
+                    .child(getnotic_i18n::tr(
+                        "Closing this dialog does not stop the background task.",
+                    )),
+            )
+            .child(
+                h_flex().justify_end().child(
+                    crate::ui::controls::bordered(
+                        "retranscription-close",
+                        getnotic_i18n::tr("Close"),
+                    )
+                    .on_click(|_, window, cx| window.close_dialog(cx)),
+                ),
+            )
+    }
+}
+
+fn transcription_percentage(stage: &ProcessingStage, fraction: Option<f32>) -> Option<f32> {
+    if !matches!(stage, ProcessingStage::Transcribing) {
+        return None;
+    }
+    fraction
+        .filter(|value| value.is_finite())
+        .map(|value| value.clamp(0., 1.) * 100.)
+}
+
+#[cfg(test)]
+mod transcription_progress_tests {
+    use super::*;
+
+    #[test]
+    fn progress_uses_real_transcription_fraction_without_stale_or_invalid_values() {
+        assert_eq!(
+            transcription_percentage(&ProcessingStage::Transcribing, Some(0.25)),
+            Some(25.)
+        );
+        assert_eq!(
+            transcription_percentage(&ProcessingStage::Queued, Some(0.9)),
+            None
+        );
+        assert_eq!(
+            transcription_percentage(&ProcessingStage::Transcribing, None),
+            None
+        );
+        assert_eq!(
+            transcription_percentage(&ProcessingStage::Transcribing, Some(f32::NAN)),
+            None
+        );
+        assert_eq!(
+            transcription_percentage(&ProcessingStage::Transcribing, Some(2.)),
+            Some(100.)
+        );
+    }
 }

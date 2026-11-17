@@ -120,6 +120,38 @@ pub struct RecordingResult {
 }
 
 impl RecordingResult {
+    fn normalize_tracks(&mut self, dir: &Path) {
+        if let (Some(mic), Some(system)) = (self.mic.clone(), self.system.clone()) {
+            match merge_tracks_to_single(&mic, &system) {
+                Ok(()) => {
+                    self.mic = Some(mic);
+                    self.system = None;
+                    self.mic_seconds = self.mic_seconds.max(self.system_seconds);
+                    self.system_seconds = 0.0;
+                    self.has_system_audio = false;
+                }
+                Err(error) => {
+                    self.mic = Some(mic);
+                    self.system = Some(system);
+                    self.warnings
+                        .push(format!("Could not merge audio tracks: {error:#}"));
+                }
+            }
+        } else if self.mic.is_none() {
+            if let Some(system) = self.system.take() {
+                let mic = dir.join(MIC_FILE);
+                if std::fs::rename(&system, &mic).is_ok() {
+                    self.mic = Some(mic);
+                    self.mic_seconds = self.system_seconds;
+                    self.system_seconds = 0.0;
+                } else {
+                    self.system = Some(system);
+                }
+            }
+        }
+        self.has_system_audio = self.system.is_some();
+    }
+
     /// The longer track (`meeting.recordedDuration`).
     pub fn duration_seconds(&self) -> f64 {
         self.mic_seconds.max(self.system_seconds)
@@ -422,35 +454,7 @@ impl Recorder {
                 }
             }
         }
-        if let (Some(mic), Some(system)) = (result.mic.take(), result.system.take()) {
-            match merge_tracks_to_single(&mic, &system) {
-                Ok(()) => {
-                    result.mic = Some(mic);
-                    result.mic_seconds = result.mic_seconds.max(result.system_seconds);
-                    result.system_seconds = 0.0;
-                    result.has_system_audio = false;
-                }
-                Err(error) => {
-                    result.mic = Some(mic);
-                    result.system = Some(system);
-                    result
-                        .warnings
-                        .push(format!("Could not merge audio tracks: {error:#}"));
-                }
-            }
-        } else if result.mic.is_none() {
-            if let Some(system) = result.system.take() {
-                let mic = self.dir.join(MIC_FILE);
-                if std::fs::rename(&system, &mic).is_ok() {
-                    result.mic = Some(mic);
-                    result.mic_seconds = result.system_seconds;
-                    result.system_seconds = 0.0;
-                } else {
-                    result.system = Some(system);
-                }
-            }
-        }
-        result.has_system_audio = result.system.is_some();
+        result.normalize_tracks(&self.dir);
         result.warnings.extend(self.warnings.lock().clone());
         for (name, state) in [
             ("mic", self.capture_microphone.then_some(&self.mic_state)),
@@ -1043,6 +1047,35 @@ fn run_control(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finalizing_tracks_keeps_single_sources_and_merges_both() {
+        for (mic, system) in [(true, false), (false, true), (true, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mic_path = dir.path().join(MIC_FILE);
+            let system_path = dir.path().join(SYSTEM_FILE);
+            for (enabled, path) in [(mic, &mic_path), (system, &system_path)] {
+                if enabled {
+                    crate::write_wav_16k(path, &vec![0.25; 1600]).unwrap();
+                }
+            }
+            let mut result = RecordingResult {
+                mic: mic.then(|| mic_path.clone()),
+                system: system.then(|| system_path.clone()),
+                mic_seconds: if mic { 0.1 } else { 0.0 },
+                system_seconds: if system { 0.1 } else { 0.0 },
+                ..Default::default()
+            };
+            result.normalize_tracks(dir.path());
+            assert_eq!(result.mic.as_ref(), Some(&mic_path));
+            assert!(result.system.is_none());
+            assert!(!result.has_system_audio);
+            assert!(result.warnings.is_empty());
+            assert!(mic_path.is_file());
+            assert!(!system_path.exists());
+            assert!((result.duration_seconds() - 0.1).abs() < 0.001);
+        }
+    }
 
     #[test]
     fn reports_realtime_output_queue_overflow() {

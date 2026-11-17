@@ -1,4 +1,4 @@
-//! Client for the getnotic real-time transcription WebSocket.
+//! Shared client for official and Rust loopback real-time transcription endpoints.
 //!
 //! The protocol is deliberately kept independent of the recorder so every
 //! desktop target can use the same authenticated transport.
@@ -427,6 +427,16 @@ impl GetNoticSession {
             _ => bail!("unsupported GetNotic WebSocket transport"),
         }
         .context("setting GetNotic read timeout")
+    }
+
+    /// Bound each audio write so a stalled endpoint cannot hang recording stop.
+    pub fn set_write_timeout(&mut self, timeout: Duration) -> Result<()> {
+        match self.socket.get_mut() {
+            MaybeTlsStream::Plain(stream) => stream.set_write_timeout(Some(timeout)),
+            MaybeTlsStream::NativeTls(stream) => stream.get_ref().set_write_timeout(Some(timeout)),
+            _ => bail!("unsupported WebSocket transport"),
+        }
+        .context("setting transcription write timeout")
     }
 
     /// Connects with bounded exponential backoff for transient network loss.

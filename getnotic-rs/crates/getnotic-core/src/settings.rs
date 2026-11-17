@@ -80,11 +80,6 @@ pub struct Settings {
     pub check_for_updates: bool,
     pub onboarding_completed: bool,
     pub getting_started_dismissed: bool,
-    /// Which meeting libraries are exposed in the audio-notes navigation.
-    #[serde(default = "default_official_notes_enabled")]
-    pub official_notes_enabled: bool,
-    pub local_notes_enabled: bool,
-
     // Meetings
     pub stop_debounce_seconds: f64,
     pub record_system_audio: bool,
@@ -169,10 +164,6 @@ pub struct Settings {
     pub llama_backend: String,
 }
 
-fn default_official_notes_enabled() -> bool {
-    true
-}
-
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -183,14 +174,12 @@ impl Default for Settings {
             check_for_updates: true,
             onboarding_completed: false,
             getting_started_dismissed: false,
-            official_notes_enabled: true,
-            local_notes_enabled: false,
 
             stop_debounce_seconds: 15.0,
             record_system_audio: false,
             microphone_device: String::new(),
             auto_transcribe: true,
-            keep_recorded_audio: false,
+            keep_recorded_audio: true,
             auto_summarize: true,
             note_template: NoteTemplate::Meeting,
             summary_language: "match".into(),
@@ -255,24 +244,23 @@ impl Settings {
         let Ok(bytes) = std::fs::read(path) else {
             return Self::default();
         };
-        let had_legacy_text_size = serde_json::from_slice::<serde_json::Value>(&bytes)
+        let had_removed_settings = serde_json::from_slice::<serde_json::Value>(&bytes)
             .ok()
             .and_then(|value| {
-                value
-                    .as_object()
-                    .map(|object| object.contains_key("textSize"))
+                value.as_object().map(|object| {
+                    ["textSize", "officialNotesEnabled", "localNotesEnabled"]
+                        .iter()
+                        .any(|key| object.contains_key(*key))
+                })
             })
             .unwrap_or(false);
-        let mut settings = match serde_json::from_slice::<Settings>(&bytes) {
+        let settings = match serde_json::from_slice::<Settings>(&bytes) {
             Ok(settings) => settings,
             Err(_) => Self::load_field_by_field(&bytes),
         };
-        if !settings.official_notes_enabled && !settings.local_notes_enabled {
-            settings.official_notes_enabled = true;
-        }
-        if had_legacy_text_size {
+        if had_removed_settings {
             if let Err(error) = settings.save(path) {
-                log::warn!("settings.json: could not remove legacy textSize: {error}");
+                log::warn!("settings.json: could not remove obsolete settings: {error}");
             }
         }
         settings
@@ -626,6 +614,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn removed_note_visibility_settings_are_deleted_without_changing_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut stored = serde_json::to_value(Settings::default()).unwrap();
+        stored["officialNotesEnabled"] = false.into();
+        stored["localNotesEnabled"] = false.into();
+        std::fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
+        let settings = Settings::load(&path);
+        assert_eq!(settings, Settings::default());
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert!(saved.get("officialNotesEnabled").is_none());
+        assert!(saved.get("localNotesEnabled").is_none());
+    }
+
+    #[test]
+    fn recorded_audio_is_kept_by_default_but_explicit_opt_out_is_preserved() {
+        assert!(Settings::default().keep_recorded_audio);
+        assert!(
+            serde_json::from_str::<Settings>("{}")
+                .unwrap()
+                .keep_recorded_audio
+        );
+        assert!(
+            !serde_json::from_str::<Settings>(r#"{"keepRecordedAudio":false}"#)
+                .unwrap()
+                .keep_recorded_audio
+        );
+    }
+
+    #[test]
     fn defaults_round_trip() {
         let json = serde_json::to_string(&Settings::default()).unwrap();
         let back: Settings = serde_json::from_str(&json).unwrap();
@@ -698,7 +717,6 @@ mod tests {
 
     #[test]
     fn plan_approval_is_its_own_entry() {
-        let mut settings = Settings::default();
         for plan in SubscriptionPlan::ALL {
             assert_eq!(SubscriptionPlan::for_backend(plan.backend()), Some(plan));
         }
@@ -736,41 +754,6 @@ mod tests {
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert!(saved.get("textSize").is_none());
-    }
-
-    #[test]
-    fn official_notes_are_enabled_by_default_and_local_notes_are_opt_in() {
-        let settings = Settings::default();
-        assert!(settings.official_notes_enabled);
-        assert!(!settings.local_notes_enabled);
-
-        let value = serde_json::to_value(settings).unwrap();
-        assert_eq!(value["officialNotesEnabled"], true);
-        assert_eq!(value["localNotesEnabled"], false);
-
-        let mut old_settings = value;
-        old_settings
-            .as_object_mut()
-            .unwrap()
-            .remove("officialNotesEnabled");
-        old_settings
-            .as_object_mut()
-            .unwrap()
-            .remove("localNotesEnabled");
-        let restored: Settings = serde_json::from_value(old_settings).unwrap();
-        assert!(restored.official_notes_enabled);
-        assert!(!restored.local_notes_enabled);
-
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("settings.json");
-        std::fs::write(
-            &path,
-            r#"{"officialNotesEnabled":false,"localNotesEnabled":false}"#,
-        )
-        .unwrap();
-        let recovered = Settings::load(&path);
-        assert!(recovered.official_notes_enabled);
-        assert!(!recovered.local_notes_enabled);
     }
 
     #[test]

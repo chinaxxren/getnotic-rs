@@ -4,7 +4,7 @@
 
 use chrono::Local;
 use getnotic_core::Meeting;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
@@ -32,7 +32,13 @@ impl MeetingsPage {
     pub(super) fn history_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
         let e = echo::echo(cx);
         let data = self.data.clone();
-        let hover = e.primary_hover;
+        let live_data = self.data.clone();
+        let local = self.list_kind == MeetingListKind::Local;
+        let action_label = getnotic_i18n::tr(if local {
+            "Link Download"
+        } else {
+            "Upload File"
+        });
         h_flex()
             .gap(px(12.))
             .items_center()
@@ -43,33 +49,91 @@ impl MeetingsPage {
                     .cleanable(true),
             )
             .child(
-                h_flex()
-                    .id("meeting-upload-file")
-                    .gap(px(6.))
-                    .items_center()
+                Button::new(if local {
+                    "meeting-link-download"
+                } else {
+                    "meeting-upload-file"
+                })
+                .custom(
+                    ButtonCustomVariant::new(cx)
+                        .color(e.primary)
+                        .foreground(e.primary_text)
+                        .hover(e.primary_hover)
+                        .active(e.primary_hover),
+                )
+                .small()
+                .h(metric::CONTROL_HEIGHT)
+                .px(px(14.))
+                .py(px(0.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(e.border)
+                .accessibility_label(action_label)
+                .child(
+                    h_flex()
+                        .h_full()
+                        .gap(px(6.))
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(ui::icon(
+                            if local {
+                                Ico::Download
+                            } else {
+                                Ico::CloudUpload
+                            },
+                            px(14.),
+                            e.primary_text,
+                        ))
+                        .child(div().text_center().child(action_label)),
+                )
+                .on_click(move |_, window, cx| {
+                    if local {
+                        super::link_download::open(data.clone(), window, cx);
+                    } else {
+                        super::list::choose_recordings(data.clone(), window, cx);
+                    }
+                }),
+            )
+            .child(
+                Button::new("meeting-live-transcription")
+                    .outline()
+                    .small()
                     .h(metric::CONTROL_HEIGHT)
-                    .px(px(14.))
-                    .py(px(6.))
                     .rounded(px(8.))
-                    .border_1()
-                    .border_color(e.border)
-                    .bg(e.primary)
-                    .text_color(e.primary_text)
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(hover))
-                    .child(ui::icon(Ico::CloudUpload, px(14.), e.primary_text))
-                    .child(getnotic_i18n::tr("Upload File"))
-                    .on_click(move |_, window, cx| {
-                        super::list::choose_recordings(data.clone(), window, cx)
+                    .icon(ui::violet_icon(Ico::Radio))
+                    .label(getnotic_i18n::tr("Live transcription"))
+                    .tooltip(getnotic_i18n::tr(if local {
+                        "Local notes"
+                    } else {
+                        "Official notes"
+                    }))
+                    .on_click(move |_, _, cx| {
+                        live_data.update(cx, |data, cx| {
+                            data.open_live_transcription(
+                                if local {
+                                    getnotic_core::settings::ModelSource::Local
+                                } else {
+                                    getnotic_core::settings::ModelSource::Official
+                                },
+                                cx,
+                            );
+                        });
                     }),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(e.secondary)
+                    .child(getnotic_i18n::tr(if local { "Local" } else { "Official" })),
             )
             .child(echo::utilities(&self.data, false, cx))
             .into_any_element()
     }
 
-    /// The selected model source decides whether this list comes from the
+    /// The selected note library decides whether this list comes from the
     /// official server or the local library.
     fn history_meetings(&self) -> Vec<Meeting> {
         if self.list_kind == MeetingListKind::Official {
@@ -195,8 +259,12 @@ impl MeetingsPage {
                                         .small()
                                         .label(getnotic_i18n::tr("Start live transcription"))
                                         .on_click(move |_, _, cx| {
-                                            start_data
-                                                .update(cx, |data, cx| data.toggle_recording(cx))
+                                            start_data.update(cx, |data, cx| {
+                                                data.open_live_transcription(
+                                                    getnotic_core::settings::ModelSource::Local,
+                                                    cx,
+                                                )
+                                            })
                                         }),
                                 ),
                             )
@@ -313,12 +381,16 @@ impl MeetingsPage {
 
         let drop_target = e.accent;
         let drop_data = self.data.clone();
+        let official_drop = self.list_kind == MeetingListKind::Official;
         v_flex()
             .id("meetings-history")
             .size_full()
             .bg(e.page)
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_target.opacity(0.06)))
             .on_drop(move |paths: &ExternalPaths, _, cx| {
+                if !official_drop {
+                    return;
+                }
                 let files: Vec<_> = paths
                     .paths()
                     .iter()

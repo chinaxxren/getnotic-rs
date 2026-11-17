@@ -7,6 +7,7 @@ mod detail;
 mod detail_echo;
 pub(crate) mod dialogs;
 mod history;
+mod link_download;
 pub(crate) mod list;
 mod live;
 mod manual_summary;
@@ -22,8 +23,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use crate::i18n::h_flex;
+use getnotic_core::Meeting;
 use getnotic_core::settings::ModelSource;
-use getnotic_core::{Meeting, Settings};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -51,7 +52,6 @@ fn tab_index(tab: MeetingTab) -> usize {
         MeetingTab::ManualNotes => 3,
         MeetingTab::Summary => 4,
         MeetingTab::Notes => 5,
-        MeetingTab::Review => 2,
     }
 }
 
@@ -141,9 +141,6 @@ pub struct MeetingsPage {
     /// Transcript moment to highlight and reveal (evidence, find).
     focus_at: Option<f64>,
     pending_reveal: bool,
-    recap_expanded: bool,
-    full_notes_expanded: bool,
-    speakers_expanded: bool,
     transcript_state: ListState,
     find: FindBar,
     detail_scroll: ScrollHandle,
@@ -279,9 +276,6 @@ impl MeetingsPage {
             tab_ix: tab_index(MeetingTab::Summary),
             focus_at: None,
             pending_reveal: false,
-            recap_expanded: false,
-            full_notes_expanded: false,
-            speakers_expanded: false,
             transcript_state: ListState::new(0, ListAlignment::Top, px(600.)),
             detail_scroll: ScrollHandle::new(),
             detail_title_visible: true,
@@ -355,10 +349,6 @@ impl MeetingsPage {
             .data
             .update(cx, |data, _| std::mem::take(&mut data.ask_ai_results));
         self.ask_ai.apply_results(ask_results, cx);
-        let settings = self.data.read(cx).settings.clone();
-        if let Some(kind) = available_note_kind(&settings, self.list_kind) {
-            self.set_list_kind(kind, cx);
-        }
         let model_source = self.data.read(cx).settings.model_source;
         if model_source != self.model_source {
             self.flush_notes(cx);
@@ -564,9 +554,6 @@ impl MeetingsPage {
         self.selected = Some(id);
         self.detail_title_visible = true;
         self.focus_at = None;
-        self.recap_expanded = false;
-        self.full_notes_expanded = false;
-        self.speakers_expanded = false;
         self.playhead = 0.;
         self.hover = None;
         self.doc_loading = true;
@@ -800,7 +787,7 @@ impl MeetingsPage {
     // ----------------------------------------------------------------- find
 
     pub(crate) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tab == MeetingTab::Review || self.shown_tab() > 4 {
+        if self.shown_tab() > 4 {
             return;
         }
         self.find.open = true;
@@ -1102,7 +1089,7 @@ impl MeetingsPage {
     }
 
     /// The highlighted detail tab: the one last picked, unless navigation
-    /// (a citation, Review Speakers) has moved to another tab since.
+    /// (for example, a citation) has moved to another tab since.
     fn shown_tab(&self) -> usize {
         let index = if tab_at(self.tab_ix) == self.tab {
             self.tab_ix
@@ -1139,20 +1126,6 @@ impl MeetingsPage {
     }
 }
 
-fn available_note_kind(settings: &Settings, current: MeetingListKind) -> Option<MeetingListKind> {
-    match current {
-        MeetingListKind::Official if settings.official_notes_enabled => {
-            Some(MeetingListKind::Official)
-        }
-        MeetingListKind::Official if settings.local_notes_enabled => Some(MeetingListKind::Local),
-        MeetingListKind::Local if settings.local_notes_enabled => Some(MeetingListKind::Local),
-        MeetingListKind::Local if settings.official_notes_enabled => {
-            Some(MeetingListKind::Official)
-        }
-        _ => None,
-    }
-}
-
 fn find_occurrences(text: &str, needle: &str) -> Vec<std::ops::Range<usize>> {
     if needle.is_empty() {
         return Vec::new();
@@ -1184,8 +1157,7 @@ fn find_occurrences(text: &str, needle: &str) -> Vec<std::ops::Range<usize>> {
 
 #[cfg(test)]
 mod find_tests {
-    use super::{MeetingListKind, available_note_kind, find_occurrences};
-    use getnotic_core::Settings;
+    use super::find_occurrences;
 
     #[test]
     fn maps_case_insensitive_matches_to_original_utf8_ranges() {
@@ -1195,23 +1167,6 @@ mod find_tests {
         );
         assert_eq!(find_occurrences("你好，会议记录", "会议"), [9..15]);
         assert_eq!(find_occurrences("İstanbul", "i"), [0..2]);
-    }
-
-    #[test]
-    fn switching_to_a_hidden_list_falls_back_to_the_enabled_source() {
-        let local_only = Settings {
-            official_notes_enabled: false,
-            local_notes_enabled: true,
-            ..Settings::default()
-        };
-        assert_eq!(
-            available_note_kind(&local_only, MeetingListKind::Official),
-            Some(MeetingListKind::Local)
-        );
-        assert_eq!(
-            available_note_kind(&Settings::default(), MeetingListKind::Local),
-            Some(MeetingListKind::Official)
-        );
     }
 }
 
@@ -1251,9 +1206,10 @@ impl Page for MeetingsPage {
         let return_to_ask = data.read(cx).return_to_ask;
         Some(
             Button::new("meeting-back")
-                .ghost()
+                .outline()
                 .icon(ui::icon(Ico::ArrowLeft, px(16.), cx.lb().text))
                 .tooltip(getnotic_i18n::tr("Back"))
+                .label(getnotic_i18n::tr("Back"))
                 .on_click(move |_, _, cx| {
                     data.update(cx, |data, cx| {
                         data.return_to_ask = false;
@@ -1306,7 +1262,7 @@ impl Page for MeetingsPage {
             official_meeting || self.doc.as_ref().is_some_and(|doc| doc.has_transcript());
         let summary_label = self.summary_menu_label();
         let summary_enabled = self.can_open_summary_dialog();
-        let searchable_tab = self.tab != MeetingTab::Review && self.shown_tab() <= 4;
+        let searchable_tab = self.shown_tab() <= 4;
         let has_exportable_tab = self.shown_tab() <= 4 && self.selected_tab_content().is_some();
         let summary_pdf_enabled = self.shown_tab() == 4
             && (matches!(self.official.summary, official::Load::Ready(_))
@@ -1441,9 +1397,19 @@ impl Page for MeetingsPage {
                             )
                         });
                         let menu = menu.when(!official_meeting, |menu| {
-                            menu.item(item(getnotic_i18n::tr("Retranscribe"), |this, _, cx| {
-                                this.process(true, false, cx)
-                            }))
+                            menu.item(item(
+                                getnotic_i18n::tr("Retranscribe"),
+                                |this, window, cx| {
+                                    if let Some(meeting_id) = this.selected {
+                                        dialogs::TranscriptionProgress::open(
+                                            this.data.clone(),
+                                            meeting_id,
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                },
+                            ))
                             .item(item(getnotic_i18n::tr("Resummarize"), |this, _, cx| {
                                 this.process(false, true, cx)
                             }))
@@ -1538,12 +1504,6 @@ impl Render for MeetingsPage {
                 }))
             })
     }
-}
-
-/// Speaker color by palette index.
-pub(crate) fn speaker_color(index: usize, cx: &App) -> gpui_kit::Hsla {
-    use crate::theme::LbThemeExt as _;
-    cx.lb().speaker(index)
 }
 
 pub(crate) fn status_text(status: &NotesStatus) -> SharedString {

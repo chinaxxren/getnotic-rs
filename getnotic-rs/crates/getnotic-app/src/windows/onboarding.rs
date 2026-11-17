@@ -417,6 +417,7 @@ impl Render for Onboarding {
                                     .child(
                                         Button::new("onboarding-back")
                                             .outline()
+                                            .icon(ui::icon(Ico::ArrowLeft, px(16.), lb.text))
                                             .label(getnotic_i18n::tr("Back"))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.step = 0;
@@ -453,8 +454,6 @@ fn apply_mode(settings: &mut getnotic_core::Settings, mode: getnotic_core::setti
     } else {
         getnotic_core::settings::ModelSource::Local
     };
-    settings.official_notes_enabled = official;
-    settings.local_notes_enabled = !official;
 }
 
 #[cfg(test)]
@@ -467,13 +466,9 @@ mod tests {
         let mut settings = getnotic_core::Settings::default();
         apply_mode(&mut settings, ModelSource::Local);
         assert_eq!(settings.model_source, ModelSource::Local);
-        assert!(settings.local_notes_enabled);
-        assert!(!settings.official_notes_enabled);
 
         apply_mode(&mut settings, ModelSource::Official);
         assert_eq!(settings.model_source, ModelSource::Official);
-        assert!(settings.official_notes_enabled);
-        assert!(!settings.local_notes_enabled);
     }
 }
 

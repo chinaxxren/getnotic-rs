@@ -28,9 +28,8 @@ use crate::process;
 
 mod cuda;
 
-/// The llama.cpp release every platform runs. macOS builds the same commit
-/// from its `v0.7.0` tag.
-pub const LLAMA_BUILD: &str = "b11669";
+/// Pinned upstream llama.cpp release used by the Rust app on every platform.
+pub const LLAMA_BUILD: &str = "b12441";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -94,16 +93,16 @@ const ASSETS: &[RuntimeAsset] = &[
     RuntimeAsset {
         backend: LlamaBackend::Vulkan,
         tag: "win-vulkan-x64",
-        name: "llama-b11669-bin-win-vulkan-x64.zip",
-        size: 32_182_350,
-        sha256: "2c07574e7bde71321cb785282b20cc821e951132149eeceeea32ddebdbf0598e",
+        name: "llama-b12441-bin-win-vulkan-x64.zip",
+        size: 38_302_070,
+        sha256: "34ce5580c5e9273afa2b639e8d914357a070f6b707b74ba27fca45a29ede26c4",
     },
     RuntimeAsset {
         backend: LlamaBackend::Cpu,
         tag: "win-cpu-x64",
-        name: "llama-b11669-bin-win-cpu-x64.zip",
-        size: 19_537_886,
-        sha256: "37b3efcf962847ca869745fd4ccf7f5e7e8dacfeff9fa3523b4ca8cdc66d632b",
+        name: "llama-b12441-bin-win-cpu-x64.zip",
+        size: 25_219_549,
+        sha256: "48b365abd69f386136b0967ba941a1d5df5b0ca695108270fbd7311c1a7b9cda",
     },
 ];
 
@@ -112,16 +111,16 @@ const ASSETS: &[RuntimeAsset] = &[
     RuntimeAsset {
         backend: LlamaBackend::Vulkan,
         tag: "win-vulkan-arm64",
-        name: "llama-b11669-bin-win-vulkan-arm64.zip",
-        size: 24_817_965,
-        sha256: "963d3b185362cadca3de643409f916a5ce95dd0f7fd8617ba9ee5d8833ac1ef3",
+        name: "llama-b12441-bin-win-vulkan-arm64.zip",
+        size: 26_215_609,
+        sha256: "78551a37123397812c6a7762449b5d0a240e8f828ae9bb5d87b54dd4c8aa2111",
     },
     RuntimeAsset {
         backend: LlamaBackend::Cpu,
         tag: "win-cpu-arm64",
-        name: "llama-b11669-bin-win-cpu-arm64.zip",
-        size: 12_442_177,
-        sha256: "9cff39ffed17edcd03a7d876073f74d7b48cd43a1e5eafdd59ee094185ad871b",
+        name: "llama-b12441-bin-win-cpu-arm64.zip",
+        size: 13_562_985,
+        sha256: "5cf8220b3e8c2e81fe523c70c1ea6cd3bbdd5e3eb717691139b63c02f46bc154",
     },
 ];
 
@@ -129,18 +128,18 @@ const ASSETS: &[RuntimeAsset] = &[
 const ASSETS: &[RuntimeAsset] = &[RuntimeAsset {
     backend: LlamaBackend::Cpu,
     tag: "macos-arm64",
-    name: "llama-b11669-bin-macos-arm64.tar.gz",
-    size: 12_191_582,
-    sha256: "dbed55493d72bc1ba2babc8770d669c2289b5bc4ee9fb2a4dfc158d45b7d13fd",
+    name: "llama-b12441-bin-macos-arm64.tar.gz",
+    size: 17_011_848,
+    sha256: "60cd8f23385a2f0548c4aed783472174f67c8ff2a1ba171b72a17223f9706d76",
 }];
 
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 const ASSETS: &[RuntimeAsset] = &[RuntimeAsset {
     backend: LlamaBackend::Cpu,
     tag: "macos-x64",
-    name: "llama-b11669-bin-macos-x64.tar.gz",
-    size: 11_677_404,
-    sha256: "cab28238d78158109b48deb27b05d50e0dcef56275d2e76da9ca8281526c7532",
+    name: "llama-b12441-bin-macos-x64.tar.gz",
+    size: 12_769_064,
+    sha256: "41d99e4a198b85ea74a8e1e3dacb5e4fca812f555e3e8373cd20c32af2bbb71f",
 }];
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -150,16 +149,16 @@ const ASSETS: &[RuntimeAsset] = &[
     RuntimeAsset {
         backend: LlamaBackend::Vulkan,
         tag: "ubuntu-vulkan-x64",
-        name: "llama-b11669-bin-ubuntu-vulkan-x64.tar.gz",
-        size: 30_497_889,
-        sha256: "e8709e5ba6c1b093dea7f3de57f4aba842f9a188fba6b465782d65d6fcfa4d9f",
+        name: "llama-b12441-bin-ubuntu-vulkan-x64.tar.gz",
+        size: 36_399_163,
+        sha256: "618cae7b201969bd446d5cf71ca97ef81df9954affe014f4f5a12ae4db1e183d",
     },
     RuntimeAsset {
         backend: LlamaBackend::Cpu,
         tag: "ubuntu-x64",
-        name: "llama-b11669-bin-ubuntu-x64.tar.gz",
-        size: 17_851_611,
-        sha256: "cf07c1c112d709bd67e522017471de57ed0ec8bea031d732c5422351c07f65ac",
+        name: "llama-b12441-bin-ubuntu-x64.tar.gz",
+        size: 23_466_897,
+        sha256: "d1643d2f847607982af309745e370eb99e372b24276e291e8629d01adc69f415",
     },
 ];
 
@@ -168,16 +167,16 @@ const ASSETS: &[RuntimeAsset] = &[
     RuntimeAsset {
         backend: LlamaBackend::Vulkan,
         tag: "ubuntu-vulkan-arm64",
-        name: "llama-b11669-bin-ubuntu-vulkan-arm64.tar.gz",
-        size: 24_187_561,
-        sha256: "d283522e479c0d532e3a04d715dd852ffb2d95925caa6d41ef2ba53a65e46a51",
+        name: "llama-b12441-bin-ubuntu-vulkan-arm64.tar.gz",
+        size: 29_643_023,
+        sha256: "25aa762bdc247c17becdfbde93fb083c9546f0f52ef4a61ecafc7be40616cb9f",
     },
     RuntimeAsset {
         backend: LlamaBackend::Cpu,
         tag: "ubuntu-arm64",
-        name: "llama-b11669-bin-ubuntu-arm64.tar.gz",
-        size: 13_900_160,
-        sha256: "9ac6fda2058d35677608a06f751a50122ddfa4ce0ddb7f084466b8e79b6d4a99",
+        name: "llama-b12441-bin-ubuntu-arm64.tar.gz",
+        size: 19_095_803,
+        sha256: "0cab91f2bddc0bee6f2e6c4da32a354b213e3f67cd02f5b4f299fbdc91d186af",
     },
 ];
 
@@ -2296,11 +2295,9 @@ mod tests {
         assert_eq!(assets().len(), expected);
         for asset in assets() {
             assert_eq!(asset.sha256.len(), 64);
-            assert!(
-                asset
-                    .url()
-                    .starts_with("https://github.com/ggml-org/llama.cpp/releases/download/b11669/")
-            );
+            assert!(asset.url().starts_with(&format!(
+                "https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_BUILD}/"
+            )));
             assert!(asset.name.contains(asset.tag));
         }
     }
@@ -2988,7 +2985,7 @@ mod tests {
         assert_eq!(manager.installed_backend(), None);
         let stored = manager.storage();
         assert_eq!(stored.len(), 1);
-        assert_eq!(stored[0].name, "CUDA 13.4");
+        assert_eq!(stored[0].name, "CUDA 13.5");
         assert!(stored[0].bytes > 0);
         manager.uninstall().unwrap();
         assert!(manager.storage().is_empty());

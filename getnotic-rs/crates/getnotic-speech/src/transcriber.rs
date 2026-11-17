@@ -158,6 +158,16 @@ impl Transcriber {
         self.model.display_name
     }
 
+    /// Native streaming is available only for models trained for incremental decoding.
+    pub fn streaming_session(&self, language: Option<&str>) -> Option<crate::StreamingSession> {
+        self.asr.streaming_session(self.language(language))
+    }
+
+    /// Prepare a language-specific recognizer before the first live audio arrives.
+    pub fn prepare_live(&self, language: Option<&str>) -> Result<()> {
+        self.asr.prepare(language)
+    }
+
     /// Stops the transcription in progress at the next span; it returns
     /// [`SpeechError::Cancelled`].
     pub fn cancel(&self) {
@@ -225,6 +235,15 @@ impl Transcriber {
         samples_16k: &[f32],
         language: Option<&str>,
     ) -> Result<Vec<RawSegment>> {
+        self.transcribe_samples_with_prompt(samples_16k, language, None)
+    }
+
+    pub fn transcribe_samples_with_prompt(
+        &self,
+        samples_16k: &[f32],
+        language: Option<&str>,
+        prompt: Option<&str>,
+    ) -> Result<Vec<RawSegment>> {
         self.cancelled.store(false, Ordering::Relaxed);
         let spans = self.vad.speech(samples_16k)?;
         let pieces: Vec<Piece> = split(&spans, max_span_seconds(self.asr.family()))
@@ -235,9 +254,11 @@ impl Transcriber {
         let mut out = Vec::new();
         for piece in &pieces {
             self.check_cancelled()?;
-            let decoded = self
-                .asr
-                .decode(piece.span.samples(samples_16k), language, &[])?;
+            let decoded = self.asr.decode(
+                piece.span.samples(samples_16k),
+                language,
+                &self.hotwords(prompt),
+            )?;
             for (start, end, text, _) in self.segments_of(&decoded, piece.span) {
                 out.push(RawSegment { start, end, text });
             }

@@ -19,9 +19,8 @@ pub mod waveform;
 pub use gpui_kit::assets::IconName as Ico;
 use gpui_kit::component::{Icon, v_flex};
 use gpui_kit::{
-    App, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px, rgb,
+    App, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, ParentElement as _, Pixels,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
 };
 
 use crate::theme::{LbThemeExt as _, metric, ty};
@@ -57,23 +56,6 @@ pub fn status_surface(tint: Hsla, cx: &App) -> Div {
         .bg(lb.status_fill(tint))
         .border_1()
         .border_color(lb.status_stroke(tint))
-}
-
-/// `WorkspaceSection`: a bold title, an 8px gap, then a padded panel.
-pub fn section(title: impl Into<SharedString>, content: impl IntoElement, cx: &App) -> Div {
-    v_flex()
-        .gap(metric::HEADER_TO_CONTENT)
-        .child(section_title(title, cx))
-        .child(panel(cx).child(content))
-}
-
-/// Bold section heading (13pt headline on macOS).
-pub fn section_title(title: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .text_size(ty::SECTION)
-        .font_weight(FontWeight::BOLD)
-        .text_color(cx.lb().text)
-        .child(title.into())
 }
 
 /// A filled circle, 8px by default.

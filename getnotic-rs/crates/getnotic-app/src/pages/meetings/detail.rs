@@ -1,24 +1,23 @@
 //! The meeting workspace: header, audio bar, status lines and the Summary,
-//! Notes and Review tabs (the Transcript tab is in `transcript.rs`).
+//! Notes tabs (the Transcript tab is in `transcript.rs`).
 
 use crate::i18n::h_flex;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Disableable as _, Sizable as _, v_flex};
+use gpui_kit::component::{Sizable as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, Context, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, ScrollDelta, ScrollEvent, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px, white,
+    Animation, AnimationExt as _, AnyElement, Context, InteractiveElement as _, IntoElement,
+    ParentElement as _, ScrollDelta, ScrollEvent, StatefulInteractiveElement as _, Styled as _,
+    Window, div, px, white,
 };
 
 use super::MeetingsPage;
-use super::dialogs::NameSpeakerSheet;
-use super::model::{self, MeetingDoc};
-use crate::state::{MeetingTab, ProcessingStage};
-use crate::theme::{LbThemeExt as _, metric, ty};
+use super::model::MeetingDoc;
+use crate::state::ProcessingStage;
+use crate::theme::{LbThemeExt as _, ty};
 use crate::ui::{self, Ico};
 
 impl MeetingsPage {
@@ -66,17 +65,15 @@ impl MeetingsPage {
 
         let e = crate::ui::echo::echo(cx);
         let lb = cx.lb().clone();
-        let show_find = self.find.open && self.tab != MeetingTab::Review && self.shown_tab() <= 4;
-        let on_transcript = self.tab != MeetingTab::Review && self.shown_tab() <= 2;
+        let show_find = self.find.open && self.shown_tab() <= 4;
+        let on_transcript = self.shown_tab() <= 2;
         // EchoMind: transcript modes (0–2), manual notes (3), summary (4), mind map (5).
-        // Review Speakers still opens GetNotic's speaker review.
         // 思维导图 fills the whole content area instead of scrolling with the page.
-        let mindmap_tab = self.tab != MeetingTab::Review && self.shown_tab() == 5;
-        let body: AnyElement = match (self.tab, self.shown_tab()) {
-            (MeetingTab::Review, _) => self.render_review(&doc, cx),
-            (_, mode @ 0..=2) => self.render_echo_transcript(&doc, mode, cx),
-            (_, 3) => self.render_manual_notes(&doc, cx),
-            (_, 4) => self.render_echo_summary(&doc, cx),
+        let mindmap_tab = self.shown_tab() == 5;
+        let body: AnyElement = match self.shown_tab() {
+            mode @ 0..=2 => self.render_echo_transcript(&doc, mode, cx),
+            3 => self.render_manual_notes(&doc, cx),
+            4 => self.render_echo_summary(&doc, cx),
             _ => self.render_echo_mindmap(cx),
         };
         // Absolute inside the flex slot, so the scroll area fills what the
@@ -362,7 +359,7 @@ impl MeetingsPage {
             .into_any_element()
     }
 
-    /// Processing, empty-speech and speaker-review lines above the tab content.
+    /// Processing and empty-speech status above the tab content.
     pub(super) fn render_status(
         &self,
         doc: &MeetingDoc,
@@ -430,286 +427,7 @@ impl MeetingsPage {
                     .into_any_element(),
             );
         }
-        let unnamed = doc.unnamed_remote;
-        if self.tab == MeetingTab::Summary && unnamed > 0 {
-            let text = if unnamed == 1 {
-                getnotic_i18n::tr("1 speaker needs a name. Review action-linked voices first.")
-                    .to_string()
-            } else {
-                getnotic_i18n::format(
-                    "{unnamed} speakers need names. Review action-linked voices first.",
-                    &[("unnamed", format!("{}", unnamed))],
-                )
-            };
-            out.push(
-                ui::status_surface(lb.attention, cx)
-                    .px(px(12.))
-                    .py(px(10.))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(ui::icon(Ico::Users, px(16.), lb.attention_text))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(ty::BODY)
-                            .text_color(lb.text)
-                            .child(text),
-                    )
-                    .child(
-                        Button::new("review-speakers")
-                            .outline()
-                            .small()
-                            .label(getnotic_i18n::tr("Review Speakers…"))
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.set_tab(MeetingTab::Review, cx)),
-                            ),
-                    )
-                    .into_any_element(),
-            );
-        }
         out
-    }
-
-    // --------------------------------------------------------------- review
-
-    fn render_review(&mut self, doc: &MeetingDoc, cx: &mut Context<Self>) -> AnyElement {
-        let lb = cx.lb().clone();
-        let total = doc.review.len();
-        let shown = if self.speakers_expanded {
-            total
-        } else {
-            total.min(5)
-        };
-        let mut speaker_rows: Vec<AnyElement> = vec![
-            div()
-                .text_size(ty::BODY)
-                .text_color(lb.text_secondary)
-                .child(getnotic_i18n::tr("Listen to a short excerpt, then confirm a name or whether the speaker is you. Leave uncertain voices unresolved."))
-                .into_any_element(),
-        ];
-        if doc.review.is_empty() {
-            speaker_rows.push(
-                div()
-                    .text_size(ty::BODY)
-                    .text_color(lb.text_secondary)
-                    .child(crate::ui::text::paragraph(getnotic_i18n::tr(
-                        "No transcript speakers are available yet.",
-                    )))
-                    .into_any_element(),
-            );
-        }
-        for (ix, speaker) in doc.review.iter().take(shown).enumerate() {
-            let named = speaker.is_named;
-            let review_speaker = speaker.clone();
-            let page = cx.entity().downgrade();
-            let row = v_flex()
-                .gap(px(8.))
-                .py(px(8.))
-                .child(
-                    h_flex()
-                        .gap(px(12.))
-                        .items_start()
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(3.))
-                                .child(
-                                    h_flex()
-                                        .gap(px(6.))
-                                        .items_center()
-                                        .child(ui::status_dot(super::speaker_color(speaker.color, cx), px(7.)))
-                                        .child(
-                                            div()
-                                                .text_size(ty::BODY)
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(lb.text)
-                                                .child(speaker.name.clone()),
-                                        ),
-                                )
-                                .child(div().text_size(ty::SECONDARY).text_color(lb.text_secondary).child(speaker.status())),
-                        )
-                        .child(
-                            h_flex()
-                                .flex_none()
-                                .gap(px(8.))
-                                .when(speaker.sample.is_some(), |this| {
-                                    this.child(
-                                        Button::new(("speaker-listen", ix))
-                                            .outline()
-                                            .small()
-                                            .icon(ui::violet_icon(Ico::Play))
-                                            .label(getnotic_i18n::tr("Listen"))
-                                            .disabled(self.player.is_none())
-                                            .on_click({
-                                                let sample = speaker.sample.as_ref().map(|(start, _)| *start).unwrap_or(0.);
-                                                cx.listener(move |this, _, _, cx| this.play_excerpt(sample, sample + 12., cx))
-                                            }),
-                                    )
-                                })
-                                .child(
-                                    Button::new(("speaker-name", ix))
-                                        .outline()
-                                        .small()
-                                        .label(if named { getnotic_i18n::tr("Review Name…") } else { getnotic_i18n::tr("Name Speaker…") })
-                                        .on_click(move |_, window, cx| {
-                                            let speaker = review_speaker.clone();
-                                            let _ = page.update(cx, |this, cx| this.open_name_speaker(speaker, window, cx));
-                                        }),
-                                ),
-                        ),
-                )
-                .child(match &speaker.sample {
-                    Some((_, text)) => div()
-                        .text_size(ty::BODY)
-                        .text_color(lb.text_secondary)
-                        .line_clamp(3)
-                        .child(format!("“{text}”"))
-                        .into_any_element(),
-                    None => div()
-                        .text_size(ty::BODY)
-                        .text_color(lb.text_secondary)
-                        .child(crate::ui::text::paragraph(getnotic_i18n::tr("No clear voice excerpt available. Review the transcript before assigning a name.")))
-                        .into_any_element(),
-                });
-            if ix > 0 {
-                speaker_rows.push(div().h(px(1.)).bg(lb.separator).into_any_element());
-            }
-            speaker_rows.push(row.into_any_element());
-        }
-        if total > 5 {
-            let label = if self.speakers_expanded {
-                getnotic_i18n::tr("Show Fewer Speakers").to_string()
-            } else {
-                getnotic_i18n::format("Show {0} More Speakers", &[("0", format!("{}", total - 5))])
-            };
-            speaker_rows.push(
-                ui::link(
-                    "speakers-more",
-                    label,
-                    {
-                        let page = cx.entity().downgrade();
-                        move |_, cx| {
-                            let _ = page.update(cx, |this, cx| {
-                                this.speakers_expanded = !this.speakers_expanded;
-                                cx.notify();
-                            });
-                        }
-                    },
-                    cx,
-                )
-                .text_size(ty::SECONDARY)
-                .into_any_element(),
-            );
-        }
-
-        let think_local = self.data.read(cx).settings.think_is_local();
-        let processing = self
-            .data
-            .read(cx)
-            .processing
-            .get(&doc.meeting.id)
-            .is_some_and(|stage| !matches!(stage, ProcessingStage::Failed(_)));
-        let has_summary = doc.has_summary();
-        let (freshness, freshness_icon) = if has_summary {
-            (
-                getnotic_i18n::tr("Notes use the latest saved speaker details"),
-                Ico::CircleCheck,
-            )
-        } else {
-            (getnotic_i18n::tr("No derived notes yet"), Ico::FileText)
-        };
-        let refresh = v_flex()
-            .gap(px(8.))
-            .child(
-                h_flex()
-                    .gap(px(6.))
-                    .items_center()
-                    .text_size(ty::BODY)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(lb.text)
-                    .child(ui::icon(freshness_icon, px(15.), lb.text_secondary))
-                    .child(freshness),
-            )
-            .child(div().text_size(ty::BODY).text_color(lb.text_secondary).child(crate::ui::text::paragraph(getnotic_i18n::tr("Refresh the summary and extracted owners after reviewing speakers. Saved action corrections stay separate; unmatched edits remain available for review."))))
-            .child(
-                h_flex()
-                    .gap(px(6.))
-                    .items_center()
-                    .text_size(ty::SECONDARY)
-                    .text_color(lb.text_secondary)
-                    .child(ui::icon(Ico::ShieldCheck, px(14.), lb.accent_text))
-                    .child(if think_local {
-                        getnotic_i18n::tr("Refreshing processes the transcript on this PC.")
-                    } else {
-                        getnotic_i18n::tr("Refreshing sends the transcript and confirmed names to your approved model server.")
-                    }),
-            )
-            .child(
-                h_flex().pt(px(4.)).child(
-                    Button::new("refresh-notes")
-                        .primary()
-                        .label(if processing { getnotic_i18n::tr("Processing…") } else { getnotic_i18n::tr("Refresh Notes and Owners") })
-                        .disabled(processing || !doc.has_transcript())
-                        .on_click(cx.listener(|this, _, _, cx| this.process(false, true, cx))),
-                ),
-            );
-
-        v_flex()
-            .gap(metric::SECTION_SPACING)
-            .child(card(
-                getnotic_i18n::tr("Review Speakers"),
-                v_flex().gap(px(8.)).children(speaker_rows),
-                cx,
-            ))
-            .child(
-                v_flex()
-                    .gap(px(8.))
-                    .child(
-                        h_flex()
-                            .gap(px(8.))
-                            .items_center()
-                            .text_size(ty::SECTION)
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(lb.text)
-                            .child(ui::icon(Ico::UserRoundCheck, px(16.), lb.accent_text))
-                            .child(crate::ui::text::paragraph(getnotic_i18n::tr(
-                                "2. Review Speakers",
-                            ))),
-                    )
-                    .child(
-                        div()
-                            .text_size(ty::BODY)
-                            .text_color(lb.text_secondary)
-                            .child(crate::ui::text::paragraph(getnotic_i18n::tr(
-                                "Review and confirm the speakers in this meeting.",
-                            ))),
-                    ),
-            )
-            .child(card(getnotic_i18n::tr("Refresh Notes"), refresh, cx))
-            .into_any_element()
-    }
-
-    pub(super) fn open_name_speaker(
-        &mut self,
-        speaker: model::ReviewSpeaker,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(doc) = self.doc.clone() else { return };
-        let Some(transcript) = doc.transcript.clone() else {
-            return;
-        };
-        NameSpeakerSheet::open(
-            self.data.clone(),
-            doc.meeting.clone(),
-            transcript,
-            speaker,
-            window,
-            cx,
-        );
     }
 }
 
@@ -718,7 +436,7 @@ fn speed_label(speed: f32) -> String {
     format!("{}x", text.trim_end_matches(".0"))
 }
 
-fn stage_label(stage: &ProcessingStage) -> String {
+pub(super) fn stage_label(stage: &ProcessingStage) -> String {
     match stage {
         ProcessingStage::Queued => getnotic_i18n::tr("Queued…").into(),
         ProcessingStage::WaitingForModels => getnotic_i18n::tr("Waiting for models — the recording is saved. Download the selected models in Settings → Models, or use Download & process to fetch them now.").into(),
@@ -728,13 +446,4 @@ fn stage_label(stage: &ProcessingStage) -> String {
         ProcessingStage::Summarizing => getnotic_i18n::tr("Summarizing…").into(),
         ProcessingStage::Failed(reason) => getnotic_i18n::format("Failed: {reason}", &[("reason", format!("{}", reason))]),
     }
-}
-
-/// `WorkspaceSection`: bold title, 8px gap, padded grouped panel.
-pub(super) fn card(
-    title: &'static str,
-    content: impl IntoElement,
-    cx: &mut Context<MeetingsPage>,
-) -> AnyElement {
-    ui::section(title, v_flex().gap(px(8.)).child(content), cx).into_any_element()
 }

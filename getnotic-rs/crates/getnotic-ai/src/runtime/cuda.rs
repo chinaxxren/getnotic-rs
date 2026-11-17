@@ -3,8 +3,8 @@
 //!
 //! Two upstream builds cover different GPUs and drivers. A driver runs a
 //! build's prebuilt kernels when it supports the same CUDA major version, but
-//! compiles PTX only from a toolkit no newer than itself. CUDA 13.4 has
-//! prebuilt kernels for 8.6, 8.9 and 12.x and PTX from Turing (7.5); the
+//! compiles PTX only from a toolkit no newer than itself. CUDA 13.5 has
+//! prebuilt kernels for 8.6, 8.9, 10.3 and 12.x and PTX from Turing (7.5); the
 //! CUDA 12 builds add PTX for Maxwell, Pascal and Volta.
 //! https://docs.nvidia.com/deploy/cuda-compatibility/minor-version-compatibility.html
 
@@ -37,24 +37,24 @@ pub(super) struct Build {
 
 #[cfg(windows)]
 const NEWEST: Build = Build {
-    version: "13.4",
+    version: "13.5",
     server: RuntimeAsset {
         backend: LlamaBackend::Cuda,
-        tag: "win-cuda-13.4-x64",
-        name: "llama-b11669-bin-win-cuda-13.4-x64.zip",
-        size: 154_582_227,
-        sha256: "3b92d5c064f5032e603e531d3ec8961f3bd6613e5dfad047399a92dec8e95dbc",
+        tag: "win-cuda-13.5-x64",
+        name: "llama-b12441-bin-win-cuda-13.5-x64.zip",
+        size: 203_534_248,
+        sha256: "59837b14273aff95e777b8430fde04fd9b1a48b6e6ebc89c441d275f408f6e46",
     },
     libraries: RuntimeAsset {
         backend: LlamaBackend::Cuda,
-        tag: "win-cuda-13.4-x64",
-        name: "cudart-llama-bin-win-cuda-13.4-x64.zip",
-        size: 423_535_356,
-        sha256: "738f8c251ac22b70c3ae6f83a10cf222725df0395246a2cf58f32bdb85fbe668",
+        tag: "win-cuda-13.5-x64",
+        name: "cudart-llama-bin-win-cuda-13.5-x64.zip",
+        size: 426_314_199,
+        sha256: "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba",
     },
     library_names: ["cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll"],
-    toolkit: 13_040,
-    prebuilt: &[86, 89, 120, 121],
+    toolkit: 13_050,
+    prebuilt: &[86, 89, 103, 120, 121],
     oldest: 75,
 };
 
@@ -64,9 +64,9 @@ const OLDER: Build = Build {
     server: RuntimeAsset {
         backend: LlamaBackend::Cuda,
         tag: "win-cuda-12.4-x64",
-        name: "llama-b11669-bin-win-cuda-12.4-x64.zip",
-        size: 266_582_698,
-        sha256: "c2da1f73ed176ae093ac5aceb978a7b167a16113f6d74c6789eeaee2135cb8dc",
+        name: "llama-b12441-bin-win-cuda-12.4-x64.zip",
+        size: 320_118_864,
+        sha256: "6401a8dccd4895b5c883b2df65f8e7d7d9092b857ecba38403a305b4bc14dbfd",
     },
     libraries: RuntimeAsset {
         backend: LlamaBackend::Cuda,
@@ -83,24 +83,24 @@ const OLDER: Build = Build {
 
 #[cfg(not(windows))]
 const NEWEST: Build = Build {
-    version: "13.4",
+    version: "13.5",
     server: RuntimeAsset {
         backend: LlamaBackend::Cuda,
-        tag: "ubuntu-cuda-13.4-x64",
-        name: "llama-b11669-bin-ubuntu-cuda-13.4-x64.tar.gz",
-        size: 153_679_828,
-        sha256: "80878473d27278dbe9c38fb7e704f292a51e889d3c28a1e863137cdee1e2ba4e",
+        tag: "ubuntu-cuda-13.5-x64",
+        name: "llama-b12441-bin-ubuntu-cuda-13.5-x64.tar.gz",
+        size: 202_481_971,
+        sha256: "93607aaebdc6a511dbefa7da691c43cca2b7df6a6ff292ed9cc80f22e7dd93ba",
     },
     libraries: RuntimeAsset {
         backend: LlamaBackend::Cuda,
-        tag: "ubuntu-cuda-13.4-x64",
-        name: "cudart-llama-b11669-bin-ubuntu-cuda-13.4-x64.tar.gz",
-        size: 440_236_547,
-        sha256: "1108bd9300a281e8eabb18d3fa028d4240ecd983f9f90dbbbc3297671016d697",
+        tag: "ubuntu-cuda-13.5-x64",
+        name: "cudart-llama-b12441-bin-ubuntu-cuda-13.5-x64.tar.gz",
+        size: 444_078_563,
+        sha256: "b526fce2bec0804394a277de0039b608e2efd7c2593194bce4545f1e6f6044db",
     },
     library_names: ["libcudart.so.13", "libcublas.so.13", "libcublasLt.so.13"],
-    toolkit: 13_040,
-    prebuilt: &[86, 89, 120, 121],
+    toolkit: 13_050,
+    prebuilt: &[86, 89, 103, 120, 121],
     oldest: 75,
 };
 
@@ -110,16 +110,16 @@ const OLDER: Build = Build {
     server: RuntimeAsset {
         backend: LlamaBackend::Cuda,
         tag: "ubuntu-cuda-12.8-x64",
-        name: "llama-b11669-bin-ubuntu-cuda-12.8-x64.tar.gz",
-        size: 172_525_113,
-        sha256: "4703ed1a3cd6e8504affb6cb9866f501e96d634d68a002dc9a8251c9e2819b49",
+        name: "llama-b12441-bin-ubuntu-cuda-12.8-x64.tar.gz",
+        size: 200_105_361,
+        sha256: "fa045da495821f344351e79e3d2035bf1f5de6f64e16d1b165c363842ca11a57",
     },
     libraries: RuntimeAsset {
         backend: LlamaBackend::Cuda,
         tag: "ubuntu-cuda-12.8-x64",
-        name: "cudart-llama-b11669-bin-ubuntu-cuda-12.8-x64.tar.gz",
-        size: 594_377_811,
-        sha256: "ab3eda89a82096bcba00b6448218c3c11eec2016b0f38d64884dc29736549f26",
+        name: "cudart-llama-b12441-bin-ubuntu-cuda-12.8-x64.tar.gz",
+        size: 594_376_096,
+        sha256: "ffbd441887859ef089ce022ec9a523af37bab2f28f4be824bbd7e014fc84afea",
     },
     library_names: ["libcudart.so.12", "libcublas.so.12", "libcublasLt.so.12"],
     toolkit: 12_080,
@@ -399,8 +399,8 @@ mod tests {
     #[test]
     fn prebuilt_kernels_need_only_the_major_driver_version() {
         let (newest, older) = (&BUILDS[0], &BUILDS[1]);
-        // RTX 30/40/50 run CUDA 13.4 on any CUDA 13 driver (R580+).
-        for capability in [86, 89, 120] {
+        // RTX 30/40/50 run CUDA 13.5 on any CUDA 13 driver (R580+).
+        for capability in [86, 89, 103, 120, 121] {
             assert_eq!(
                 version_of(13_000, Some(&[capability])),
                 Some(newest.version)
@@ -413,25 +413,26 @@ mod tests {
     #[test]
     fn ptx_needs_a_driver_as_new_as_the_toolkit() {
         let (newest, older) = (&BUILDS[0], &BUILDS[1]);
-        // Turing and A100 have only PTX in CUDA 13.4: a 13.0-13.3 driver
+        // Turing and A100 have only PTX in CUDA 13.5: a 13.0-13.4 driver
         // cannot compile it, so they get the CUDA 12 build.
         for capability in [75, 80, 90] {
             assert_eq!(version_of(13_020, Some(&[capability])), Some(older.version));
+            assert_eq!(version_of(13_040, Some(&[capability])), Some(older.version));
             assert_eq!(
-                version_of(13_040, Some(&[capability])),
+                version_of(13_050, Some(&[capability])),
                 Some(newest.version)
             );
         }
         // Maxwell, Pascal and Volta need CUDA 12 and a driver for its PTX.
         for capability in [52, 61, 70] {
-            assert_eq!(version_of(13_040, Some(&[capability])), Some(older.version));
+            assert_eq!(version_of(13_050, Some(&[capability])), Some(older.version));
             assert_eq!(
                 version_of(older.toolkit, Some(&[capability])),
                 Some(older.version)
             );
             assert!(version_of(older.toolkit - 10, Some(&[capability])).is_none());
         }
-        assert!(version_of(13_040, Some(&[35])).is_none(), "Kepler");
+        assert!(version_of(13_050, Some(&[35])).is_none(), "Kepler");
     }
 
     #[test]
@@ -447,7 +448,8 @@ mod tests {
     #[test]
     fn unknown_gpus_get_a_build_whose_ptx_the_driver_compiles() {
         assert_eq!(version_of(13_020, None), Some(BUILDS[1].version));
-        assert_eq!(version_of(13_040, None), Some(BUILDS[0].version));
+        assert_eq!(version_of(13_040, None), Some(BUILDS[1].version));
+        assert_eq!(version_of(13_050, None), Some(BUILDS[0].version));
         assert!(version_of(12_000, None).is_none());
     }
 

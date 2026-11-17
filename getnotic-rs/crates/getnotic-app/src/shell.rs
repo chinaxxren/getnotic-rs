@@ -2,16 +2,14 @@
 //! current page. Mirrors `MainWindowView.swift`.
 
 use crate::i18n::h_flex;
-use getnotic_engine::LivePreviewState;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::{TitleBar, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, AppContext as _, ClickEvent, Context, Entity,
-    FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
-    px, rgb,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, rgb,
 };
 
 use crate::auth::LoginPage;
@@ -46,22 +44,34 @@ impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let data = AppData::global(cx);
         let documents = cx.new(|cx| DocumentsPage::new(window, cx));
-        let subscriptions = vec![cx.observe_in(&data, window, |this, _, window, cx| {
-            if this.data.read(cx).auth_state == crate::state::AuthState::LoggedIn {
-                this.login_open = false;
+        let login_subscription = cx.subscribe(&data, |this, _, event, cx| {
+            if matches!(event, crate::state::AppEvent::ShowLogin) {
+                this.login_open = true;
+                this.login.update(cx, |login, cx| login.request_qr(cx));
+                cx.notify();
             }
-            if this.data.read(cx).section != Section::Settings
-                && this.documents.read(cx).is_showing_trash()
-            {
-                this.documents
-                    .update(cx, |documents, cx| documents.show_list(cx));
-            }
-            if let Some(document_id) = this.data.update(cx, |data, _| data.document_focus.take()) {
-                this.documents
-                    .update(cx, |documents, cx| documents.open(document_id, window, cx));
-            }
-            cx.notify();
-        })];
+        });
+        let subscriptions = vec![
+            cx.observe_in(&data, window, |this, _, window, cx| {
+                if this.data.read(cx).auth_state == crate::state::AuthState::LoggedIn {
+                    this.login_open = false;
+                }
+                if this.data.read(cx).section != Section::Settings
+                    && this.documents.read(cx).is_showing_trash()
+                {
+                    this.documents
+                        .update(cx, |documents, cx| documents.show_list(cx));
+                }
+                if let Some(document_id) =
+                    this.data.update(cx, |data, _| data.document_focus.take())
+                {
+                    this.documents
+                        .update(cx, |documents, cx| documents.open(document_id, window, cx));
+                }
+                cx.notify();
+            }),
+            login_subscription,
+        ];
         let ask = cx.new(|cx| crate::pages::ask::AskPage::new(data.clone(), window, cx));
         Self {
             meetings: cx.new(|cx| MeetingsPage::new(window, cx)),
@@ -149,15 +159,16 @@ impl Workspace {
         let document_folders = documents.read(cx).folders.clone();
         let document_filter = documents.read(cx).filter().clone();
         let settings = self.data.read(cx).settings.clone();
-        let show_local_notes = settings.local_notes_enabled;
-        let show_official_notes = settings.official_notes_enabled;
-        let note_source_count = usize::from(show_local_notes) + usize::from(show_official_notes);
-        let active_note_kind = meetings.read(cx).list_kind;
-        let workspace = cx.entity().downgrade();
-        let live = {
-            let data = self.data.read(cx);
-            data.recording.is_active() && data.live_preview.state != LivePreviewState::Paused
+        let active_note_kind = if section == Section::LiveTranscription {
+            if settings.model_source.is_official() {
+                MeetingListKind::Official
+            } else {
+                MeetingListKind::Local
+            }
+        } else {
+            meetings.read(cx).list_kind
         };
+        let workspace = cx.entity().downgrade();
         let row = |id: &'static str, icon: Ico, tint: Hsla, label: &'static str, selected: bool| {
             h_flex()
                 .id(id)
@@ -253,170 +264,106 @@ impl Workspace {
                     .child(
                         h_flex().w_full().child(
                             row(
-                                "sidebar-live-transcription",
-                                Ico::Radio,
-                                if live { e.recording } else { e.secondary },
-                                getnotic_i18n::tr("Live transcription"),
-                                section == Section::LiveTranscription,
+                                "sidebar-meetings",
+                                Ico::AudioLines,
+                                e.secondary,
+                                getnotic_i18n::tr("Audio notes"),
+                                matches!(section, Section::Meetings | Section::LiveTranscription),
                             )
                             .w_auto()
-                            .when(live, |this| {
-                                this.child(div().flex_1()).child(
-                                    div()
-                                        .size(px(8.))
-                                        .rounded_full()
-                                        .bg(e.recording)
-                                        .with_animation(
-                                            "sidebar-recording",
-                                            Animation::new(std::time::Duration::from_millis(1000))
-                                                .repeat(),
-                                            |dot, delta| dot.opacity(1. - 0.75 * delta),
-                                        ),
-                                )
-                            })
-                            .on_click(navigate(Section::LiveTranscription)),
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.audio_notes_expanded = true;
+                                this.documents_expanded = false;
+                                this.data.update(cx, |data, cx| {
+                                    data.meeting_focus = None;
+                                    data.document_focus = None;
+                                    data.return_to_ask = false;
+                                    data.meeting_list_requested = true;
+                                    data.navigate(Section::Meetings, cx);
+                                });
+                            })),
                         ),
                     )
-                    .when(note_source_count == 1, |this| {
-                        let kind = if show_local_notes {
-                            MeetingListKind::Local
-                        } else {
-                            MeetingListKind::Official
-                        };
-                        this.child(
-                            h_flex().w_full().child(
-                                row(
-                                    "sidebar-single-note-source",
-                                    Ico::AudioLines,
-                                    e.secondary,
-                                    getnotic_i18n::tr("Audio notes"),
-                                    section == Section::Meetings,
-                                )
-                                .w_auto()
-                                .on_click({
-                                    let meetings = meetings.clone();
-                                    let navigate = navigate(Section::Meetings);
-                                    let workspace = workspace.clone();
-                                    move |event, window, cx| {
-                                        let _ = workspace.update(cx, |this, _| {
-                                            this.documents_expanded = false;
-                                        });
-                                        meetings
-                                            .update(cx, |page, cx| page.set_list_kind(kind, cx));
-                                        navigate(event, window, cx);
-                                    }
-                                }),
-                            ),
-                        )
-                    })
-                    .when(note_source_count > 1, |this| {
-                        this.child(
-                            h_flex().w_full().child(
-                                row(
-                                    "sidebar-meetings",
-                                    Ico::AudioLines,
-                                    e.secondary,
-                                    getnotic_i18n::tr("Audio notes"),
-                                    section == Section::Meetings,
-                                )
-                                .w_auto()
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.audio_notes_expanded = true;
-                                        this.documents_expanded = false;
-                                        this.data.update(cx, |data, cx| {
-                                            data.meeting_focus = None;
-                                            data.document_focus = None;
-                                            data.return_to_ask = false;
-                                            data.meeting_list_requested = true;
-                                            data.navigate(Section::Meetings, cx);
-                                        });
-                                    },
-                                )),
-                            ),
-                        )
-                    })
                     .when(
-                        note_source_count > 1
-                            && (self.audio_notes_expanded || section == Section::Meetings),
+                        self.audio_notes_expanded
+                            || matches!(section, Section::Meetings | Section::LiveTranscription),
                         |this| {
-                            this.when(show_local_notes, |this| {
-                                this.child(
-                                    h_flex().w_full().child(
-                                        row(
-                                            "sidebar-local-notes",
-                                            Ico::HardDrive,
-                                            e.secondary,
-                                            getnotic_i18n::tr("Local notes"),
-                                            section == Section::Meetings
-                                                && active_note_kind == MeetingListKind::Local,
-                                        )
-                                        .ml(px(16.))
-                                        .mr(px(8.))
-                                        .w_auto()
-                                        .pl(px(18.))
-                                        .when(
-                                            section == Section::Meetings
-                                                && meetings.read(cx).list_kind
-                                                    == MeetingListKind::Local,
-                                            |this| {
-                                                this.text_color(e.accent)
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                            },
-                                        )
-                                        .on_click({
-                                            let meetings = meetings.clone();
-                                            let navigate = navigate(Section::Meetings);
-                                            move |event, window, cx| {
-                                                meetings.update(cx, |page, cx| {
-                                                    page.set_list_kind(MeetingListKind::Local, cx)
-                                                });
-                                                navigate(event, window, cx);
-                                            }
-                                        }),
-                                    ),
-                                )
-                            })
-                            .when(show_official_notes, |this| {
-                                this.child(
-                                    h_flex().w_full().child(
-                                        row(
-                                            "sidebar-official-notes",
-                                            Ico::CloudUpload,
-                                            e.secondary,
-                                            getnotic_i18n::tr("Official notes"),
-                                            section == Section::Meetings
-                                                && active_note_kind == MeetingListKind::Official,
-                                        )
-                                        .ml(px(16.))
-                                        .mr(px(8.))
-                                        .w_auto()
-                                        .pl(px(18.))
-                                        .when(
-                                            section == Section::Meetings
-                                                && meetings.read(cx).list_kind
-                                                    == MeetingListKind::Official,
-                                            |this| {
-                                                this.text_color(e.accent)
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                            },
-                                        )
-                                        .on_click({
-                                            let meetings = meetings.clone();
-                                            let navigate = navigate(Section::Meetings);
-                                            move |event, window, cx| {
-                                                meetings.update(cx, |page, cx| {
-                                                    page.set_list_kind(
-                                                        MeetingListKind::Official,
-                                                        cx,
-                                                    )
-                                                });
-                                                navigate(event, window, cx);
-                                            }
-                                        }),
-                                    ),
-                                )
-                            })
+                            this.child(
+                                h_flex().w_full().child(
+                                    row(
+                                        "sidebar-official-notes",
+                                        Ico::CloudUpload,
+                                        e.secondary,
+                                        getnotic_i18n::tr("Official notes"),
+                                        matches!(
+                                            section,
+                                            Section::Meetings | Section::LiveTranscription
+                                        ) && active_note_kind == MeetingListKind::Official,
+                                    )
+                                    .ml(px(16.))
+                                    .mr(px(8.))
+                                    .w_auto()
+                                    .pl(px(18.))
+                                    .when(
+                                        matches!(
+                                            section,
+                                            Section::Meetings | Section::LiveTranscription
+                                        ) && active_note_kind == MeetingListKind::Official,
+                                        |this| {
+                                            this.text_color(e.accent)
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                        },
+                                    )
+                                    .on_click({
+                                        let meetings = meetings.clone();
+                                        let navigate = navigate(Section::Meetings);
+                                        move |event, window, cx| {
+                                            meetings.update(cx, |page, cx| {
+                                                page.set_list_kind(MeetingListKind::Official, cx)
+                                            });
+                                            navigate(event, window, cx);
+                                        }
+                                    }),
+                                ),
+                            )
+                            .child(
+                                h_flex().w_full().child(
+                                    row(
+                                        "sidebar-local-notes",
+                                        Ico::HardDrive,
+                                        e.secondary,
+                                        getnotic_i18n::tr("Local notes"),
+                                        matches!(
+                                            section,
+                                            Section::Meetings | Section::LiveTranscription
+                                        ) && active_note_kind == MeetingListKind::Local,
+                                    )
+                                    .ml(px(16.))
+                                    .mr(px(8.))
+                                    .w_auto()
+                                    .pl(px(18.))
+                                    .when(
+                                        matches!(
+                                            section,
+                                            Section::Meetings | Section::LiveTranscription
+                                        ) && active_note_kind == MeetingListKind::Local,
+                                        |this| {
+                                            this.text_color(e.accent)
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                        },
+                                    )
+                                    .on_click({
+                                        let meetings = meetings.clone();
+                                        let navigate = navigate(Section::Meetings);
+                                        move |event, window, cx| {
+                                            meetings.update(cx, |page, cx| {
+                                                page.set_list_kind(MeetingListKind::Local, cx)
+                                            });
+                                            navigate(event, window, cx);
+                                        }
+                                    }),
+                                ),
+                            )
                         },
                     )
                     .child(
@@ -667,14 +614,7 @@ impl Workspace {
                                 )))
                                 .on_click(move |_, _, cx| {
                                     data_entity.update(cx, |data, cx| {
-                                        if let Some(meeting) = data.recording.meeting().cloned() {
-                                            data.open_meeting(
-                                                meeting.id,
-                                                Default::default(),
-                                                None,
-                                                cx,
-                                            );
-                                        }
+                                        data.navigate(Section::LiveTranscription, cx);
                                     })
                                 }),
                         ),

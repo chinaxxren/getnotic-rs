@@ -44,7 +44,6 @@ pub struct Palette {
     pub success_text: Hsla,
     pub recording: Hsla,
     pub recording_text: Hsla,
-    pub speakers: [Hsla; 8],
 }
 
 impl Palette {
@@ -75,16 +74,6 @@ impl Palette {
             success_text: rgb(0x176F2C).into(),
             recording: rgb(0xFF3B30).into(),
             recording_text: rgb(0xB60012).into(),
-            speakers: [
-                rgb(0x9947EE).into(),
-                rgb(0x9947EE).into(),
-                rgb(0xAF52DE).into(),
-                rgb(0xFF2D55).into(),
-                rgb(0xD9A400).into(),
-                rgb(0x5856D6).into(),
-                rgb(0xA2845E).into(),
-                rgb(0x32ADE6).into(),
-            ],
         }
     }
 
@@ -115,22 +104,7 @@ impl Palette {
             success_text: rgb(0x4BDC71).into(),
             recording: rgb(0xFF453A).into(),
             recording_text: rgb(0xFF9C95).into(),
-            speakers: [
-                rgb(0x9947EE).into(),
-                rgb(0x0A84FF).into(),
-                rgb(0xBF5AF2).into(),
-                rgb(0xFF375F).into(),
-                rgb(0xFFD60A).into(),
-                rgb(0x5E5CE6).into(),
-                rgb(0xAC8E68).into(),
-                rgb(0x64D2FF).into(),
-            ],
         }
-    }
-
-    /// Speakers in order of first appearance; index 0 is always "You".
-    pub fn speaker(&self, index: usize) -> Hsla {
-        self.speakers[index % self.speakers.len()]
     }
 
     /// Status surfaces: the tint at 10% with a 28% stroke.
@@ -183,7 +157,6 @@ pub mod metric {
     pub const SETTINGS_CATEGORIES_WIDTH: Pixels = px(240.);
     pub const DETAIL_PADDING: Pixels = px(28.);
     pub const SECTION_SPACING: Pixels = px(22.);
-    pub const HEADER_TO_CONTENT: Pixels = px(8.);
     pub const PANEL_PADDING: Pixels = px(14.);
     pub const GROUP_RADIUS: Pixels = px(10.);
     pub const ROW_RADIUS: Pixels = px(8.);

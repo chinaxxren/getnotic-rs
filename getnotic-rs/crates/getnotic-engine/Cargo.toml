@@ -16,12 +16,18 @@ getnotic-audio.workspace = true
 getnotic-speech.workspace = true
 getnotic-platform.workspace = true
 anyhow.workspace = true
+tempfile.workspace = true
+url = "2.5"
+regex.workspace = true
 log.workspace = true
 parking_lot.workspace = true
 crossbeam-channel.workspace = true
 chrono.workspace = true
 uuid.workspace = true
 serde_json.workspace = true
+serde.workspace = true
+tungstenite = "0.24"
+httparse = "1.10"
 ureq.workspace = true
 futures-executor = "0.3"
 sha2.workspace = true
@@ -38,6 +44,8 @@ keyring = { version = "3", features = ["windows-native"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
-tempfile.workspace = true
 env_logger.workspace = true

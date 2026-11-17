@@ -1323,15 +1323,34 @@ impl Library {
     /// Stores the structured transcript in SQLite. Markdown is generated only
     /// in memory for presentation and is never persisted as a file.
     pub fn save_transcript(&self, meeting: &Meeting, transcript: &Transcript) -> Result<()> {
+        self.write_transcript(meeting, transcript, false)
+    }
+
+    /// Background checkpoints cannot recreate a transcript removed by meeting deletion.
+    pub fn checkpoint_transcript(&self, meeting: &Meeting, transcript: &Transcript) -> Result<()> {
+        self.write_transcript(meeting, transcript, true)
+    }
+
+    fn write_transcript(
+        &self,
+        meeting: &Meeting,
+        transcript: &Transcript,
+        existing_only: bool,
+    ) -> Result<()> {
         let id = crate::ids::uuid_upper(&meeting.id);
         let value = serde_json::to_string(transcript).context("encoding transcript")?;
         crate::evidence::with_meeting_mutation(self.paths().root(), &[meeting], || {
             self.with_db(|db| {
-                db.execute(
+                let sql = if existing_only {
+                    "UPDATE meeting_transcripts SET transcript_json = ?2, updated_at = ?3 WHERE meeting_id = ?1"
+                } else {
                     "INSERT INTO meeting_transcripts(meeting_id, transcript_json, updated_at) VALUES (?1, ?2, ?3) \
-                     ON CONFLICT(meeting_id) DO UPDATE SET transcript_json = excluded.transcript_json, updated_at = excluded.updated_at",
+                     ON CONFLICT(meeting_id) DO UPDATE SET transcript_json = excluded.transcript_json, updated_at = excluded.updated_at"
+                };
+                let changed = db.execute(sql,
                     rusqlite::params![id, value, crate::time::to_epoch(chrono::Utc::now())],
                 )?;
+                anyhow::ensure!(changed != 0, "The transcript was removed; checkpoint cancelled");
                 db.execute(
                     "UPDATE indexed_meetings SET source_mtime = 0 WHERE meeting_id = ?1",
                     [&id],
@@ -1942,6 +1961,36 @@ mod tests {
         assert!(library.outcomes(&meeting).unwrap().is_none());
         assert!(library.outcome_state(&meeting).unwrap().actions.is_empty());
         assert!(library.transcript(&meeting).unwrap().is_some());
+    }
+
+    #[test]
+    fn delayed_checkpoint_cannot_restore_a_deleted_meeting_transcript() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(LibraryPaths::new(dir.path())).unwrap();
+        let meeting = library
+            .create_meeting("test", "test", crate::time::now_seconds())
+            .unwrap();
+        let transcript = Transcript::default();
+        library.save_transcript(&meeting, &transcript).unwrap();
+        library
+            .checkpoint_transcript(&meeting, &transcript)
+            .unwrap();
+        library.delete_meeting(&meeting).unwrap();
+        assert!(
+            library
+                .checkpoint_transcript(&meeting, &transcript)
+                .is_err()
+        );
+        let count: i64 = library
+            .with_db(|db| {
+                Ok(
+                    db.query_row("SELECT count(*) FROM meeting_transcripts", [], |row| {
+                        row.get(0)
+                    })?,
+                )
+            })
+            .unwrap();
+        assert_eq!(count, 0);
     }
 
     #[test]

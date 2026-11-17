@@ -22,7 +22,7 @@ pub use adapter::{
     LocalTranscriptionAdapter, MeetingTranscriptionAdapter, TranscriptTrail, TranscriptionAdapter,
     TranscriptionRequest, TranscriptionResult, TranscriptionSegment, TranscriptionWord,
 };
-pub use asr::qwen_language_name;
+pub use asr::{StreamingSession, StreamingUpdate, qwen_language_name};
 pub use attribution::{Region, Turn, apply_microphone_default, regions, track_attribution};
 pub use bleed::{BLEED_MIN_SIMILARITY, BLEED_WINDOW_SECONDS, remove_bleed};
 pub use bleed_gate::BleedGate;

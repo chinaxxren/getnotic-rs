@@ -199,8 +199,6 @@ fn main() {
     let mut settings = Settings::load(&paths.settings_file());
     if !bridge::getnotic_logged_in() {
         settings.model_source = getnotic_core::settings::ModelSource::Local;
-        settings.official_notes_enabled = false;
-        settings.local_notes_enabled = true;
     }
     log::info!("library: {}", paths.root().display());
     // Only the instance that owns the library may decide a recording was
@@ -449,6 +447,7 @@ fn apply_appearance(data: &Entity<AppData>, window: &mut Window, cx: &mut App) {
 
 fn handle_event(data: &Entity<AppData>, event: &AppEvent, window: &mut Window, cx: &mut App) {
     match event {
+        AppEvent::ShowLogin => {} // The workspace opens the QR modal.
         AppEvent::AppearanceChanged => apply_appearance(data, window, cx),
         AppEvent::SettingsChanged => {
             bridge::handle_request(event, cx);

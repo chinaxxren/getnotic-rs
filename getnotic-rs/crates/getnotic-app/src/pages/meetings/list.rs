@@ -262,8 +262,12 @@ impl MeetingsPage {
                                         .small()
                                         .label(getnotic_i18n::tr("Start live transcription"))
                                         .on_click(move |_, _, cx| {
-                                            start_data
-                                                .update(cx, |data, cx| data.toggle_recording(cx))
+                                            start_data.update(cx, |data, cx| {
+                                                data.open_live_transcription(
+                                                    getnotic_core::settings::ModelSource::Local,
+                                                    cx,
+                                                )
+                                            })
                                         }),
                                 ),
                             )
@@ -1459,9 +1463,10 @@ impl ImportSheet {
                     .items_center()
                     .child(
                         Button::new("import-link-back")
-                            .ghost()
+                            .outline()
                             .small()
                             .icon(ui::violet_icon(Ico::ArrowLeft))
+                            .label(getnotic_i18n::tr("Back"))
                             .on_click(move |_, window, cx| {
                                 sheet.update(cx, |this, cx| {
                                     this.link_mode = false;

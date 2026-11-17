@@ -1664,9 +1664,10 @@ impl Page for DocumentsPage {
         let return_to_ask = data.read(cx).return_to_ask;
         Some(
             Button::new("document-back")
-                .ghost()
+                .outline()
                 .icon(ui::icon(Ico::ArrowLeft, px(16.), cx.lb().text))
                 .tooltip(getnotic_i18n::tr("Back"))
+                .label(getnotic_i18n::tr("Back"))
                 .on_click(move |_, _, cx| {
                     if page.update(cx, |page, cx| page.save_before_window_close(cx)) {
                         data.update(cx, |data, cx| {

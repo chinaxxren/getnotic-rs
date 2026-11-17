@@ -10,7 +10,7 @@ use parking_lot::Mutex;
 use sherpa_onnx::{
     OfflineQwen3ASRModelConfig, OfflineRecognizer, OfflineRecognizerConfig,
     OfflineSenseVoiceModelConfig, OfflineTransducerModelConfig, OfflineWhisperModelConfig,
-    OnlineRecognizer, OnlineRecognizerConfig,
+    OnlineRecognizer, OnlineRecognizerConfig, OnlineStream,
 };
 
 use crate::models::{Family, SpeechModel, model_file};
@@ -89,7 +89,7 @@ pub struct Asr {
     model: &'static SpeechModel,
     family: Family,
     base: OfflineRecognizerConfig,
-    online: Option<OnlineRecognizer>,
+    online: Option<Arc<OnlineRecognizer>>,
     /// Language the current recognizer was built for (SenseVoice and Whisper
     /// fix it at creation), and the recognizer.
     current: Option<Mutex<(Option<String>, Arc<OfflineRecognizer>)>>,
@@ -114,12 +114,18 @@ impl Asr {
             online_config.model_config.transducer.joiner = file("joiner.int8.onnx");
             online_config.model_config.tokens = file("tokens.txt");
             online_config.decoding_method = Some("greedy_search".into());
-            Some(OnlineRecognizer::create(&online_config).ok_or_else(|| {
-                anyhow!(
-                    "Could not load {}. Download it again in Settings → Models.",
-                    model.display_name
-                )
-            })?)
+            online_config.enable_endpoint = true;
+            online_config.rule1_min_trailing_silence = 2.4;
+            online_config.rule2_min_trailing_silence = 0.8;
+            online_config.rule3_min_utterance_length = 12.0;
+            Some(Arc::new(
+                OnlineRecognizer::create(&online_config).ok_or_else(|| {
+                    anyhow!(
+                        "Could not load {}. Download it again in Settings → Models.",
+                        model.display_name
+                    )
+                })?,
+            ))
         } else {
             None
         };
@@ -188,6 +194,30 @@ impl Asr {
 
     pub fn family(&self) -> Family {
         self.family
+    }
+
+    pub fn prepare(&self, language: Option<&str>) -> Result<()> {
+        if self.online.is_none() {
+            self.recognizer(language)?;
+        }
+        Ok(())
+    }
+
+    pub fn streaming_session(&self, language: Option<&str>) -> Option<StreamingSession> {
+        let recognizer = self.online.as_ref()?.clone();
+        let language = language
+            .filter(|code| self.model.supports_language(code))
+            .unwrap_or("auto");
+        let stream = recognizer.create_stream();
+        stream.set_option("language", language);
+        Some(StreamingSession {
+            stream,
+            recognizer,
+            language: language.to_string(),
+            frames: 0,
+            start: 0,
+            previous: String::new(),
+        })
     }
 
     /// The recognizer for `language`, rebuilding SenseVoice and Whisper
@@ -332,6 +362,73 @@ impl Asr {
             tokens: result.tokens,
             timestamps: result.timestamps.unwrap_or_default(),
         })
+    }
+}
+
+/// One recording's decoder state. The stream is dropped before its model.
+pub struct StreamingSession {
+    stream: OnlineStream,
+    recognizer: Arc<OnlineRecognizer>,
+    language: String,
+    frames: usize,
+    start: usize,
+    previous: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct StreamingUpdate {
+    pub segment: crate::RawSegment,
+    pub is_final: bool,
+}
+
+impl StreamingSession {
+    /// Feed only new audio. A flush finishes the tail and opens a new stream for resume.
+    pub fn accept(&mut self, samples: &[f32], flush: bool) -> Result<Option<StreamingUpdate>> {
+        if samples.is_empty() && self.frames == self.start {
+            return Ok(None);
+        }
+        self.frames += samples.len();
+        if !samples.is_empty() {
+            self.stream.accept_waveform(16_000, samples);
+        }
+        if flush {
+            // Supply decoder look-ahead without adding artificial time to the recording.
+            self.stream.accept_waveform(16_000, &[0.0; 8_000]);
+            self.stream.input_finished();
+        }
+        while self.recognizer.is_ready(&self.stream) {
+            self.recognizer.decode(&self.stream);
+        }
+        let text = self
+            .recognizer
+            .get_result(&self.stream)
+            .ok_or_else(|| anyhow!("Streaming recognizer returned no result"))?
+            .text;
+        let final_result = flush || self.recognizer.is_endpoint(&self.stream);
+        let update =
+            (!text.trim().is_empty() && (final_result || text != self.previous)).then(|| {
+                StreamingUpdate {
+                    segment: crate::RawSegment {
+                        start: self.start as f64 / 16_000.0,
+                        end: self.frames as f64 / 16_000.0,
+                        text: text.clone(),
+                    },
+                    is_final: final_result,
+                }
+            });
+        if final_result {
+            if flush {
+                self.stream = self.recognizer.create_stream();
+                self.stream.set_option("language", &self.language);
+            } else {
+                self.recognizer.reset(&self.stream);
+            }
+            self.start = self.frames;
+            self.previous.clear();
+        } else {
+            self.previous = text;
+        }
+        Ok(update)
     }
 }
 

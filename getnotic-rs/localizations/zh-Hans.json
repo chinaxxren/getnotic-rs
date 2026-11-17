@@ -1,4 +1,7 @@
 {
+  "Install the selected built-in text model in Settings → Models for local translation.": "本地翻译需要内置文本模型，请前往“设置 → 模型”下载当前选择的模型。",
+  "Install or update the llama.cpp runtime in Settings → Models for local translation. Existing model files do not need to be downloaded again.": "本地翻译需要安装或更新 llama.cpp 运行时，请前往“设置 → 模型”下载运行时，无需重新下载已有模型。",
+  "Local translation: {error}. Unfinished text is saved for retry.": "本地翻译：{error} 未完成的文本已保存，可稍后重试。",
   " · {0} captures": "· {0} 捕获",
   " · {captures} captures": "· {captures} 捕获",
   "(empty)": "（空）",
@@ -409,10 +412,6 @@
   "My documents": "我的文档",
   "My notes": "我的笔记",
   "Audio notes": "音频笔记",
-  "Choose which audio note libraries appear in navigation.": "选择要在导航栏中显示的音频笔记库。",
-  "At least one audio note library must remain enabled. Existing data is preserved.": "至少保留一个音频笔记库开启，现有数据会保留。",
-  "Hide {0}?": "隐藏{0}？",
-  "This hides {0} from Audio notes navigation. Existing data will be preserved.": "这会从音频笔记导航中隐藏{0}，现有数据会保留。",
   "Local notes": "本地笔记",
   "Official notes": "官方笔记",
   "Voice notes": "语音笔记",
@@ -1520,8 +1519,8 @@
   "Delete folder": "删除文件夹",
   "Delete folder {0}?": "删除文件夹“{0}”？",
   "Notes in this folder will move to all notes.": "此文件夹中的笔记将移回未分组。",
-  "Could not rename folder: {0}": "无法重命名文件夹：{0}"
-  ,"Move to": "移动到",
+  "Could not rename folder: {0}": "无法重命名文件夹：{0}",
+  "Move to": "移动到",
   "Move to uncategorized": "移动到未分类",
   "Could not move document: {0}": "无法移动文档：{0}",
   "Document library unavailable": "文档库不可用",
@@ -1536,22 +1535,70 @@
   "Graph groups": "图谱分组",
   "Show full graph": "显示完整图谱",
   "Unlinked notes": "未关联笔记",
-  "Try a different search or select another group.": "请尝试其他搜索词或选择其他分组。"
-  ,"Hide unlinked": "隐藏未关联笔记"
-  ,"Show unlinked": "显示未关联笔记"
-  ,"Hide arrows": "隐藏箭头"
-  ,"Show arrows": "显示箭头"
-  ,"Graph detail": "图谱细节"
-  ,"Expand neighbors": "展开关联笔记"
-  ,"Back to overview": "返回总览"
-  ,"Neighbors": "关联笔记"
-  ,"Viewing group": "当前分组"
-  ,"Hide audio": "隐藏语音笔记"
-  ,"Show audio": "显示语音笔记"
-  ,"Hide text": "隐藏文本笔记"
-  ,"Show text": "显示文本笔记"
-  ,"Overview": "概览"
-  ,"1 hop": "1 层"
-  ,"2 hops": "2 层"
-  ,"All": "全部"
+  "Try a different search or select another group.": "请尝试其他搜索词或选择其他分组。",
+  "Hide unlinked": "隐藏未关联笔记",
+  "Show unlinked": "显示未关联笔记",
+  "Hide arrows": "隐藏箭头",
+  "Show arrows": "显示箭头",
+  "Graph detail": "图谱细节",
+  "Expand neighbors": "展开关联笔记",
+  "Back to overview": "返回总览",
+  "Neighbors": "关联笔记",
+  "Viewing group": "当前分组",
+  "Hide audio": "隐藏语音笔记",
+  "Show audio": "显示语音笔记",
+  "Hide text": "隐藏文本笔记",
+  "Show text": "显示文本笔记",
+  "Overview": "概览",
+  "1 hop": "1 层",
+  "2 hops": "2 层",
+  "All": "全部",
+  "Link Download": "链接下载",
+  "Link download cancelled.": "链接下载已取消。",
+  "This website requires browser sign-in. Allow access to the default browser's most recently used profile for this link?": "该网站需要登录。是否允许本次链接下载使用默认浏览器最近使用的个人资料中的登录态？",
+  "Install yt-dlp to download links, then try again.": "请先下载安装 yt-dlp，再重试链接下载。",
+  "FFmpeg is missing or cannot run. Download or repair FFmpeg and ffprobe, then retry. Subtitle downloads do not need them.": "FFmpeg 未安装或无法运行，请下载或修复 FFmpeg 和 ffprobe 后重试。下载字幕不需要它们。",
+  "Download a local transcription model in Settings, then retry. The downloaded audio is kept.": "请在设置中下载本地转录模型后重试。已下载的音频会保留。",
+  "Could not read the default browser's recent profile or cookies. Sign in there and check browser access permissions, then retry.": "无法读取默认浏览器最近使用的个人资料或 Cookie。请在该浏览器中登录并检查访问权限后重试。",
+  "The link could not be downloaded. Check the address, network and yt-dlp version, then retry.": "链接下载失败，请检查链接地址、网络和 yt-dlp 版本后重试。",
+  "Could not save the downloaded content. Check free space and folder permissions, then retry.": "无法保存下载内容，请检查剩余空间和文件夹权限后重试。",
+  "Local transcription failed. The downloaded audio is kept; you can retry without downloading again.": "本地转录失败。已保留下载的音频，可直接重试转录，无需重新下载。",
+  "Reading link information…": "正在读取链接信息…",
+  "Downloading subtitles…": "正在下载字幕…",
+  "Downloading audio…": "正在下载音频…",
+  "Transcribing on this device…": "正在本机转录…",
+  "Saving local note…": "正在保存本地笔记…",
+  "Downloading video…": "正在下载视频…",
+  "Enter one HTTP or HTTPS video link.": "请输入一个 HTTP 或 HTTPS 视频链接。",
+  "Playlists and live streams are not supported.": "暂不支持播放列表和直播。",
+  "No audio was downloaded.": "未下载到可用音频。",
+  "Downloaded audio is unavailable.": "已下载的音频不可用。",
+  "No speech was found in the downloaded audio.": "下载的音频中未识别到语音。",
+  "The link changed. Download it without cookies first.": "链接已更改，请先在不使用 Cookie 的情况下下载。",
+  "Saved to local notes.": "已保存到本地笔记。",
+  "Video saved.": "视频已保存。",
+  "Subtitles first. If unavailable, download audio and transcribe on this device.": "优先获取字幕；无可用字幕时下载音频并在本机转录。",
+  "Video link": "视频链接",
+  "Download FFmpeg": "下载 FFmpeg",
+  "Download yt-dlp": "下载 yt-dlp",
+  "Cookies stay on this device and are used only to access this website. Permission applies to this link in this dialog.": "Cookie 由本机读取，仅用于访问该网站。授权仅适用于此弹窗中的当前链接。",
+  "Open model settings": "打开模型设置",
+  "Cancelling…": "正在取消…",
+  "Allow and retry": "允许并重试",
+  "Retry local transcription": "重试本地转录",
+  "Save video…": "保存视频…",
+  "Open local note": "打开本地笔记",
+  "The website rejected the browser login. Sign in to the website in your default browser and retry.": "网站拒绝了当前浏览器登录态。请在默认浏览器中登录该网站后重试。",
+  "A file already exists there. Choose a different filename.": "该位置已有同名文件，请使用其他文件名。",
+  "Floating window": "悬浮窗",
+  "Live transcript": "实时转录",
+  "Latest": "最新内容",
+  "Preview not started": "尚未开始转录",
+  "Live": "实时",
+  "Start live transcription to see captions here.": "开始实时转录后，此处将显示字幕。",
+  "Waiting for speech input…": "等待语音输入…",
+  "Preview paused. Recording continues.": "转录已暂停，录音仍在继续。",
+  "Main window": "主界面",
+  "Recording takes priority. Retranscription will continue when recording ends.": "实时录音优先，重新转录将在录音结束后继续。",
+  "Closing this dialog does not stop the background task.": "关闭此弹框不会停止后台任务。"
 }

@@ -67,15 +67,22 @@ impl Models {
 
     /// Ids the current settings need for meeting processing.
     pub fn meeting_requirements(&self, summarize: bool) -> Vec<String> {
-        let settings = self.shared.settings();
-        let mut ids = configured_speech_model(&settings)
+        self.meeting_requirements_for(&self.shared.settings(), summarize)
+    }
+
+    pub fn meeting_requirements_for(
+        &self,
+        settings: &getnotic_core::Settings,
+        summarize: bool,
+    ) -> Vec<String> {
+        let mut ids = configured_speech_model(settings)
             .into_iter()
             .collect::<Vec<_>>();
         ids.extend(getnotic_speech::models::supporting_ids(
             settings.multi_speaker_diarization,
         ));
         if summarize {
-            ids.extend(self.think_requirements());
+            ids.extend(self.think_requirements_for(settings));
         }
         ids
     }

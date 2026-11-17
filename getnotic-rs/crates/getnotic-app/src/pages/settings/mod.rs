@@ -27,11 +27,10 @@ use crate::state::{AppData, SettingsCategory};
 use crate::theme::{LbThemeExt as _, metric, ty};
 use crate::ui::{self, Ico, settings_row};
 
-pub const CATEGORIES: [SettingsCategory; 5] = [
+pub const CATEGORIES: [SettingsCategory; 4] = [
     SettingsCategory::General,
     SettingsCategory::Meetings,
     SettingsCategory::Models,
-    SettingsCategory::AudioNotes,
     SettingsCategory::Privacy,
 ];
 
@@ -40,7 +39,6 @@ fn category_icon(category: SettingsCategory) -> Ico {
         SettingsCategory::General => Ico::Settings,
         SettingsCategory::Meetings => Ico::Users,
         SettingsCategory::Models => Ico::Package,
-        SettingsCategory::AudioNotes => Ico::AudioLines,
         SettingsCategory::Privacy => Ico::Lock,
     }
 }
@@ -53,9 +51,6 @@ fn category_subtitle(category: SettingsCategory) -> &'static str {
         }
         SettingsCategory::Models => {
             getnotic_i18n::tr("Choose models for transcription, thinking, and search.")
-        }
-        SettingsCategory::AudioNotes => {
-            getnotic_i18n::tr("Choose which audio note libraries appear in navigation.")
         }
         SettingsCategory::Privacy => {
             getnotic_i18n::tr("Control retention, exclusions, and remote processing.")
@@ -347,7 +342,6 @@ impl SettingsPage {
             SettingsCategory::General => self.general_sections(cx),
             SettingsCategory::Meetings => self.meetings_sections(cx),
             SettingsCategory::Models => self.models_sections(window, cx),
-            SettingsCategory::AudioNotes => self.audio_notes_sections(cx),
             SettingsCategory::Privacy => self.privacy_sections(cx),
         }
     }

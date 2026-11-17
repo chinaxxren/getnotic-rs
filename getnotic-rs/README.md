@@ -55,6 +55,10 @@ More screenshots of both apps are in [docs/screenshots](docs/screenshots).
 
 ### NVIDIA CUDA (experimental)
 
+The Rust app pins llama.cpp [`b12441`](https://github.com/ggml-org/llama.cpp/releases/tag/b12441)
+on every platform, including each archive's size and SHA-256 digest. Existing
+model files are reused; the new runtime installs in its own versioned folder.
+
 Settings → Models → llama.cpp offers **CUDA (experimental)** on Linux x86_64 and
 transcription and speaker separation still use their separate CPU engines.
 
@@ -63,7 +67,7 @@ version and each GPU's compute capability (read with `nvidia-smi`):
 
 | Build | Prebuilt kernels | Other GPUs (compiled from PTX) |
 | --- | --- | --- |
-| CUDA 13.4 | RTX 30, 40 and 50 (compute capability 8.6, 8.9, 12.x) on a CUDA 13.0+ driver (R580+) | Turing, A100, H100 and newer with a CUDA 13.4+ driver |
+| CUDA 13.5 | RTX 30, 40 and 50, and GB300 (compute capability 8.6, 8.9, 10.3, 12.x) on a CUDA 13.0+ driver (R580+) | Turing, A100, H100 and newer with a CUDA 13.5+ driver |
 | CUDA 12.8 (Linux) / 12.4 (Windows) | RTX 30 and 40 on a CUDA 12.0+ driver (R525+) | Maxwell, Pascal, Volta, Turing and newer with a CUDA 12.8 / 12.4+ driver |
 
 [NVIDIA's minor-version compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/minor-version-compatibility.html)
@@ -72,7 +76,7 @@ but it compiles PTX only from a toolkit no newer than itself. So a Turing GPU
 on an R580 driver gets the CUDA 12 build, and a GTX 10-series GPU works with a
 CUDA 12.8 (Linux) or 12.4 (Windows) driver. GetNotic takes the newest build
 that every NVIDIA GPU in the PC can run; without `nvidia-smi` it takes one whose
-PTX the driver can compile. `GETNOTIC_CUDA_RUNTIME=13.4`, `12.8` or `12.4` forces
+PTX the driver can compile. `GETNOTIC_CUDA_RUNTIME=13.5`, `12.8` or `12.4` forces
 a build for troubleshooting. Actual device detection and model offload must
 still succeed. Kepler and older GPUs, and drivers older than CUDA 12.0, can keep
 using Vulkan or CPU. **Automatic** continues to select Vulkan or CPU; CUDA
@@ -81,11 +85,11 @@ remains opt-in pending broader hardware validation and performance comparisons.
 GetNotic first tries compatible system CUDA libraries. If the CUDA backend cannot
 use them, it downloads the pinned CUDA runtime, cuBLAS and cuBLASLt libraries into
 its own runtime folder. You do not need the CUDA compiler or full toolkit. A fresh
-download is at most about 594 MB (CUDA 13.4) or 767 MB (CUDA 12.8) on Linux, and
-578 MB (CUDA 13.4) or 658 MB (CUDA 12.4) on Windows. Reusing system libraries
-reduces that to the server archive: about 154 MB for CUDA 13.4, 173 MB for
-CUDA 12.8 and 267 MB for CUDA 12.4, excluding models. Settings estimates the CUDA
-13.4 size until setup has picked a build. Downloads are verified and an
+download is at most about 647 MB (CUDA 13.5) or 794 MB (CUDA 12.8) on Linux, and
+630 MB (CUDA 13.5) or 712 MB (CUDA 12.4) on Windows. Reusing system libraries
+reduces that to the server archive: about 203–204 MB for CUDA 13.5, 200 MB for
+CUDA 12.8 and 320 MB for CUDA 12.4, excluding models. Settings estimates the CUDA
+13.5 size until setup has picked a build. Downloads are verified and an
 incomplete setup does not count as installed.
 
 Changing the backend lets in-flight requests finish; models switch when next
@@ -103,6 +107,9 @@ the server. Transient GPU failures
 preserve installed files. Device probes are cached for the session, and healthy
 helpers are reused before probing. Model Storage lists runtime folders even
 after switching backends.
+
+The NVIDIA hardware results below predate the `b12441` upgrade; they do not
+establish hardware validation of this new build.
 
 For native NVIDIA validation, run the ignored runtime test with
 `GETNOTIC_E2E_BACKEND=cuda` and a separate `GETNOTIC_E2E_ROOT`, and run the
@@ -265,6 +272,84 @@ Your library lives in `~/.local/share/GetNotic` on Linux and `%LOCALAPPDATA%\Get
 Set `GETNOTIC_STORAGE_ROOT` or pass `--getnotic-storage-root <dir>` to use another folder. Logs are in
 the library's `logs` folder.
 
+## Shared live WebSocket transcription and translation
+
+Official and local recording use the same Rust WebSocket client, PCM chunker,
+`transcription` event parser, speaker-turn reducer, `LivePreview` rendering and transcript
+persistence. Endpoint setup selects the URL and credentials: the configured official
+endpoint, or a Rust service bound to `127.0.0.1` on an ephemeral port. The local service
+requires a per-recording bearer token, rejects browser origins, and lives only for that
+recording (including reconnects). It does not create an official meeting or upload notes.
+No Python server or local-only client protocol is used.
+
+The shared client sends 120 ms frames of 16 kHz mono `pcm_s16le` and the existing
+`start`, `pause`, `resume`, and `stop` commands. The local service returns `started`,
+`resumed`, `transcription`, and `stopped`; translated `transcription` messages carry
+`translation_status: "translation"` and the original `utterance_id`. It also implements
+the client's authenticated `/ws/stop` HTTP fallback. Both providers follow the same
+pause/resume and stop path. The common capture mixer combines microphone and system
+sound before streaming; the local recognizer currently labels the mixed stream as one
+unknown speaker, rather than inferring microphone/system identity from separate WAVs.
+
+Choose and install a local transcription model before recording. The ASR worker loads
+and pins it at session start, including pauses; it prepares language-specific recognizers
+before the first chunk. Native streaming models (currently Nemotron Streaming) keep one
+decoder stream, publish provisional `temp` updates, and commit `text` at an endpoint or
+pause/stop. Provisional and final messages keep the same utterance ID. Offline models
+(including Qwen3-ASR and Whisper) retain VAD-based 4–12 second quiet cuts; they do not
+re-decode the entire recording on every frame. The pinned sherpa runtime still uses CPU;
+this change does not enable or claim a validated GPU ASR speedup.
+
+Local translation preloads and holds the installed built-in text model/runtime on its
+own worker, even when summaries use a remote provider. Missing local models never
+trigger remote inference. It translates committed text at sentence boundaries, caps long
+clauses at 384 characters, and uses the last two successful sentence pairs plus up to
+2,048 characters of the session's terminology prompt. ASR models that support hotwords
+also receive that prompt. No provisional hypothesis is translated.
+
+Committed originals and pending translations are checkpointed in the existing SQLite
+transcript. A slow translator never drops a pending sentence or blocks ASR on a full
+translation channel. Translation failures retain their pending tasks. At stop, short audio
+tails are flushed; after ASR finishes, translation gets up to two more seconds to drain,
+and the existing durable processing queue completes the rest (also after restart).
+Its existing three-attempt policy parks repeated failures for manual retry. Cancellation
+is checked between decoder calls and translation stream responses; it cannot interrupt a
+native inference call or model load in the middle. A stalled translation HTTP read may
+remain alive until the underlying request timeout, but does not hold recording stop open.
+
+Audio buffering is bounded to 30 seconds by sample count. Pause/stop controls retain
+ordering and cannot be rejected by a full audio queue. Audio overflow fails the live
+session explicitly, leaving the recorded WAV for batch recovery. The shared client's
+60-second stop-confirmation limit remains. Completed local transcripts are independent
+of the 400-line preview limit. Recovery stays with the recording's local ASR model even
+if the current provider changes. If batch recovery changes text or speaker boundaries,
+identical translated spans are reused and revised spans are queued for fresh translation.
+Temporary audio is removed after a successful complete transcript when audio retention
+is disabled. Pending work and terminology follow the meeting's existing retention rules.
+
+Numeric logs report shared-client first-visible/committed/translated callback latency
+from its first audio input, server ASR time and real-time factor, recent (last 256 calls)
+ASR-call p95, peak queued audio seconds, and peak pending translations. Callback latency
+is not UI paint or word latency, and ASR-call p95 is not an end-to-end latency metric.
+No transcript text or audio is included in these metrics.
+
+Deterministic socket replay tests exercise overload, partial/final revisions, pause/resume,
+translation compensation, cancellation and SQLite restart checkpoints. To measure an
+installed ASR model with an explicitly supplied speech WAV through the same socket/client:
+
+```sh
+GETNOTIC_REPLAY_ROOT=/path/to/model-library \
+GETNOTIC_REPLAY_MODEL=nemotron-3.5-asr-0.6b \
+GETNOTIC_REPLAY_WAV=/path/to/fixture.wav RUST_LOG=info \
+cargo test -p getnotic-engine --release replay_installed_model_over_websocket -- --ignored --nocapture
+```
+
+Use a model ID from Settings → Models. This opt-in replay reads model files and the given
+fixture, sends 120 ms frames at real-time pace, and stores no meeting. It measures ASR and
+transport, not real translation quality/performance. Mock-decoder tests do not establish
+model speed or recognition quality. The existing speech `evaluate` example can measure
+accuracy against a labeled fixture.
+
 ## Build from source
 
 Requires Rust 1.99.1 (pinned in `rust-toolchain.toml`).
@@ -309,6 +394,46 @@ then writes the transcript and notes):
 cargo run -p getnotic-engine --example process_meeting -- <library> mic.wav system.wav \
   --prepare
 ```
+
+## Local link downloads
+
+Local Notes → **Link Download** accepts one HTTP(S) video link. Official Notes
+keeps its existing **Upload File** workflow. The separate link dialog downloads
+usable subtitles first (preferred language, manual before automatic), falling
+back to audio and local transcription. It never calls the official import API.
+Downloaded sources stay with the note; failed local transcription can be retried
+without downloading again. The dialog also offers an explicit **Save video…**
+action after creating the note, without overwriting an existing file.
+
+Install `yt-dlp` on PATH. Install `ffmpeg` (including `ffprobe`) when prompted for
+audio/video processing; subtitles work without it. On macOS, Homebrew's
+`/opt/homebrew/bin` and `/usr/local/bin` are also searched. The download buttons
+open the official installation pages; GetNotic does not install executables
+without user action. Download a local transcription model under Settings → Models
+before transcribing audio. No model is needed to import subtitles.
+
+After either subtitle import or audio transcription,
+the dialog wakes the existing durable processing queue: automatic summaries follow
+`auto_summarize`, and translation follows `live_translation` and the selected target
+language. The actual subtitle language is used as the source (older imports fall back
+to the transcription language/auto-detection), not the microphone language picker.
+Same-language captions are not translated again. The built-in model generates the
+summary before translating the full transcript. Missing local text models leave the job
+waiting for models; automatic continuation neither downloads them nor uses a remote
+provider. Pending work survives restart. For an older downloaded note, **Generate
+summary / Retry** also prepares any missing translation tasks without downloading the
+video again.
+
+Only a login/access failure offers browser-cookie authorization. It uses the
+system default browser and its recent profile, never a browser picker or a
+fallback scan. Supported handlers are Chrome, Chromium, Edge, Brave, Firefox and
+Safari (macOS). Chromium uses `Local State`; Firefox uses session activity, not
+profile-folder modification times. Safari uses cookie-store activity as a heuristic.
+Unsupported handlers or ambiguous profiles
+report an error. Browser encryption, OS permissions and site restrictions can
+still prevent cookie access. Permission lasts only for that link in that dialog.
+User yt-dlp configuration and plugins are disabled. Playlists and live streams
+are not supported. Keep yt-dlp current as websites change.
 
 ## Interface languages
 

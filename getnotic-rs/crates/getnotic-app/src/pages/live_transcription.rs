@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use getnotic_engine::AudioSource;
 use getnotic_engine::{LivePreviewCommand, LivePreviewState};
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, v_flex};
@@ -41,7 +41,6 @@ pub struct LiveTranscriptionPage {
     notes_saved: String,
     notes_remote_saved: String,
     notes_save_task: Option<Task<()>>,
-    preview_requested: bool,
     _subscription: Subscription,
     _notes_subscription: Subscription,
 }
@@ -105,7 +104,6 @@ impl LiveTranscriptionPage {
             notes_saved: String::new(),
             notes_remote_saved: String::new(),
             notes_save_task: None,
-            preview_requested: false,
             _subscription: subscription,
             _notes_subscription: note_subscription,
         }
@@ -118,34 +116,16 @@ impl LiveTranscriptionPage {
         });
     }
 
-    /// Starts the live preview with each recording and keeps the newest line in view.
+    /// Follows the engine-owned session and keeps the newest line in view.
     fn sync(&mut self, cx: &mut Context<Self>) {
-        let (meeting, preview_off, line_count) = {
+        let (meeting, line_count) = {
             let data = self.data.read(cx);
             (
                 data.recording.meeting().map(|meeting| meeting.id),
-                data.live_preview.state == LivePreviewState::Off,
                 data.live_preview.lines.len(),
             )
         };
-        match meeting {
-            Some(id) => {
-                self.recording = Some(id);
-                if preview_off && !self.preview_requested {
-                    self.preview_requested = true;
-                    self.send(
-                        LivePreviewCommand::Start {
-                            from_beginning: true,
-                        },
-                        cx,
-                    );
-                }
-            }
-            None => {
-                self.recording = None;
-                self.preview_requested = false;
-            }
-        }
+        self.recording = meeting;
         if line_count != self.seen_lines {
             if line_count > self.seen_lines {
                 self.transcript_state.splice(
@@ -241,6 +221,18 @@ impl LiveTranscriptionPage {
         h_flex()
             .items_center()
             .gap(px(14.))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(e.secondary)
+                    .child(getnotic_i18n::tr(
+                        if self.data.read(cx).settings.model_source.is_official() {
+                            "Official notes"
+                        } else {
+                            "Local notes"
+                        },
+                    )),
+            )
             .child(primary)
             .child(stop)
             .child(
@@ -438,13 +430,15 @@ impl LiveTranscriptionPage {
             .gap(px(14.))
             .child(
                 Button::new("show-live-hud")
-                    .outline()
+                    .ghost()
                     .small()
+                    .border_1()
+                    .border_color(e.border)
+                    .rounded(px(6.))
                     .h(metric::CONTROL_HEIGHT)
                     .disabled(!recording_active)
-                    .border_color(e.border)
-                    .bg(e.card)
                     .text_color(e.text)
+                    .icon(ui::icon(Ico::PictureInPicture2, px(14.), e.text))
                     .label(getnotic_i18n::tr("Floating window"))
                     .on_click(move |_, window, cx| {
                         crate::hud::set_visible(true, cx);

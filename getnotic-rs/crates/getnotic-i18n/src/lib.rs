@@ -401,6 +401,25 @@ mod tests {
     }
 
     #[test]
+    fn local_translation_setup_errors_are_translated() {
+        let error = translate(
+            "zh-Hans",
+            "Install or update the llama.cpp runtime in Settings → Models for local translation. Existing model files do not need to be downloaded again.",
+        );
+        let message = format_in(
+            "zh-Hans",
+            "Local translation: {error}. Unfinished text is saved for retry.",
+            &[("error", error.to_string())],
+        );
+        assert!(message.starts_with("本地翻译："));
+        assert!(message.contains("无需重新下载已有模型"));
+        assert!(message.contains("未完成的文本已保存"));
+        let key =
+            "Install the selected built-in text model in Settings → Models for local translation.";
+        assert_ne!(translate("zh-Hans", key), key);
+    }
+
+    #[test]
     fn document_workspace_strings_are_translated() {
         for key in [
             "Documents",

@@ -18,7 +18,15 @@ impl MeetingsPage {
         if !doc.has_audio || doc.meeting.is_live() {
             return;
         }
-        let (mic, system, id) = (doc.mic.clone(), doc.system.clone(), doc.meeting.id);
+        let audio = self.data.read(cx).library.audio(&doc.meeting);
+        if audio.mic.is_none() && audio.system.is_none() {
+            log::debug!(
+                "audio no longer available for {}; skipping playback",
+                doc.meeting.id
+            );
+            return;
+        }
+        let (mic, system, id) = (audio.mic, audio.system, doc.meeting.id);
         self.player_loading = true;
         cx.spawn(async move |this, cx| {
             let opened = cx
@@ -84,14 +92,6 @@ impl MeetingsPage {
         if !player.is_playing() {
             self.start(player.play(), cx);
         }
-    }
-
-    /// Plays a short excerpt (speaker review "Listen").
-    pub(super) fn play_excerpt(&mut self, start: f64, end: f64, cx: &mut Context<Self>) {
-        let Some(player) = self.player.clone() else {
-            return;
-        };
-        self.start(player.play_range(start, end), cx);
     }
 
     /// Moves the playhead to `fraction` of the recording.

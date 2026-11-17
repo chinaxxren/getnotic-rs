@@ -6,13 +6,15 @@
 mod ask;
 pub mod cloud_transcription;
 pub mod events;
-mod getnotic_realtime;
 mod indexing;
 pub mod library_ops;
-mod live;
+pub mod link_download;
 mod live_segments;
+mod local_realtime;
+mod local_translation;
 mod models;
 mod pipeline;
+mod realtime;
 mod recording;
 mod retention;
 pub mod secrets;
@@ -193,7 +195,6 @@ fn dispatch(shared: Arc<Shared>, receiver: Receiver<Command>) {
     let models = models::Models::new(shared.clone());
     let pipeline = pipeline::Pipeline::start(shared.clone(), models.clone());
     let recording = recording::Recording::new(shared.clone(), pipeline.clone());
-    let live = live::LiveTranscriber::new(shared.clone(), models.clone());
     models.publish_status();
     indexing::start(shared.clone(), models.clone());
     retention::start(shared.clone());
@@ -219,26 +220,9 @@ fn dispatch(shared: Arc<Shared>, receiver: Receiver<Command>) {
                     app_name,
                     audio_source,
                 });
-                if !recording.uses_official_realtime()
-                    && uses_local_realtime(&shared.settings())
-                    && let Some(folder) = recording.active_folder()
-                {
-                    live.prepare(folder);
-                }
             }
-            Command::StopRecording => {
-                let local_preview = if !recording.uses_official_realtime()
-                    && uses_local_realtime(&shared.settings())
-                {
-                    Some(live.snapshot())
-                } else {
-                    None
-                };
-                if local_preview.is_some() {
-                    live.stop();
-                }
-                recording.stop_with_local_preview(local_preview);
-            }
+            Command::StopRecording => recording.stop(),
+            Command::ResumeProcessing(meeting_id) => pipeline.resume(meeting_id),
             Command::ProcessMeeting {
                 meeting_id,
                 transcribe,
@@ -317,15 +301,11 @@ fn dispatch(shared: Arc<Shared>, receiver: Receiver<Command>) {
             Command::LivePreview(command) => match command {
                 LivePreviewCommand::Start { from_beginning } => {
                     log::info!("live transcript command: start from_beginning={from_beginning}");
-                    if !recording.resume() {
-                        live.start(from_beginning);
-                    }
+                    recording.resume();
                 }
                 LivePreviewCommand::Pause => {
                     log::info!("live transcript command: pause");
-                    if !recording.pause() {
-                        live.pause();
-                    }
+                    recording.pause();
                 }
             },
             Command::Shutdown => break,
@@ -333,7 +313,6 @@ fn dispatch(shared: Arc<Shared>, receiver: Receiver<Command>) {
     }
 
     shared.shutting_down.store(true, Ordering::Relaxed);
-    live.stop();
     recording.stop_for_shutdown();
     pipeline.stop();
     shared.runtime.shutdown();

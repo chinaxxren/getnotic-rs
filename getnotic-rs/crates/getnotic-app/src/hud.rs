@@ -162,6 +162,14 @@ impl Hud {
         cx.remove_global::<HudWindow>();
         window.remove_window();
     }
+
+    fn restore_main_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.data.update(cx, |data, cx| {
+            data.navigate(crate::state::Section::LiveTranscription, cx);
+        });
+        self.close(window, cx);
+        crate::desktop::show_main_window(cx);
+    }
 }
 
 impl Render for Hud {
@@ -219,21 +227,25 @@ impl Render for Hud {
                             .gap(px(6.))
                             .child(
                                 div()
-                                    .max_w(px(230.))
+                                    .max_w(px(100.))
                                     .truncate()
                                     .text_size(px(11.))
                                     .text_color(status_color)
                                     .child(status),
                             )
                             .child(
-                                Button::new("recording-hud-close")
+                                Button::new("recording-hud-restore")
                                     .ghost()
                                     .small()
-                                    .icon(ui::icon(Ico::X, px(13.), lb.text_secondary))
-                                    .tooltip(getnotic_i18n::tr("Close floating window"))
-                                    .on_click(
-                                        cx.listener(|this, _, window, cx| this.close(window, cx)),
-                                    ),
+                                    .border_1()
+                                    .border_color(lb.separator)
+                                    .rounded(px(6.))
+                                    .text_color(lb.text)
+                                    .icon(ui::icon(Ico::AppWindow, px(14.), lb.text))
+                                    .label(getnotic_i18n::tr("Main window"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.restore_main_window(window, cx);
+                                    })),
                             ),
                     ),
             )
@@ -345,14 +357,13 @@ impl Render for Hud {
                         )
                     }),
             )
-            .on_click(|event, window, cx| {
-                if event.click_count() == 2 {
-                    HUD_VISIBLE.store(false, Ordering::Relaxed);
-                    cx.remove_global::<HudWindow>();
-                    window.remove_window();
-                    crate::desktop::show_main_window(cx);
-                }
-            })
+            .on_click(
+                cx.listener(|this, event: &gpui_kit::ClickEvent, window, cx| {
+                    if event.click_count() == 2 {
+                        this.restore_main_window(window, cx);
+                    }
+                }),
+            )
     }
 }
 
@@ -502,11 +513,14 @@ mod tests {
             state: LivePreviewState::Running,
             ..Default::default()
         };
-        assert_eq!(empty_message(&preview), "Waiting for speech input…");
+        assert_eq!(
+            empty_message(&preview),
+            getnotic_i18n::tr("Waiting for speech input…")
+        );
         preview.state = LivePreviewState::Paused;
         assert_eq!(
             empty_message(&preview),
-            "Preview paused. Recording continues."
+            getnotic_i18n::tr("Preview paused. Recording continues.")
         );
         preview.state = LivePreviewState::Failed("model missing".into());
         assert_eq!(empty_message(&preview), "model missing");

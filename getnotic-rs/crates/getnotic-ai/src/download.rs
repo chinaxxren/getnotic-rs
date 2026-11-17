@@ -88,6 +88,7 @@ pub(crate) fn download_with(
     progress: &mut dyn FnMut(u64, u64),
     options: &Options,
 ) -> Result<()> {
+    crate::error::check_cancelled(cancel)?;
     if let Some(refusal) = source_refusal(&spec.url, &spec.sha256, options.allow_loopback_http) {
         bail!(refusal);
     }
@@ -118,6 +119,8 @@ pub(crate) fn download_with(
         }
     }
 
+    progress(0, spec.size);
+    crate::error::check_cancelled(cancel)?;
     let agent = download_agent(options);
     let probe = probe(&agent, &spec.url)?;
     if let Some(total) = probe.total_bytes
@@ -467,7 +470,6 @@ fn download_ranged(
             done.load(Ordering::Relaxed)
         );
     }
-    let _ = fs::remove_file(manifest);
     Ok(())
 }
 
@@ -1196,6 +1198,55 @@ mod tests {
             Some(AiError::Cancelled)
         ));
         assert!(!spec.dest.exists());
+        assert!(server.requests().is_empty());
+    }
+
+    #[test]
+    fn cancellation_before_verification_resumes_without_fetching_ranges_again() {
+        let bytes = payload(2_000);
+        let server = StubServer::start(StubResponse::file_route("/resume.gguf", bytes.clone()));
+        let dir = tempfile::tempdir().unwrap();
+        let spec = spec(
+            &server,
+            "/resume.gguf",
+            &bytes,
+            dir.path().join("resume.gguf"),
+        );
+        let cancel = AtomicBool::new(false);
+        let options = options();
+        let agent = download_agent(&options);
+        let probe = probe(&agent, &spec.url).unwrap();
+        download_ranged(
+            &agent,
+            &spec,
+            &with_suffix(&spec.dest, ".part"),
+            &with_suffix(&spec.dest, ".part.json"),
+            probe.validator.as_deref(),
+            &options,
+            &cancel,
+            &mut |_, _| {},
+        )
+        .unwrap();
+        assert!(with_suffix(&spec.dest, ".part.json").exists());
+        cancel.store(true, Ordering::Relaxed);
+        let result = download_with(&spec, &cancel, &mut |_, _| {}, &options);
+        assert!(crate::error::is_cancelled(&result.unwrap_err()));
+        let gets = server
+            .requests()
+            .iter()
+            .filter(|r| r.method == "GET")
+            .count();
+        cancel.store(false, Ordering::Relaxed);
+        download_with(&spec, &cancel, &mut |_, _| {}, &options).unwrap();
+        assert_eq!(
+            server
+                .requests()
+                .iter()
+                .filter(|r| r.method == "GET")
+                .count(),
+            gets
+        );
+        assert_eq!(fs::read(&spec.dest).unwrap(), bytes);
     }
 
     fn tar_gz(entries: &[(&str, &[u8])], links: &[(&str, &str)]) -> Vec<u8> {

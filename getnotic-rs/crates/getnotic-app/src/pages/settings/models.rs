@@ -25,7 +25,7 @@ use gpui_kit::{
 };
 
 use super::{Section, SettingsPage};
-use crate::state::{AppData, AppEvent};
+use crate::state::{AppData, AppEvent, DownloadProgress};
 use crate::theme::{LbThemeExt as _, ty};
 use crate::ui::{self, Ico, settings_row};
 
@@ -34,6 +34,17 @@ type ModelChoice = (SharedString, bool, Box<dyn Fn(&mut Settings)>);
 
 /// The engine's id for the llama.cpp binaries (`getnotic_engine` `RUNTIME_ID`).
 pub const RUNTIME_ID: &str = "llama-runtime";
+
+fn downloading_progress(
+    needs: &[String],
+    downloads: &std::collections::HashMap<String, DownloadProgress>,
+) -> Option<f32> {
+    needs
+        .iter()
+        .filter_map(|id| downloads.get(id))
+        .find(|d| d.error.is_none())
+        .map(|d| d.fraction())
+}
 
 fn configured_speech_model(settings: &Settings) -> Option<String> {
     match &settings.transcription_config.default {
@@ -57,7 +68,7 @@ fn configured_speech_label(settings: &Settings) -> String {
     }
 }
 
-fn set_local_speech_model(settings: &mut Settings, model: &str) {
+pub(crate) fn set_local_speech_model(settings: &mut Settings, model: &str) {
     if let TranscriptionProviderConfig::Remote { .. } = settings.transcription_config.default {
         settings.remote_transcription_config = Some(settings.transcription_config.default.clone());
     }
@@ -460,71 +471,6 @@ impl SettingsPage {
         self.combined_models(window, cx)
     }
 
-    pub(super) fn audio_notes_sections(&self, cx: &mut Context<Self>) -> Vec<Section> {
-        let settings = self.data.read(cx).settings.clone();
-        let data = self.data.clone();
-        let official = settings_row::row(
-            "settings.officialNotesEnabled",
-            getnotic_i18n::tr("Official notes"),
-            Some(
-                getnotic_i18n::tr(
-                    "At least one audio note library must remain enabled. Existing data is preserved.",
-                )
-                .into(),
-            ),
-            settings_row::switch(
-                "settings.officialNotesEnabled-switch",
-                settings.official_notes_enabled,
-                {
-                    let data = data.clone();
-                    move |checked, window, cx| {
-                        if checked {
-                            data.update(cx, |data, cx| {
-                                data.update_settings(|s| s.official_notes_enabled = true, cx)
-                            });
-                        } else {
-                            confirm_hide_note_source(data.clone(), true, window, cx);
-                        }
-                    }
-                },
-            )
-            .disabled(!settings.local_notes_enabled),
-            self.is_focused("settings.officialNotesEnabled"),
-            cx,
-        );
-        let local = settings_row::row(
-            "settings.localNotesEnabled",
-            getnotic_i18n::tr("Local notes"),
-            Some(
-                getnotic_i18n::tr(
-                    "At least one audio note library must remain enabled. Existing data is preserved.",
-                )
-                .into(),
-            ),
-            settings_row::switch(
-                "settings.localNotesEnabled-switch",
-                settings.local_notes_enabled,
-                move |checked, window, cx| {
-                    if checked {
-                        data.update(cx, |data, cx| {
-                            data.update_settings(|s| s.local_notes_enabled = true, cx)
-                        });
-                    } else {
-                        confirm_hide_note_source(data.clone(), false, window, cx);
-                    }
-                },
-            )
-            .disabled(!settings.official_notes_enabled),
-            self.is_focused("settings.localNotesEnabled"),
-            cx,
-        );
-        vec![
-            Section::new(None)
-                .row("settings.officialNotesEnabled", official)
-                .row("settings.localNotesEnabled", local),
-        ]
-    }
-
     fn combined_models(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Section> {
         let settings = self.data.read(cx).settings.clone();
         let speech_remote = is_remote_speech(&settings);
@@ -616,12 +562,7 @@ impl SettingsPage {
         } else {
             Vec::new()
         };
-        let progress = |needs: &[String]| {
-            needs
-                .iter()
-                .find_map(|id| downloads.get(id))
-                .map(|d| d.fraction())
-        };
+        let progress = |needs: &[String]| downloading_progress(needs, &downloads);
         let page = cx.entity();
         let speech_remote = is_remote_speech(&settings);
         let speech_data = self.data.clone();
@@ -1128,6 +1069,13 @@ impl SettingsPage {
             .cloned()
             .collect();
         let missing_bytes: u64 = missing.iter().map(|id| model_bytes(id, &settings)).sum();
+        let download_error = row.needs.iter().find_map(|id| {
+            self.data
+                .read(cx)
+                .downloads
+                .get(id)
+                .and_then(|d| d.error.clone())
+        });
         let status: Option<(SharedString, gpui_kit::Hsla)> =
             match (row.downloading, row.ready, &remote) {
                 (Some(fraction), _, _) => Some((
@@ -1137,6 +1085,10 @@ impl SettingsPage {
                     )
                     .into(),
                     lb.text_secondary,
+                )),
+                (None, _, None) if download_error.is_some() => Some((
+                    getnotic_i18n::tr("Download failed").into(),
+                    lb.attention_text,
                 )),
                 (None, false, None) if missing_bytes > 0 => Some((
                     getnotic_i18n::format(
@@ -1286,7 +1238,11 @@ impl SettingsPage {
                                         .xsmall()
                                         .text_color(lb.accent_text)
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .label(getnotic_i18n::tr("Download"))
+                                        .label(getnotic_i18n::tr(if download_error.is_some() {
+                                            "Retry"
+                                        } else {
+                                            "Download"
+                                        }))
                                         .on_click(move |_, _, cx| {
                                             data.update(cx, |data, cx| {
                                                 for id in &ids {
@@ -1795,76 +1751,6 @@ impl SettingsPage {
     }
 }
 
-fn confirm_hide_note_source(
-    data: Entity<AppData>,
-    official: bool,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let source = getnotic_i18n::tr(if official {
-        "Official notes"
-    } else {
-        "Local notes"
-    });
-    let title = getnotic_i18n::format("Hide {0}?", &[("0", source.to_string())]);
-    let message = getnotic_i18n::format(
-        "This hides {0} from Audio notes navigation. Existing data will be preserved.",
-        &[("0", source.to_string())],
-    );
-    window.open_dialog(cx, move |dialog, _, cx| {
-        let lb = cx.lb().clone();
-        let data = data.clone();
-        let title = title.clone();
-        let message = message.clone();
-        dialog
-            .w(px(440.))
-            .title(
-                div()
-                    .text_size(ty::COLUMN_TITLE)
-                    .font_weight(FontWeight::BOLD)
-                    .child(title),
-            )
-            .child(
-                div()
-                    .text_size(ty::BODY)
-                    .text_color(lb.text_secondary)
-                    .child(crate::ui::text::paragraph(message)),
-            )
-            .footer(
-                h_flex()
-                    .justify_end()
-                    .gap(px(8.))
-                    .child(
-                        crate::ui::controls::bordered(
-                            "hide-note-source-cancel",
-                            getnotic_i18n::tr("Cancel"),
-                        )
-                        .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        Button::new("hide-note-source-confirm")
-                            .danger()
-                            .label(getnotic_i18n::tr("Hide"))
-                            .on_click(move |_, window, cx| {
-                                data.update(cx, |data, cx| {
-                                    data.update_settings(
-                                        |settings| {
-                                            if official {
-                                                settings.official_notes_enabled = false;
-                                            } else {
-                                                settings.local_notes_enabled = false;
-                                            }
-                                        },
-                                        cx,
-                                    );
-                                });
-                                window.close_dialog(cx);
-                            }),
-                    ),
-            )
-    });
-}
-
 /// The selected subscription model, or its provider name before selection.
 fn plan_model_name(settings: &Settings) -> String {
     let Some(plan) = settings.think_plan() else {
@@ -1955,6 +1841,28 @@ fn confirm_remove(data: Entity<AppData>, id: String, window: &mut Window, cx: &m
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_download_does_not_hide_retry_or_another_active_download() {
+        let needs = vec!["model".into(), "runtime".into()];
+        let mut downloads = std::collections::HashMap::from([(
+            "model".into(),
+            DownloadProgress {
+                error: Some("Network unavailable".into()),
+                ..Default::default()
+            },
+        )]);
+        assert_eq!(downloading_progress(&needs, &downloads), None);
+        downloads.insert(
+            "runtime".into(),
+            DownloadProgress {
+                done_bytes: 25,
+                total_bytes: 100,
+                error: None,
+            },
+        );
+        assert_eq!(downloading_progress(&needs, &downloads), Some(0.25));
+    }
 
     #[test]
     fn model_labels_are_stable() {

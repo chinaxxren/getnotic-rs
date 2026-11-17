@@ -19,10 +19,35 @@ pub struct Transcript {
     pub speaker_aliases: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub echo_report: Option<EchoReport>,
-    /// Live translations from GetNotic, one per speaker turn, kept beside the
+    /// Live translations from the selected endpoint, kept beside the
     /// segments so the original text is never rewritten.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub translations: Vec<TurnTranslation>,
+    /// Unfinished local translations survive recording stop and pipeline retries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_translation: Option<LocalTranslation>,
+    /// A local recording's recovery must not switch to a newly configured cloud provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_asr_model: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalTranslation {
+    pub source_language: String,
+    pub target_language: String,
+    pub vocabulary: String,
+    pub pending: Vec<PendingTranslation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingTranslation {
+    pub id: String,
+    pub start: f64,
+    pub end: f64,
+    pub speaker: String,
+    pub text: String,
 }
 
 /// The translation of one live speaker turn starting at `start`.

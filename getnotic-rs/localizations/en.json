@@ -1,4 +1,7 @@
 {
+  "Install the selected built-in text model in Settings → Models for local translation.": "Install the selected built-in text model in Settings → Models for local translation.",
+  "Install or update the llama.cpp runtime in Settings → Models for local translation. Existing model files do not need to be downloaded again.": "Install or update the llama.cpp runtime in Settings → Models for local translation. Existing model files do not need to be downloaded again.",
+  "Local translation: {error}. Unfinished text is saved for retry.": "Local translation: {error}. Unfinished text is saved for retry.",
   " · {0} captures": " · {0} captures",
   " · {captures} captures": " · {captures} captures",
   "(empty)": "(empty)",
@@ -409,10 +412,6 @@
   "My documents": "My documents",
   "My notes": "My notes",
   "Audio notes": "Audio notes",
-  "Choose which audio note libraries appear in navigation.": "Choose which audio note libraries appear in navigation.",
-  "At least one audio note library must remain enabled. Existing data is preserved.": "At least one audio note library must remain enabled. Existing data is preserved.",
-  "Hide {0}?": "Hide {0}?",
-  "This hides {0} from Audio notes navigation. Existing data will be preserved.": "This hides {0} from Audio notes navigation. Existing data will be preserved.",
   "Local notes": "Local notes",
   "Official notes": "Official notes",
   "Voice notes": "Voice notes",
@@ -1520,8 +1519,8 @@
   "Delete folder": "Delete folder",
   "Delete folder {0}?": "Delete folder {0}?",
   "Notes in this folder will move to all notes.": "Notes in this folder will move to Ungrouped.",
-  "Could not rename folder: {0}": "Could not rename folder: {0}"
-  ,"Move to": "Move to",
+  "Could not rename folder: {0}": "Could not rename folder: {0}",
+  "Move to": "Move to",
   "Move to uncategorized": "Move to uncategorized",
   "Could not move document: {0}": "Could not move document: {0}",
   "Document library unavailable": "Document library unavailable",
@@ -1536,22 +1535,70 @@
   "Graph groups": "Graph groups",
   "Show full graph": "Show full graph",
   "Unlinked notes": "Unlinked notes",
-  "Try a different search or select another group.": "Try a different search or select another group."
-  ,"Hide unlinked": "Hide unlinked"
-  ,"Show unlinked": "Show unlinked"
-  ,"Hide arrows": "Hide arrows"
-  ,"Show arrows": "Show arrows"
-  ,"Graph detail": "Graph detail"
-  ,"Expand neighbors": "Expand neighbors"
-  ,"Back to overview": "Back to overview"
-  ,"Neighbors": "Neighbors"
-  ,"Viewing group": "Viewing group"
-  ,"Hide audio": "Hide audio"
-  ,"Show audio": "Show audio"
-  ,"Hide text": "Hide text"
-  ,"Show text": "Show text"
-  ,"Overview": "Overview"
-  ,"1 hop": "1 hop"
-  ,"2 hops": "2 hops"
-  ,"All": "All"
+  "Try a different search or select another group.": "Try a different search or select another group.",
+  "Hide unlinked": "Hide unlinked",
+  "Show unlinked": "Show unlinked",
+  "Hide arrows": "Hide arrows",
+  "Show arrows": "Show arrows",
+  "Graph detail": "Graph detail",
+  "Expand neighbors": "Expand neighbors",
+  "Back to overview": "Back to overview",
+  "Neighbors": "Neighbors",
+  "Viewing group": "Viewing group",
+  "Hide audio": "Hide audio",
+  "Show audio": "Show audio",
+  "Hide text": "Hide text",
+  "Show text": "Show text",
+  "Overview": "Overview",
+  "1 hop": "1 hop",
+  "2 hops": "2 hops",
+  "All": "All",
+  "Link Download": "Link Download",
+  "Link download cancelled.": "Link download cancelled.",
+  "This website requires browser sign-in. Allow access to the default browser's most recently used profile for this link?": "This website requires browser sign-in. Allow access to the default browser's most recently used profile for this link?",
+  "Install yt-dlp to download links, then try again.": "Install yt-dlp to download links, then try again.",
+  "FFmpeg is missing or cannot run. Download or repair FFmpeg and ffprobe, then retry. Subtitle downloads do not need them.": "FFmpeg is missing or cannot run. Download or repair FFmpeg and ffprobe, then retry. Subtitle downloads do not need them.",
+  "Download a local transcription model in Settings, then retry. The downloaded audio is kept.": "Download a local transcription model in Settings, then retry. The downloaded audio is kept.",
+  "Could not read the default browser's recent profile or cookies. Sign in there and check browser access permissions, then retry.": "Could not read the default browser's recent profile or cookies. Sign in there and check browser access permissions, then retry.",
+  "The link could not be downloaded. Check the address, network and yt-dlp version, then retry.": "The link could not be downloaded. Check the address, network and yt-dlp version, then retry.",
+  "Could not save the downloaded content. Check free space and folder permissions, then retry.": "Could not save the downloaded content. Check free space and folder permissions, then retry.",
+  "Local transcription failed. The downloaded audio is kept; you can retry without downloading again.": "Local transcription failed. The downloaded audio is kept; you can retry without downloading again.",
+  "Reading link information…": "Reading link information…",
+  "Downloading subtitles…": "Downloading subtitles…",
+  "Downloading audio…": "Downloading audio…",
+  "Transcribing on this device…": "Transcribing on this device…",
+  "Saving local note…": "Saving local note…",
+  "Downloading video…": "Downloading video…",
+  "Enter one HTTP or HTTPS video link.": "Enter one HTTP or HTTPS video link.",
+  "Playlists and live streams are not supported.": "Playlists and live streams are not supported.",
+  "No audio was downloaded.": "No audio was downloaded.",
+  "Downloaded audio is unavailable.": "Downloaded audio is unavailable.",
+  "No speech was found in the downloaded audio.": "No speech was found in the downloaded audio.",
+  "The link changed. Download it without cookies first.": "The link changed. Download it without cookies first.",
+  "Saved to local notes.": "Saved to local notes.",
+  "Video saved.": "Video saved.",
+  "Subtitles first. If unavailable, download audio and transcribe on this device.": "Subtitles first. If unavailable, download audio and transcribe on this device.",
+  "Video link": "Video link",
+  "Download FFmpeg": "Download FFmpeg",
+  "Download yt-dlp": "Download yt-dlp",
+  "Cookies stay on this device and are used only to access this website. Permission applies to this link in this dialog.": "Cookies stay on this device and are used only to access this website. Permission applies to this link in this dialog.",
+  "Open model settings": "Open model settings",
+  "Cancelling…": "Cancelling…",
+  "Allow and retry": "Allow and retry",
+  "Retry local transcription": "Retry local transcription",
+  "Save video…": "Save video…",
+  "Open local note": "Open local note",
+  "The website rejected the browser login. Sign in to the website in your default browser and retry.": "The website rejected the browser login. Sign in to the website in your default browser and retry.",
+  "A file already exists there. Choose a different filename.": "A file already exists there. Choose a different filename.",
+  "Floating window": "Floating window",
+  "Live transcript": "Live transcript",
+  "Latest": "Latest",
+  "Preview not started": "Preview not started",
+  "Live": "Live",
+  "Start live transcription to see captions here.": "Start live transcription to see captions here.",
+  "Waiting for speech input…": "Waiting for speech input…",
+  "Preview paused. Recording continues.": "Preview paused. Recording continues.",
+  "Main window": "Main window",
+  "Recording takes priority. Retranscription will continue when recording ends.": "Recording takes priority. Retranscription will continue when recording ends.",
+  "Closing this dialog does not stop the background task.": "Closing this dialog does not stop the background task."
 }

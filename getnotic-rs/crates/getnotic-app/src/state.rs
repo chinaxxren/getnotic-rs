@@ -37,7 +37,6 @@ pub enum MeetingTab {
     Transcript,
     Notes,
     ManualNotes,
-    Review,
 }
 
 /// Settings categories, in sidebar order.
@@ -47,7 +46,6 @@ pub enum SettingsCategory {
     General,
     Meetings,
     Models,
-    AudioNotes,
     Privacy,
 }
 
@@ -236,8 +234,6 @@ impl AppData {
         self.update_settings(
             |settings| {
                 settings.model_source = getnotic_core::settings::ModelSource::Official;
-                settings.official_notes_enabled = true;
-                settings.local_notes_enabled = false;
             },
             cx,
         );
@@ -262,8 +258,6 @@ impl AppData {
         self.update_settings(
             |settings| {
                 settings.model_source = getnotic_core::settings::ModelSource::Local;
-                settings.official_notes_enabled = false;
-                settings.local_notes_enabled = true;
             },
             cx,
         );
@@ -767,13 +761,6 @@ impl AppData {
     pub fn update_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
         let before = self.settings.clone();
         change(&mut self.settings);
-        if !self.settings.official_notes_enabled && !self.settings.local_notes_enabled {
-            if before.local_notes_enabled {
-                self.settings.local_notes_enabled = true;
-            } else {
-                self.settings.official_notes_enabled = true;
-            }
-        }
         if self.settings == before {
             return;
         }
@@ -801,6 +788,20 @@ impl AppData {
 
     // ------------------------------------------------------------- recording
 
+    pub fn open_live_transcription(
+        &mut self,
+        source: getnotic_core::settings::ModelSource,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.recording.is_active() {
+            self.update_settings(|settings| configure_live_source(settings, source), cx);
+        }
+        self.navigate(Section::LiveTranscription, cx);
+        if self.settings.model_source.is_official() && self.auth_state == AuthState::LoggedOut {
+            cx.emit(AppEvent::ShowLogin);
+        }
+    }
+
     pub fn toggle_recording(&mut self, cx: &mut Context<Self>) {
         if self.recording.is_active() {
             self.stop_recording(cx);
@@ -810,6 +811,23 @@ impl AppData {
     }
 
     pub fn start_recording(&mut self, cx: &mut Context<Self>) {
+        if self.recording.is_active() {
+            return;
+        }
+        if self.settings.model_source.is_official() && self.auth_state == AuthState::LoggedOut {
+            cx.emit(AppEvent::ShowLogin);
+            return;
+        }
+        if self.settings.model_source == getnotic_core::settings::ModelSource::Local
+            && let getnotic_core::settings::TranscriptionProviderConfig::Local { model, .. } =
+                &self.settings.transcription_config.default
+            && !self.models.installed.contains(model)
+        {
+            self.settings_category = SettingsCategory::Models;
+            self.navigate(Section::Settings, cx);
+            self.show_message(getnotic_i18n::tr("Local model settings"), cx);
+            return;
+        }
         self.live_preview = getnotic_engine::LivePreview::default();
         cx.emit(AppEvent::StartRecording(self.recording_audio_source));
         cx.notify();
@@ -861,8 +879,10 @@ impl AppData {
 /// `digest_running`, …) followed by `revision` bumps when files changed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AppEvent {
+    ShowLogin,
     StartRecording(getnotic_engine::AudioSource),
     StopRecording,
+    ResumeProcessing(Uuid),
     SettingsChanged,
     AppearanceChanged,
     /// Transcribe and/or summarize a meeting again (Retry, "Retranscribe", "Resummarize").
@@ -948,5 +968,58 @@ pub fn day_label(at: DateTime<Utc>) -> String {
             getnotic_i18n::date_locale(),
         )
         .to_string()
+    }
+}
+
+/// Select the list's recording source without discarding a configured remote provider.
+fn configure_live_source(settings: &mut Settings, source: getnotic_core::settings::ModelSource) {
+    use getnotic_core::settings::{ModelSource, TranscriptionProviderConfig};
+    if source == ModelSource::Local
+        && matches!(
+            settings.transcription_config.default,
+            TranscriptionProviderConfig::Remote { .. }
+        )
+    {
+        let model = settings.transcription_model.clone();
+        crate::pages::settings::models::set_local_speech_model(settings, &model);
+    }
+    settings.model_source = source;
+}
+
+#[cfg(test)]
+mod live_source_tests {
+    use super::*;
+    use getnotic_core::settings::{ModelSource, TranscriptionProviderConfig};
+
+    #[test]
+    fn recording_source_follows_selected_list() {
+        let mut settings = Settings::default();
+        let local_config = settings.transcription_config.default.clone();
+        configure_live_source(&mut settings, ModelSource::Official);
+        assert!(settings.model_source.is_official());
+        assert_eq!(settings.transcription_config.default, local_config);
+        configure_live_source(&mut settings, ModelSource::Local);
+        assert_eq!(settings.model_source, ModelSource::Local);
+        assert!(matches!(
+            settings.transcription_config.default,
+            TranscriptionProviderConfig::Local { .. }
+        ));
+    }
+
+    #[test]
+    fn selecting_local_preserves_remote_configuration_and_local_model_choice() {
+        let mut settings = Settings::default();
+        let remote = TranscriptionProviderConfig::Remote {
+            provider: getnotic_core::settings::RemoteTranscriptionProvider::Deepgram,
+            model: "nova-3".into(),
+            base_url: "https://api.deepgram.com".into(),
+        };
+        settings.transcription_model = "qwen3-asr-0.6b".into();
+        settings.transcription_config.default = remote.clone();
+        configure_live_source(&mut settings, ModelSource::Local);
+        assert_eq!(settings.remote_transcription_config, Some(remote));
+        assert!(
+            matches!(&settings.transcription_config.default, TranscriptionProviderConfig::Local { model, .. } if model == "qwen3-asr-0.6b")
+        );
     }
 }

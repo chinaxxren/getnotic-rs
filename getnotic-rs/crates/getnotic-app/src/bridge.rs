@@ -72,6 +72,7 @@ pub fn handle_request(event: &AppEvent, cx: &mut App) -> bool {
             audio_source: *audio_source,
         },
         AppEvent::StopRecording => Command::StopRecording,
+        AppEvent::ResumeProcessing(id) => Command::ResumeProcessing(*id),
         AppEvent::ProcessMeeting {
             meeting_id,
             transcribe,

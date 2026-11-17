@@ -1,8 +1,6 @@
 //! The meeting detail page in EchoMind's layout: the transcript, translation
 //! and bilingual modes, the Apple Notes style summary and the mind map.
 
-use std::collections::HashMap;
-
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -23,9 +21,6 @@ impl MeetingsPage {
     /// Plain text and Markdown for the selected transcript or summary tab.
     pub(super) fn selected_tab_content(&self) -> Option<(String, String)> {
         let doc = self.doc.as_ref()?;
-        if self.tab == crate::state::MeetingTab::Review {
-            return None;
-        }
 
         match self.shown_tab() {
             mode @ 0..=2 => {
@@ -57,9 +52,6 @@ impl MeetingsPage {
         let Some(doc) = self.doc.as_ref() else {
             return Vec::new();
         };
-        if self.tab == crate::state::MeetingTab::Review {
-            return Vec::new();
-        }
         match self.shown_tab() {
             mode @ 0..=2 => {
                 let turns = match &self.official.transcript {
@@ -270,7 +262,7 @@ impl MeetingsPage {
             .into_any_element()
     }
 
-    /// 笔记总结: 核心摘要, 决议事项 and 待办任务 with round checkboxes.
+    /// The complete summary, using the same Markdown view for local and official notes.
     pub(super) fn render_echo_summary(
         &self,
         doc: &MeetingDoc,
@@ -302,91 +294,10 @@ impl MeetingsPage {
                 .child(content)
                 .into_any_element();
         }
-        let e = echo::echo(cx);
-        let mono = cx.theme().mono_font_family.clone();
-        self.find_anchors.borrow_mut().clear();
-        let mut brief: Vec<String> = doc.recap.clone();
-        if brief.is_empty()
-            && let Some(first) = doc
-                .summary_body
-                .split("\n\n")
-                .map(str::trim)
-                .find(|p| !p.is_empty() && !p.starts_with('#'))
-        {
-            brief.push(first.to_string());
+        match doc.summary.as_deref().filter(|s| !s.trim().is_empty()) {
+            Some(markdown) => markdown_view(self, markdown, cx),
+            None => self.summary_empty_state(cx),
         }
-        if brief.is_empty() && doc.decisions.is_empty() {
-            return self.summary_empty_state(cx);
-        }
-        let heading = |text: &'static str| {
-            div()
-                .text_size(px(12.))
-                .font_weight(FontWeight::BOLD)
-                .font_family(mono.clone())
-                .text_color(e.muted)
-                .child(text)
-        };
-        let section = || {
-            v_flex()
-                .gap(px(12.))
-                .pt(px(16.))
-                .border_t_1()
-                .border_color(e.border)
-        };
-        let brief_count = brief.len();
-        v_flex()
-            .gap(px(32.))
-            .when(!brief.is_empty(), |this| {
-                this.child(
-                    v_flex()
-                        .gap(px(8.))
-                        .child(heading(getnotic_i18n::tr("Executive Brief")))
-                        .children(brief.into_iter().enumerate().map(|(ix, point)| {
-                            div()
-                                .id(("find-recap", ix))
-                                .text_size(px(15.))
-                                .line_height(px(25.))
-                                .text_color(e.transcript)
-                                .anchor_scroll(self.find_anchor(ix))
-                                .child(self.highlighted_find_text(&point, ix, cx))
-                        })),
-                )
-            })
-            .when(!doc.decisions.is_empty(), |this| {
-                let decision_offset = brief_count;
-                this.child(
-                    section()
-                        .child(heading(getnotic_i18n::tr("Key Decisions")))
-                        .children(doc.decisions.iter().enumerate().map(|(ix, decision)| {
-                            let segment = decision_offset + ix;
-                            h_flex()
-                                .gap(px(8.))
-                                .items_start()
-                                .text_size(px(14.))
-                                .text_color(e.body)
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .font_family(mono.clone())
-                                        .text_color(e.muted)
-                                        .child("•"),
-                                )
-                                .child(
-                                    div()
-                                        .id(("find-decision", segment))
-                                        .flex_1()
-                                        .min_w_0()
-                                        .anchor_scroll(self.find_anchor(segment))
-                                        .child(self.highlighted_find_text(
-                                            &decision.text,
-                                            segment,
-                                            cx,
-                                        )),
-                                )
-                        })),
-                )
-            })
-            .into_any_element()
     }
 
     fn summary_empty_state(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -490,7 +401,7 @@ fn mindmap_node(node: &MindmapNode, depth: usize, e: &echo::Echo) -> AnyElement 
         .into_any_element()
 }
 
-/// A server summary in Markdown: headings, list items and paragraphs.
+/// A summary in Markdown: headings, list items and paragraphs.
 fn markdown_view(page: &MeetingsPage, markdown: &str, cx: &App) -> AnyElement {
     let e = echo::echo(cx);
     page.find_anchors.borrow_mut().clear();
@@ -593,18 +504,10 @@ fn localize_summary_metadata(line: &str) -> String {
 }
 
 fn local_summary_search_segments(doc: &MeetingDoc) -> Vec<String> {
-    let mut segments = doc.recap.clone();
-    if segments.is_empty()
-        && let Some(first) = doc
-            .summary_body
-            .split("\n\n")
-            .map(str::trim)
-            .find(|p| !p.is_empty() && !p.starts_with('#'))
-    {
-        segments.push(first.to_string());
-    }
-    segments.extend(doc.decisions.iter().map(|decision| decision.text.clone()));
-    segments
+    markdown_visible_lines(doc.summary.as_deref().unwrap_or_default())
+        .into_iter()
+        .map(|(line, _, _, _)| line)
+        .collect()
 }
 
 fn notice(text: &'static str, cx: &App) -> AnyElement {
@@ -705,36 +608,10 @@ fn summary_content(markdown: &str) -> (String, String) {
 }
 
 fn local_summary_content(doc: &MeetingDoc) -> Option<(String, String)> {
-    if let Some(summary) = doc.summary.as_deref().filter(|s| !s.trim().is_empty()) {
-        return Some(summary_content(summary));
-    }
-
-    let mut markdown = String::new();
-    let mut brief = doc.recap.clone();
-    if brief.is_empty()
-        && let Some(first) = doc
-            .summary_body
-            .split("\n\n")
-            .map(str::trim)
-            .find(|p| !p.is_empty() && !p.starts_with('#'))
-    {
-        brief.push(first.to_string());
-    }
-    if !brief.is_empty() {
-        markdown.push_str(&format!(
-            "## {}\n\n{}\n\n",
-            getnotic_i18n::tr("Executive Brief"),
-            brief.join("\n\n")
-        ));
-    }
-    if !doc.decisions.is_empty() {
-        markdown.push_str(&format!("## {}\n\n", getnotic_i18n::tr("Key Decisions")));
-        for decision in &doc.decisions {
-            markdown.push_str(&format!("- {}\n", decision.text));
-        }
-        markdown.push('\n');
-    }
-    (!markdown.is_empty()).then(|| summary_content(&markdown))
+    doc.summary
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(summary_content)
 }
 
 fn markdown_text(markdown: &str) -> String {
@@ -781,94 +658,53 @@ fn server_turns(items: &[getnotic_ai::getnotic_transcript::TranscriptItem]) -> V
         .collect()
 }
 
-/// Turns from the local transcript. The grouping is shared with the official
-/// transcript parser so both sources use the same speaker and sentence rules.
+/// Local and official notes share grouping, translation pairing and speaker styling.
 fn local_turns(doc: &MeetingDoc) -> Vec<Turn> {
-    if let Some(markdown) = doc.transcript_markdown.as_deref() {
-        let parsed = getnotic_core::Transcript::markdown_turns(markdown);
-        if !parsed.is_empty() {
-            let mut speakers = Vec::<String>::new();
-            return parsed
-                .into_iter()
-                .map(|item| {
-                    let key = item.speaker.trim().to_lowercase();
-                    let color = match speakers.iter().position(|speaker| speaker == &key) {
-                        Some(ix) => ix,
-                        None => {
-                            speakers.push(key);
-                            speakers.len() - 1
-                        }
-                    };
-                    (
-                        item.start,
-                        super::model::display_label(&item.speaker, false).into(),
-                        color,
-                        item.text,
-                        item.translation,
-                    )
-                })
-                .collect();
-        }
-    }
-    let labels: HashMap<_, _> = doc
-        .rows
-        .iter()
-        .map(|row| (row.speaker.clone(), (row.name.clone(), row.color)))
-        .collect();
-    let messages = doc
-        .rows
-        .iter()
-        .map(|row| getnotic_ai::getnotic_transcript::TranscriptMessage {
-            text: Some(row.text.to_string()),
-            timestamp: Some(row.start * 1000.0),
-            speaker: Some(row.speaker.clone()),
-            ..Default::default()
-        })
-        .collect::<Vec<_>>();
-    let items = getnotic_ai::getnotic_transcript::build_items(&messages);
-    let mut turns: Vec<Turn> = items
-        .into_iter()
-        .map(|item| {
-            let key = item.speaker.trim().to_lowercase();
-            let (name, color) = labels
-                .get(&key)
-                .cloned()
-                .unwrap_or_else(|| (super::model::display_label(&item.speaker, false).into(), 0));
-            (item.start, name, color, item.text, item.translation)
-        })
-        .collect();
-    let saved = doc
-        .transcript
+    doc.transcript
         .as_ref()
-        .map(|t| t.translations.clone())
-        .unwrap_or_default();
-    let starts: Vec<f64> = turns.iter().map(|t| t.0).collect();
-    for (ix, turn) in turns.iter_mut().enumerate() {
-        let from = starts[ix];
-        let until = starts.get(ix + 1).copied().unwrap_or(f64::INFINITY);
-        for item in saved.iter().filter(|t| {
-            (t.start >= from - 0.5 && t.start < until - 0.5) || (ix == 0 && t.start < from)
-        }) {
-            join_text(&mut turn.4, &item.text);
-        }
-    }
-    turns
+        .map(local_transcript_turns)
+        .unwrap_or_default()
 }
 
-fn join_text(into: &mut String, next: &str) {
-    let next = next.trim();
-    if next.is_empty() {
-        return;
+fn local_transcript_turns(transcript: &getnotic_core::Transcript) -> Vec<Turn> {
+    use getnotic_ai::getnotic_transcript::{TranscriptMessage, build_items};
+    let messages = transcript
+        .segments
+        .iter()
+        .map(|segment| TranscriptMessage {
+            text: Some(segment.text.clone()),
+            timestamp: Some(segment.start),
+            speaker: Some(getnotic_core::Transcript::canonical_speaker_key(
+                &segment.speaker,
+            )),
+            ..Default::default()
+        })
+        .chain(
+            transcript
+                .translations
+                .iter()
+                .map(|translation| TranscriptMessage {
+                    text: Some(translation.text.clone()),
+                    timestamp: Some(translation.start),
+                    speaker: Some(getnotic_core::Transcript::canonical_speaker_key(
+                        &translation.speaker,
+                    )),
+                    language: Some(translation.language.clone()),
+                    translation_status: Some("translation".into()),
+                    ..Default::default()
+                }),
+        )
+        .collect::<Vec<_>>();
+    // Keep leading silence when mapping server-relative turns back to local audio.
+    let offset = messages
+        .iter()
+        .find_map(|message| message.timestamp.filter(|time| time.is_finite()))
+        .unwrap_or_default();
+    let mut items = build_items(&messages);
+    for item in &mut items {
+        item.start += offset;
     }
-    let spaced = into
-        .chars()
-        .last()
-        .is_some_and(|c| c.is_ascii_alphanumeric() || c.is_ascii_punctuation())
-        && next.starts_with(|c: char| c.is_ascii());
-    if spaced {
-        into.push(' ');
-    }
-    into.push_str(next);
+    server_turns(&items)
 }
 
 fn empty(text: &'static str, cx: &App) -> AnyElement {
@@ -885,7 +721,8 @@ fn empty(text: &'static str, cx: &App) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::{
-        Turn, join_text, localize_summary_metadata, summary_content, transcript_tab_content,
+        Turn, local_transcript_turns, localize_summary_metadata, summary_content,
+        transcript_tab_content,
     };
 
     #[test]
@@ -914,6 +751,38 @@ mod tests {
     }
 
     #[test]
+    fn local_summary_keeps_later_sections_for_display_search_and_export() {
+        use getnotic_core::{Library, LibraryPaths};
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(LibraryPaths::new(dir.path())).unwrap();
+        let meeting = library
+            .create_meeting("Downloaded note", "Link", chrono::Utc::now())
+            .unwrap();
+        let summary =
+            "## TL;DR\nBrief introduction.\n\n## Follow-up\n- **Verify** the final delivery.";
+        library.save_summary(&meeting, summary).unwrap();
+        let doc = super::super::model::load(&library, meeting);
+        let (text, markdown) = super::local_summary_content(&doc).unwrap();
+        assert_eq!(markdown, summary);
+        assert!(text.contains("Verify the final delivery."));
+        let visible: Vec<_> = super::markdown_visible_lines(summary)
+            .into_iter()
+            .map(|(line, _, _, _)| line)
+            .collect();
+        assert!(
+            visible
+                .iter()
+                .any(|line| line.contains("Verify the final delivery."))
+        );
+        assert_eq!(super::local_summary_search_segments(&doc), visible);
+
+        library.save_summary(&doc.meeting, " \n").unwrap();
+        let empty = super::super::model::load(&library, doc.meeting);
+        assert!(super::local_summary_content(&empty).is_none());
+        assert!(super::local_summary_search_segments(&empty).is_empty());
+    }
+
+    #[test]
     fn localizes_stored_summary_metadata_without_changing_markdown() {
         getnotic_i18n::set_language("zh-Hans");
         assert_eq!(
@@ -926,12 +795,98 @@ mod tests {
     }
 
     #[test]
-    fn joins_chinese_without_spaces_and_latin_with_one() {
-        let mut zh = String::from("参见剑圣大人，");
-        join_text(&mut zh, "不好。");
-        assert_eq!(zh, "参见剑圣大人，不好。");
-        let mut en = String::from("Hello,");
-        join_text(&mut en, "world");
-        assert_eq!(en, "Hello, world");
+    fn local_detail_groups_like_official_and_keeps_audio_time_and_translations() {
+        use getnotic_core::model::{Segment, TurnTranslation};
+        let transcript = getnotic_core::Transcript {
+            segments: vec![
+                Segment {
+                    start: 5.25,
+                    end: 6.,
+                    speaker: " Alice ".into(),
+                    text: "Hello,".into(),
+                    confidence: None,
+                    timing_precision: None,
+                    attribution: None,
+                },
+                Segment {
+                    start: 7.25,
+                    end: 8.,
+                    speaker: "alice".into(),
+                    text: "world.".into(),
+                    confidence: None,
+                    timing_precision: None,
+                    attribution: None,
+                },
+                Segment {
+                    start: 9.25,
+                    end: 10.,
+                    speaker: "bob".into(),
+                    text: "Next.".into(),
+                    confidence: None,
+                    timing_precision: None,
+                    attribution: None,
+                },
+            ],
+            translations: vec![
+                TurnTranslation {
+                    start: 5.25,
+                    speaker: "alice".into(),
+                    text: "你好，".into(),
+                    ..Default::default()
+                },
+                TurnTranslation {
+                    start: 7.25,
+                    speaker: "ALICE".into(),
+                    text: "世界。".into(),
+                    ..Default::default()
+                },
+                TurnTranslation {
+                    start: 9.25,
+                    speaker: "bob".into(),
+                    text: "下一个。".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let turns = local_transcript_turns(&transcript);
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].0, 5.25);
+        assert_eq!(turns[1].0, 9.25);
+        assert_eq!(turns[0].3, "Hello, world.");
+        assert_eq!(turns[0].4, "你好，世界。");
+        assert_eq!(turns[1].4, "下一个。");
+        assert_eq!((turns[0].2, turns[1].2), (0, 1));
+        assert_eq!(
+            super::transcript_search_segments(&turns, 0),
+            ["Hello, world.", "Next."]
+        );
+        assert_eq!(
+            super::transcript_search_segments(&turns, 1),
+            ["你好，世界。", "下一个。"]
+        );
+        assert_eq!(
+            super::transcript_search_segments(&turns, 2),
+            ["Hello, world.", "你好，世界。", "Next.", "下一个。"]
+        );
+    }
+
+    #[test]
+    fn local_detail_preserves_translation_only_rows() {
+        let transcript = getnotic_core::Transcript {
+            translations: vec![getnotic_core::model::TurnTranslation {
+                start: 12.5,
+                speaker: "alice".into(),
+                text: "仅有译文".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let turns = local_transcript_turns(&transcript);
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].0, 12.5);
+        assert!(turns[0].3.is_empty());
+        assert_eq!(super::transcript_search_segments(&turns, 1), ["仅有译文"]);
+        assert!(super::transcript_search_segments(&turns, 0).is_empty());
     }
 }

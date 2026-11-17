@@ -197,6 +197,16 @@ def settings_source_keys():
 
 
 class LocalizationTests(unittest.TestCase):
+    def test_floating_window_copy_is_translated_in_chinese(self):
+        chinese = json.loads((ROOT / 'getnotic-rs/localizations/zh-Hans.json').read_text())
+        for name in ('hud.rs', 'pages/live_transcription.rs'):
+            source = without_test_modules((APP / name).read_text())
+            for call in re.finditer(r'getnotic_i18n::tr\s*\(', source):
+                for key in strings(first_argument(source, call.end())):
+                    with self.subTest(file=name, key=key):
+                        self.assertTrue(key in chinese, f"Missing Chinese translation: {key}")
+                        self.assertNotEqual(chinese[key], key)
+
     @classmethod
     def setUpClass(cls):
         cls.shared = json.loads((ROOT / "getnotic-rs/localizations/en.json").read_text())

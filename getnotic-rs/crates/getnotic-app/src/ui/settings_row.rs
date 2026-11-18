@@ -16,7 +16,6 @@ use gpui_kit::{
     Window, div, px,
 };
 
-use super::{Ico, icon};
 use crate::theme::{LbThemeExt as _, metric, ty};
 
 /// One section: optional title, then rows in a grouped panel.
@@ -238,64 +237,6 @@ pub fn picker(
             }
             menu
         })
-}
-
-/// "value [−|+]" stepper (`Stepper`).
-pub fn stepper(
-    id: &'static str,
-    text: impl Into<SharedString>,
-    can_decrease: bool,
-    can_increase: bool,
-    on_step: impl Fn(i32, &mut Window, &mut App) + 'static,
-    cx: &App,
-) -> Div {
-    let lb = cx.lb();
-    let on_step = std::rc::Rc::new(on_step);
-    let cell = |suffix: &str, glyph: Ico, step: i32, enabled: bool| {
-        let on_step = on_step.clone();
-        let hover = lb.hover;
-        div()
-            .id(SharedString::from(format!("{id}-{suffix}")))
-            .w(px(26.))
-            .h_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(enabled, |this| {
-                this.cursor_pointer().hover(move |s| s.bg(hover))
-            })
-            .when(!enabled, |this| this.opacity(0.35))
-            .child(icon(glyph, px(12.), lb.text))
-            .on_click(move |_, window, cx| {
-                if enabled {
-                    on_step(step, window, cx)
-                }
-            })
-    };
-    let text: SharedString = text.into();
-    h_flex()
-        .gap(px(8.))
-        .items_center()
-        .when(!text.is_empty(), |this| {
-            this.child(
-                div()
-                    .text_size(ty::BODY)
-                    .text_color(lb.text_secondary)
-                    .child(text),
-            )
-        })
-        .child(
-            h_flex()
-                .h(px(24.))
-                .rounded(px(6.))
-                .border_1()
-                .border_color(lb.separator.opacity(1.6))
-                .bg(lb.elevated)
-                .overflow_hidden()
-                .child(cell("down", Ico::Minus, -1, can_decrease))
-                .child(div().w(px(1.)).h_full().bg(lb.separator))
-                .child(cell("up", Ico::Plus, 1, can_increase)),
-        )
 }
 
 /// A teal text button ("Choose…", "Manage in Models…" as a link).

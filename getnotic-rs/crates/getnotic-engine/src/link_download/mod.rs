@@ -34,7 +34,7 @@ impl std::fmt::Display for Failure {
             Self::Authentication => "This website requires browser sign-in. Allow access to the default browser's most recently used profile for this link?",
             Self::MissingDownloader => "Install yt-dlp to download links, then try again.",
             Self::MissingFfmpeg => "FFmpeg is missing or cannot run. Download or repair FFmpeg and ffprobe, then retry. Subtitle downloads do not need them.",
-            Self::MissingModel => "Download a local transcription model in Settings, then retry. The downloaded audio is kept.",
+            Self::MissingModel => "Download the local transcription and speaker separation models in Settings, then retry. The downloaded audio is kept.",
             Self::Browser => "Could not read the default browser's recent profile or cookies. Sign in there and check browser access permissions, then retry.",
             Self::Download => "The link could not be downloaded. Check the address, network and yt-dlp version, then retry.",
             Self::Storage => "Could not save the downloaded content. Check free space and folder permissions, then retry.",
@@ -503,7 +503,6 @@ pub fn local_settings(meeting: &Meeting, mut settings: Settings) -> Settings {
                 use_gpu: true,
             };
         }
-        settings.keep_recorded_audio = true;
     }
     settings
 }
@@ -531,6 +530,12 @@ pub fn transcribe(
             m.is_transcription() && getnotic_speech::models::is_installed(library.paths(), m)
         })
         .ok_or(Failure::MissingModel)?;
+    if getnotic_speech::models::diarization_models()
+        .iter()
+        .any(|m| !getnotic_speech::models::is_installed(library.paths(), m))
+    {
+        return Err(Failure::MissingModel.into());
+    }
     progress(Progress::Transcribing);
     let threads = std::thread::available_parallelism()
         .map(|n| n.get().clamp(2, 8))
@@ -543,6 +548,7 @@ pub fn transcribe(
         .system
         .context("Downloaded audio is unavailable.")?;
     let options = getnotic_speech::TranscribeOptions {
+        diarize: true,
         language: Some(settings.transcription_language.clone())
             .filter(|l| l != "auto" && !l.is_empty()),
         vocabulary_prompt: Some(settings.transcription_prompt.clone()).filter(|s| !s.is_empty()),

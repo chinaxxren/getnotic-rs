@@ -308,8 +308,6 @@ impl Inner {
         let transcription_completed = library
             .job(meeting.id)?
             .is_some_and(|stored| stored.transcription_completed);
-        // Audio is deleted after transcription unless "keep recorded audio"
-        // is on; a retry then keeps the transcript and only summarizes.
         let has_audio = {
             let audio = library.audio(&meeting);
             audio.mic.is_some() || audio.system.is_some()
@@ -393,11 +391,6 @@ impl Inner {
                     ..Default::default()
                 };
                 library.save_transcript(&meeting, &transcript)?;
-                if !settings.keep_recorded_audio {
-                    for path in [audio.mic, audio.system].into_iter().flatten() {
-                        let _ = std::fs::remove_file(path);
-                    }
-                }
                 library.mark_transcription_completed(meeting.id)?;
                 library.reindex_meeting(&meeting)?;
                 self.shared.emit(EngineEvent::LibraryChanged);
@@ -496,12 +489,6 @@ impl Inner {
                     ..Default::default()
                 };
                 library.save_transcript(&meeting, &transcript)?;
-                if !settings.keep_recorded_audio {
-                    let audio = library.audio(&meeting);
-                    for path in [audio.mic, audio.system].into_iter().flatten() {
-                        let _ = std::fs::remove_file(path);
-                    }
-                }
                 library.mark_transcription_completed(meeting.id)?;
                 library.reindex_meeting(&meeting)?;
                 self.shared.emit(EngineEvent::LibraryChanged);
@@ -528,7 +515,7 @@ impl Inner {
                 let options = getnotic_speech::TranscribeOptions {
                     language: Some(settings.transcription_language.clone())
                         .filter(|l| l != "auto" && !l.is_empty()),
-                    diarize: settings.multi_speaker_diarization,
+                    diarize: true,
                     microphone_is_user: settings.microphone_is_user,
                     vocabulary_prompt: Some(settings.transcription_prompt.clone())
                         .filter(|p| !p.trim().is_empty()),
@@ -606,17 +593,6 @@ impl Inner {
                     crate::local_translation::carry_forward(previous, &mut transcript);
                 }
                 library.save_transcript(&meeting, &transcript)?;
-                if !settings.keep_recorded_audio {
-                    let audio = library.audio(&meeting);
-                    for path in [audio.mic, audio.system].into_iter().flatten() {
-                        if let Err(error) = std::fs::remove_file(&path) {
-                            log::debug!(
-                                "could not remove temporary recording {}: {error}",
-                                path.display()
-                            );
-                        }
-                    }
-                }
                 library.mark_transcription_completed(meeting.id)?;
                 library.reindex_meeting(&meeting)?;
                 self.shared.emit(EngineEvent::LibraryChanged);

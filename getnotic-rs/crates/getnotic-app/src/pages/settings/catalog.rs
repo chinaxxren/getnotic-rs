@@ -4,7 +4,7 @@
 use getnotic_core::Settings;
 use getnotic_core::settings::AppTheme;
 
-use crate::state::SettingsCategory::{self, General, Meetings, Models, Privacy};
+use crate::state::SettingsCategory::{self, General, Models, Privacy};
 
 pub struct Entry {
     pub id: &'static str,
@@ -58,7 +58,7 @@ pub const ENTRIES: &[Entry] = &[
     },
     Entry {
         id: "settings.officialAutoSummary",
-        title: "Automatically summarize official meetings",
+        title: "Automatically summarize official audio notes",
         category: General,
         aliases: "automatic summary cloud GetNotic account meeting",
         value: |_| getnotic_i18n::tr("GetNotic account setting").into(),
@@ -85,9 +85,9 @@ pub const ENTRIES: &[Entry] = &[
         value: |_| env!("CARGO_PKG_VERSION").into(),
     },
     Entry {
-        id: "settings.transcriptionProvider",
-        title: "Transcription provider",
-        category: Meetings,
+        id: "settings.transcriptionSource",
+        title: "Live transcription model",
+        category: Models,
         aliases: "transcribe transcription local remote Deepgram Groq provider speech",
         value: |s| match &s.transcription_config.default {
             getnotic_core::settings::TranscriptionProviderConfig::Local { .. } => "Local".into(),
@@ -99,7 +99,7 @@ pub const ENTRIES: &[Entry] = &[
     Entry {
         id: "settings.transcriptionModel",
         title: "Transcription model",
-        category: Meetings,
+        category: Models,
         aliases: "transcribe transcription model whisper Deepgram Groq speech",
         value: |s| match &s.transcription_config.default {
             getnotic_core::settings::TranscriptionProviderConfig::Local { model, .. }
@@ -109,71 +109,25 @@ pub const ENTRIES: &[Entry] = &[
         },
     },
     Entry {
-        id: "settings.stopDebounceSeconds",
-        title: "Wait before stopping",
-        category: Meetings,
-        aliases: "debounce stop delay",
-        value: |s| {
-            getnotic_i18n::format(
-                "{0} s after audio stops",
-                &[("0", format!("{}", s.stop_debounce_seconds.round()))],
-            )
-        },
-    },
-    Entry {
-        id: "settings.microphoneDevice",
-        title: "Microphone",
-        category: Meetings,
-        aliases: "input device mic",
-        value: |s| {
-            if s.microphone_device.is_empty() {
-                getnotic_i18n::tr("System default").into()
-            } else {
-                s.microphone_device.clone()
-            }
-        },
-    },
-    Entry {
-        id: "settings.autoTranscribe",
-        title: "Transcribe automatically after each meeting",
-        category: Meetings,
-        aliases: "transcription processing",
-        value: |s| on_off(s.auto_transcribe),
-    },
-    Entry {
         id: "settings.autoSummarize",
-        title: "Automatically summarize local meetings",
-        category: Meetings,
+        title: "Automatically summarize local audio notes",
+        category: General,
         aliases: "summary notes processing",
         value: |s| on_off(s.auto_summarize),
     },
     Entry {
         id: "settings.noteTemplate",
-        title: "Notes template",
-        category: Meetings,
+        title: "Default template for local summaries",
+        category: General,
         aliases: "summary lecture study podcast",
         value: |s| getnotic_i18n::tr(s.note_template.label()).into(),
     },
     Entry {
         id: "settings.summaryLanguage",
-        title: "Notes language",
-        category: Meetings,
+        title: "Summary language",
+        category: General,
         aliases: "summary translate language",
-        value: |s| super::meetings::summary_language_label(&s.summary_language),
-    },
-    Entry {
-        id: "settings.multiSpeakerDiarization",
-        title: "Separate voices by speaker",
-        category: Meetings,
-        aliases: "diarization speakers",
-        value: |s| on_off(s.multi_speaker_diarization),
-    },
-    Entry {
-        id: "settings.microphoneIsUser",
-        title: "My microphone is me",
-        category: Meetings,
-        aliases: "speaker you owner",
-        value: |s| on_off(s.microphone_is_user),
+        value: |s| super::audio_notes::summary_language_label(&s.summary_language),
     },
     Entry {
         id: "settings.models",
@@ -264,7 +218,6 @@ pub fn category_title(category: SettingsCategory) -> &'static str {
 fn category_key(category: SettingsCategory) -> &'static str {
     match category {
         General => "General",
-        Meetings => "Meetings",
         Models => "Models",
         Privacy => "Privacy & Data",
     }

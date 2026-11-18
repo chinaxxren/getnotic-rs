@@ -45,7 +45,7 @@ pub enum SpeechError {
 pub struct TranscribeOptions {
     /// ISO code, or `None`/`"auto"` to detect.
     pub language: Option<String>,
-    /// Separate speakers within each track (`multiSpeakerDiarization`).
+    /// Separate speakers within each track.
     pub diarize: bool,
     /// "My microphone is me" (`microphoneIsUser`).
     pub microphone_is_user: bool,

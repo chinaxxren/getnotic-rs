@@ -236,9 +236,7 @@ pub fn models_in_use(settings: &Settings) -> Vec<String> {
     let mut ids = configured_speech_model(settings)
         .into_iter()
         .collect::<Vec<_>>();
-    ids.extend(getnotic_speech::models::supporting_ids(
-        settings.multi_speaker_diarization,
-    ));
+    ids.extend(getnotic_speech::models::supporting_ids(true));
     let built_in = settings.summarizer_backend == SummarizerBackend::BuiltIn;
     if built_in {
         ids.push(settings.built_in_model_id.clone());
@@ -613,14 +611,11 @@ impl SettingsPage {
                 .ok()
                 .and_then(|provider| provider.base_url),
         };
-        // What each role downloads: Transcribe with voice detection (and speaker
-        // separation when on); built-in Think with the llama.cpp runtime.
+        // Offline transcription needs voice detection and speaker separation.
         let mut speech_needs = configured_speech_model(&settings)
             .into_iter()
             .collect::<Vec<_>>();
-        speech_needs.extend(getnotic_speech::models::supporting_ids(
-            settings.multi_speaker_diarization,
-        ));
+        speech_needs.extend(getnotic_speech::models::supporting_ids(true));
         let think_needs = if settings.summarizer_backend == SummarizerBackend::BuiltIn {
             vec![settings.built_in_model_id.clone(), RUNTIME_ID.to_string()]
         } else {
@@ -683,7 +678,7 @@ impl SettingsPage {
                             }
                             TranscriptionProviderConfig::Local { .. } => None,
                         },
-                        ready: status.transcription_ready,
+                        ready: speech_needs.iter().all(|id| status.installed.contains(id)),
                         downloading: progress(&speech_needs),
                         needs: speech_needs.clone(),
                         installed: status.installed.clone(),

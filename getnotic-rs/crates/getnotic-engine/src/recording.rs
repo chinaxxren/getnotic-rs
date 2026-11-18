@@ -480,14 +480,6 @@ impl Recording {
                     realtime_saved = local_complete;
                     if local_complete {
                         let _ = library.mark_transcription_completed(meeting.id);
-                        if !self.shared.settings().keep_recorded_audio {
-                            let audio = library.audio(&meeting);
-                            for path in [audio.mic, audio.system].into_iter().flatten() {
-                                if let Err(err) = std::fs::remove_file(&path) {
-                                    log::warn!("could not remove temporary local recording: {err}");
-                                }
-                            }
-                        }
                     }
                     let _ = library.reindex_meeting(&meeting);
                 }

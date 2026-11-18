@@ -80,18 +80,15 @@ pub struct Settings {
     pub check_for_updates: bool,
     pub onboarding_completed: bool,
     pub getting_started_dismissed: bool,
-    // Meetings
-    pub stop_debounce_seconds: f64,
+    // Audio notes
     pub record_system_audio: bool,
     /// Empty means the system default input.
     pub microphone_device: String,
     pub auto_transcribe: bool,
-    pub keep_recorded_audio: bool,
     pub auto_summarize: bool,
     pub note_template: NoteTemplate,
     /// `match`, a language code, or `custom:<name>`.
     pub summary_language: String,
-    pub multi_speaker_diarization: bool,
     pub microphone_is_user: bool,
     pub suggest_action_completion: bool,
     pub generation_budget_preset: GenerationBudget,
@@ -179,15 +176,12 @@ impl Default for Settings {
             onboarding_completed: false,
             getting_started_dismissed: false,
 
-            stop_debounce_seconds: 15.0,
             record_system_audio: false,
             microphone_device: String::new(),
             auto_transcribe: true,
-            keep_recorded_audio: true,
             auto_summarize: true,
-            note_template: NoteTemplate::Meeting,
+            note_template: NoteTemplate::Freeform,
             summary_language: "match".into(),
-            multi_speaker_diarization: true,
             microphone_is_user: true,
             suggest_action_completion: true,
             generation_budget_preset: GenerationBudget::Standard,
@@ -254,7 +248,14 @@ impl Settings {
             .ok()
             .and_then(|value| {
                 value.as_object().map(|object| {
-                    ["textSize", "officialNotesEnabled", "localNotesEnabled"]
+                    [
+                        "textSize",
+                        "officialNotesEnabled",
+                        "localNotesEnabled",
+                        "stopDebounceSeconds",
+                        "keepRecordedAudio",
+                        "multiSpeakerDiarization",
+                    ]
                         .iter()
                         .any(|key| object.contains_key(*key))
                 })
@@ -654,18 +655,22 @@ mod tests {
     }
 
     #[test]
-    fn recorded_audio_is_kept_by_default_but_explicit_opt_out_is_preserved() {
-        assert!(Settings::default().keep_recorded_audio);
-        assert!(
-            serde_json::from_str::<Settings>("{}")
-                .unwrap()
-                .keep_recorded_audio
-        );
-        assert!(
-            !serde_json::from_str::<Settings>(r#"{"keepRecordedAudio":false}"#)
-                .unwrap()
-                .keep_recorded_audio
-        );
+    fn retired_audio_options_are_removed_without_resetting_other_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"keepRecordedAudio":false,"multiSpeakerDiarization":false,"stopDebounceSeconds":60,"noteTemplate":"meeting","autoTranscribe":false}"#,
+        )
+        .unwrap();
+        let settings = Settings::load(&path);
+        assert_eq!(settings.note_template, NoteTemplate::Meeting);
+        assert!(!settings.auto_transcribe);
+        let stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        for key in ["keepRecordedAudio", "multiSpeakerDiarization", "stopDebounceSeconds"] {
+            assert!(stored.get(key).is_none(), "{key}");
+        }
     }
 
     #[test]

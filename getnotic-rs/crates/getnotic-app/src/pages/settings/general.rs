@@ -190,7 +190,7 @@ impl SettingsPage {
         } else if let Some(error) = auto_summary_error {
             format!("{}: {error}", getnotic_i18n::tr("Account setting error")).into()
         } else {
-            getnotic_i18n::tr("Controls automatic summaries for official meetings.").into()
+            getnotic_i18n::tr("GetNotic account setting").into()
         };
         let account_control: gpui_kit::AnyElement = if logged_in {
             Button::new("settings-getnotic-logout")
@@ -220,19 +220,19 @@ impl SettingsPage {
                 })
                 .into_any_element()
         };
-        general = general
-            .row(
+        let audio_notes = Section::new(getnotic_i18n::tr("Audio notes")).row(
                 "settings.officialAutoSummary",
                 settings_row::row(
                     "settings.officialAutoSummary",
-                    getnotic_i18n::tr("Automatically summarize official meetings"),
+                    getnotic_i18n::tr("Automatically summarize official audio notes"),
                     Some(auto_summary_help),
                     auto_summary_control,
                     self.is_focused("settings.officialAutoSummary"),
                     cx,
                 ),
-            )
-            .row(
+            );
+        let audio_notes = self.local_summary_rows(audio_notes, &settings, cx);
+        general = general.row(
                 "settings.getnoticAccount",
                 settings_row::row(
                     "settings.getnoticAccount",
@@ -259,7 +259,7 @@ impl SettingsPage {
 
         general.ids.extend(updates.ids);
         general.rows.extend(updates.rows);
-        vec![general, appearance]
+        vec![general, appearance, audio_notes]
     }
 
     /// Mirrors macOS Settings → General → Updates: the automatic-check

@@ -3,7 +3,7 @@
 
 pub mod catalog;
 mod general;
-pub mod meetings;
+mod audio_notes;
 pub mod models;
 mod plans;
 mod privacy;
@@ -27,9 +27,8 @@ use crate::state::{AppData, SettingsCategory};
 use crate::theme::{LbThemeExt as _, metric, ty};
 use crate::ui::{self, Ico, settings_row};
 
-pub const CATEGORIES: [SettingsCategory; 4] = [
+pub const CATEGORIES: [SettingsCategory; 3] = [
     SettingsCategory::General,
-    SettingsCategory::Meetings,
     SettingsCategory::Models,
     SettingsCategory::Privacy,
 ];
@@ -37,7 +36,6 @@ pub const CATEGORIES: [SettingsCategory; 4] = [
 fn category_icon(category: SettingsCategory) -> Ico {
     match category {
         SettingsCategory::General => Ico::Settings,
-        SettingsCategory::Meetings => Ico::Users,
         SettingsCategory::Models => Ico::Package,
         SettingsCategory::Privacy => Ico::Lock,
     }
@@ -46,9 +44,6 @@ fn category_icon(category: SettingsCategory) -> Ico {
 fn category_subtitle(category: SettingsCategory) -> &'static str {
     match category {
         SettingsCategory::General => getnotic_i18n::tr("Startup, appearance, and updates."),
-        SettingsCategory::Meetings => {
-            getnotic_i18n::tr("Meeting recording, processing, and summaries.")
-        }
         SettingsCategory::Models => {
             getnotic_i18n::tr("Choose models for transcription, thinking, and search.")
         }
@@ -340,7 +335,6 @@ impl SettingsPage {
     ) -> Vec<Section> {
         match category {
             SettingsCategory::General => self.general_sections(cx),
-            SettingsCategory::Meetings => self.meetings_sections(cx),
             SettingsCategory::Models => self.models_sections(window, cx),
             SettingsCategory::Privacy => self.privacy_sections(cx),
         }

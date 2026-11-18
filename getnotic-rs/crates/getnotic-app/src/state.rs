@@ -44,7 +44,6 @@ pub enum MeetingTab {
 pub enum SettingsCategory {
     #[default]
     General,
-    Meetings,
     Models,
     Privacy,
 }

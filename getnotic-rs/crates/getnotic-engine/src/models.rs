@@ -157,9 +157,7 @@ impl Models {
         let mut ids = configured_speech_model(settings)
             .into_iter()
             .collect::<Vec<_>>();
-        ids.extend(getnotic_speech::models::supporting_ids(
-            settings.multi_speaker_diarization,
-        ));
+        ids.extend(getnotic_speech::models::supporting_ids(true));
         if summarize {
             ids.extend(self.think_requirements_for(settings));
         }

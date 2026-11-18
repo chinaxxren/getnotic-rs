@@ -252,6 +252,58 @@ impl LiveTranscriptionPage {
             .into_any_element()
     }
 
+    fn microphone_menu(&self, cx: &App) -> impl IntoElement {
+        let data = self.data.read(cx);
+        let selected = data.settings.microphone_device.clone();
+        let microphone_is_user = data.settings.microphone_is_user;
+        let mut devices = data.audio_inputs.clone();
+        if !selected.is_empty() && !devices.iter().any(|device| device.as_ref() == selected) {
+            devices.push(selected.clone().into());
+        }
+        Button::new("live-microphone")
+            .outline()
+            .label(if selected.is_empty() {
+                getnotic_i18n::tr("System default").into()
+            } else {
+                SharedString::from(selected.clone())
+            })
+            .dropdown_caret(true)
+            .dropdown_menu(move |mut menu, _, _| {
+                menu = menu
+                    .scrollable(devices.len() > 12)
+                    .item(
+                        PopupMenuItem::new(getnotic_i18n::tr("System default"))
+                            .checked(selected.is_empty())
+                            .on_click(|_, _, cx| {
+                                AppData::global(cx).update(cx, |data, cx| {
+                                    data.update_settings(|s| s.microphone_device.clear(), cx)
+                                })
+                            }),
+                    );
+                for device in &devices {
+                    let value = device.to_string();
+                    menu = menu.item(
+                        PopupMenuItem::new(device.clone())
+                            .checked(value == selected)
+                            .on_click(move |_, _, cx| {
+                                AppData::global(cx).update(cx, |data, cx| {
+                                    data.update_settings(|s| s.microphone_device = value.clone(), cx)
+                                })
+                            }),
+                    );
+                }
+                menu.separator().item(
+                    PopupMenuItem::new(getnotic_i18n::tr("Attribute microphone speech to me"))
+                        .checked(microphone_is_user)
+                        .on_click(move |_, _, cx| {
+                            AppData::global(cx).update(cx, |data, cx| {
+                                data.update_settings(|s| s.microphone_is_user = !microphone_is_user, cx)
+                            })
+                        }),
+                )
+            })
+    }
+
     fn schedule_notes_save(&mut self, cx: &mut Context<Self>) {
         let Some(meeting_id) = self.notes_meeting else {
             return;
@@ -610,9 +662,10 @@ impl Render for LiveTranscriptionPage {
                                                     "Microphone only",
                                                 ))
                                                 .on_click(|_, _, cx| {
-                                                    AppData::global(cx).update(cx, |data, _| {
+                                                    AppData::global(cx).update(cx, |data, cx| {
                                                         data.recording_audio_source =
                                                             AudioSource::Microphone;
+                                                        cx.notify();
                                                     });
                                                 }),
                                             )
@@ -621,9 +674,10 @@ impl Render for LiveTranscriptionPage {
                                                     "System audio",
                                                 ))
                                                 .on_click(|_, _, cx| {
-                                                    AppData::global(cx).update(cx, |data, _| {
+                                                    AppData::global(cx).update(cx, |data, cx| {
                                                         data.recording_audio_source =
                                                             AudioSource::System;
+                                                        cx.notify();
                                                     });
                                                 }),
                                             )
@@ -632,9 +686,10 @@ impl Render for LiveTranscriptionPage {
                                                     "Microphone + system audio",
                                                 ))
                                                 .on_click(|_, _, cx| {
-                                                    AppData::global(cx).update(cx, |data, _| {
+                                                    AppData::global(cx).update(cx, |data, cx| {
                                                         data.recording_audio_source =
                                                             AudioSource::Both;
+                                                        cx.notify();
                                                     });
                                                 }),
                                             );
@@ -642,6 +697,16 @@ impl Render for LiveTranscriptionPage {
                                     }),
                             ),
                     )
+                    .when(self.data.read(cx).recording_audio_source != AudioSource::System, |this| {
+                        this.child(
+                            h_flex()
+                                .mt(px(8.))
+                                .items_center()
+                                .gap(px(8.))
+                                .child(div().text_size(px(13.)).text_color(e.secondary).child(getnotic_i18n::tr("Microphone")))
+                                .child(self.microphone_menu(cx)),
+                        )
+                    })
                 })
                 .when_some(notice.filter(|_| recording), |this, notice| {
                     this.child(div().text_size(px(12.)).text_color(e.muted).child(notice))

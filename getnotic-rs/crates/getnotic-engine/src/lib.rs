@@ -41,6 +41,10 @@ fn uses_local_realtime(settings: &Settings) -> bool {
 }
 
 pub use events::*;
+pub use models::{
+    APPLE_SPEECH, APPLE_TRANSLATION, apple_language_available, apple_speech_asset,
+    is_apple_language_asset, local_translation_requirements, translation_model_requirements,
+};
 pub use recording::recover_unfinished_recordings;
 
 /// State every subsystem shares.

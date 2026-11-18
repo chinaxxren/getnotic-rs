@@ -1600,5 +1600,14 @@
   "Preview paused. Recording continues.": "Preview paused. Recording continues.",
   "Main window": "Main window",
   "Recording takes priority. Retranscription will continue when recording ends.": "Recording takes priority. Retranscription will continue when recording ends.",
-  "Closing this dialog does not stop the background task.": "Closing this dialog does not stop the background task."
+  "Closing this dialog does not stop the background task.": "Closing this dialog does not stop the background task.",
+  "Translation model": "Translation model",
+  "Uses language packs managed by macOS.": "Uses language packs managed by macOS.",
+  "Preparing language packs…": "Preparing language packs…",
+  "Select a spoken language": "Select a spoken language",
+  "NLLB translates sentences locally on CPU. CC-BY-NC-4.0: non-commercial use only. Glossary and conversation context are not used.": "NLLB translates sentences locally on CPU. CC-BY-NC-4.0: non-commercial use only. Glossary and conversation context are not used.",
+  "Runs locally with its own model, independently of summaries.": "Runs locally with its own model, independently of summaries.",
+  "Download the selected model in Settings → Models → Translation model.": "Download the selected model in Settings → Models → Translation model.",
+  "Select a supported model in Settings → Models → Translation model.": "Select a supported model in Settings → Models → Translation model.",
+  "The selected translation model does not support language {language}.": "The selected translation model does not support language {language}."
 }

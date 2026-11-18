@@ -51,6 +51,8 @@ pub struct ChatRequest {
     pub context: Vec<String>,
     pub max_tokens: Option<u32>,
     pub temperature: Option<f32>,
+    /// Model-specific generation boundaries, excluded from returned output.
+    pub stop: Vec<String>,
     /// Thinking tokens for this task; `Some(0)` disables thinking.
     pub reasoning_budget: Option<u32>,
     /// JSON Schema the reply must satisfy (decode-time grammar on llama-server
@@ -217,7 +219,7 @@ impl ThinkClient {
         let backend = match settings.summarizer_backend {
             SummarizerBackend::BuiltIn => {
                 let entry = catalog::entry(&settings.built_in_model_id)
-                    .filter(|e| e.kind == catalog::ModelKind::Text)
+                    .filter(|e| matches!(e.kind, catalog::ModelKind::Text | catalog::ModelKind::Translation))
                     .ok_or_else(|| {
                         AiError::Unavailable("The selected built-in model is no longer available. Pick a model under Settings → Models.".into())
                     })?;
@@ -570,7 +572,13 @@ impl ThinkClient {
             .inner
             .context_tokens
             .get_or_init(|| match &self.inner.backend {
-                Backend::BuiltIn { .. } => BUILT_IN_CONTEXT_TOKENS,
+                Backend::BuiltIn { entry, .. } => {
+                    if entry.kind == catalog::ModelKind::Translation {
+                        crate::runtime::Role::Translation.context_tokens()
+                    } else {
+                        BUILT_IN_CONTEXT_TOKENS
+                    }
+                }
                 Backend::Ollama { .. } => OLLAMA_CONTEXT_TOKENS,
                 Backend::Server {
                     base,
@@ -621,7 +629,7 @@ impl ThinkClient {
         };
         match &self.inner.backend {
             Backend::BuiltIn { runtime, entry } => {
-                let lease = runtime.main_server(entry)?;
+                let lease = runtime.text_server(entry)?;
                 tokenize(&lease.root_url(), Some(lease.token()))
             }
             Backend::Server {
@@ -637,7 +645,7 @@ impl ThinkClient {
     /// Keeps the built-in server loaded across a multi-request job.
     pub fn hold(&self) -> Result<Option<Lease>> {
         match &self.inner.backend {
-            Backend::BuiltIn { runtime, entry } => runtime.main_server(entry).map(Some),
+            Backend::BuiltIn { runtime, entry } => runtime.text_server(entry).map(Some),
             _ => Ok(None),
         }
     }
@@ -658,7 +666,7 @@ impl ThinkClient {
                 // A server that died mid-job is restarted and the request
                 // replayed once (`LeasedTextEngine`).
                 for attempt in 0..2 {
-                    let lease = runtime.main_server(entry)?;
+                    let lease = runtime.text_server(entry)?;
                     let body = chat_body(
                         Dialect::LlamaServer,
                         entry.id,
@@ -732,7 +740,7 @@ impl ThinkClient {
     ) -> Result<Completion> {
         match &self.inner.backend {
             Backend::BuiltIn { runtime, entry } => {
-                let lease = runtime.main_server(entry)?;
+                let lease = runtime.text_server(entry)?;
                 let body = chat_body(
                     Dialect::LlamaServer,
                     entry.id,
@@ -1144,6 +1152,12 @@ pub(crate) fn chat_body(
             {"role": "user", "content": request.user_text()},
         ],
     });
+    if request.system.is_empty() {
+        body["messages"].as_array_mut().unwrap().remove(0);
+    }
+    if !request.stop.is_empty() {
+        body["stop"] = json!(request.stop);
+    }
     if let Some(schema) = &request.json_schema {
         body["response_format"] = json!({
             "type": "json_schema",
@@ -1861,6 +1875,29 @@ mod tests {
     use super::*;
     use crate::http::testing::{Reply, StubServer};
 
+    #[test]
+    fn translation_chat_omits_system_and_stops_at_model_boundary() {
+        let entry = catalog::entry(catalog::DEFAULT_TRANSLATION_ID).unwrap();
+        let mut request =
+            ChatRequest::new("", "Translate this into English: 你好").reasoning_budget(0);
+        request.stop.push("<｜hy_place▁holder▁no▁2｜>".into());
+        let body = chat_body(
+            Dialect::LlamaServer,
+            entry.id,
+            &request,
+            None,
+            None,
+            entry.request_overrides,
+        );
+        assert_eq!(
+            body["messages"],
+            json!([{"role":"user", "content": request.user}])
+        );
+        assert_eq!(body["stop"], json!(request.stop));
+        assert_eq!(body["top_k"], 20.0);
+        assert_eq!(body["repeat_penalty"], 1.05);
+    }
+
     fn llama_stub(reply: impl Fn(&Value) -> Reply + Send + Sync + 'static) -> StubServer {
         StubServer::start(move |request| match request.path.as_str() {
             "/v1/chat/completions" => reply(&request.json()),
@@ -2290,6 +2327,13 @@ mod tests {
             ..Settings::default()
         };
         assert!(ThinkClient::new(&runtime, &bad).is_err());
+        let translation = Settings {
+            built_in_model_id: catalog::DEFAULT_TRANSLATION_ID.into(),
+            ..Settings::default()
+        };
+        let client = ThinkClient::new(&runtime, &translation).unwrap();
+        assert!(client.is_local() && client.is_built_in());
+        assert_eq!(client.context_tokens(), 4096);
     }
 
     #[test]

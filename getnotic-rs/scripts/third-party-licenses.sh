@@ -65,9 +65,9 @@ fi
 cargo fetch --locked --quiet
 "$about" generate --workspace --locked --offline --fail \
   -c about.toml -o "$tmp/generated.md" about.hbs
-# Some crates ship their license with Windows line endings; Git stores LF.
+# Normalize source license line endings and trailing whitespace for Git.
 new="$tmp/rust-crates.md"
-tr -d '\r' < "$tmp/generated.md" > "$new"
+tr -d '\r' < "$tmp/generated.md" | sed 's/[[:blank:]]*$//' > "$new"
 
 if $check; then
   if ! diff -u "$OUT" "$new" > "$tmp/diff"; then

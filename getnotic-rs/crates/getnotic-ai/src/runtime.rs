@@ -235,16 +235,18 @@ pub enum Role {
     /// Think: summaries and digests.
     Main,
     Embedder,
+    Translation,
 }
 
 impl Role {
-    pub const ALL: [Role; 2] = [Role::Main, Role::Embedder];
+    pub const ALL: [Role; 3] = [Role::Main, Role::Embedder, Role::Translation];
 
     /// The ports the CLI and MCP clients rely on; they never move.
     pub fn release_port(self) -> u16 {
         match self {
             Role::Main => 17_872,
             Role::Embedder => 17_873,
+            Role::Translation => 17_874,
         }
     }
 
@@ -258,12 +260,14 @@ impl Role {
         match self {
             Role::Main => 32_768,
             Role::Embedder => 2_048,
+            Role::Translation => 4_096,
         }
     }
 
     pub fn idle_timeout(self) -> Duration {
         match self {
             Role::Main | Role::Embedder => Duration::from_secs(600),
+            Role::Translation => Duration::from_secs(60),
         }
     }
 
@@ -271,12 +275,13 @@ impl Role {
         match self {
             Role::Main => "main",
             Role::Embedder => "embedder",
+            Role::Translation => "translation",
         }
     }
 
     /// Whether starting this role's server may download the llama.cpp build.
     fn downloads_runtime(self) -> bool {
-        true
+        self != Role::Translation
     }
 
     /// Role arguments, keeping only flags this build understands.
@@ -284,6 +289,9 @@ impl Role {
         let has = |flag: &str| flags.iter().any(|f| f == flag);
         let mut args: Vec<String> = Vec::new();
         match self {
+            Role::Translation => {
+                args.extend(["--parallel".into(), "1".into()]);
+            }
             Role::Main => {
                 if has("--cache-ram") {
                     args.extend(["--cache-ram".into(), "2048".into()]);
@@ -1976,7 +1984,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 struct Shared {
     installer: Arc<Installer>,
-    servers: [LlamaServer; 2],
+    servers: [LlamaServer; 3],
     reaper: std::sync::Once,
 }
 
@@ -2041,7 +2049,7 @@ impl RuntimeManager {
                 changed: Condvar::new(),
             }),
         };
-        let servers = [server(Role::Main), server(Role::Embedder)];
+        let servers = Role::ALL.map(server);
         Self {
             shared: Arc::new(Shared {
                 installer,
@@ -2244,6 +2252,15 @@ impl RuntimeManager {
         self.lease(Role::Main, model)
     }
 
+    /// Translation holds its own model without blocking a summary's lease.
+    pub fn text_server(&self, model: &ModelEntry) -> Result<Lease> {
+        if model.kind == catalog::ModelKind::Translation {
+            self.lease(Role::Translation, model)
+        } else {
+            self.main_server(model)
+        }
+    }
+
     /// Leases the embedder (EmbeddingGemma 2).
     pub fn embedder_server(&self) -> Result<Lease> {
         self.lease(Role::Embedder, catalog::embedding_entry())
@@ -2263,6 +2280,18 @@ mod tests {
     fn ports_and_arguments_follow_the_roles() {
         assert_eq!(Role::Main.release_port(), 17_872);
         assert_eq!(Role::Embedder.release_port(), 17_873);
+        assert_eq!(Role::Translation.release_port(), 17_874);
+        assert_eq!(Role::Translation.context_tokens(), 4096);
+        assert!(!Role::Translation.downloads_runtime());
+        assert_eq!(Role::Translation.extra_args(&[]), ["--parallel", "1"]);
+        assert_eq!(
+            Role::ALL
+                .map(Role::release_port)
+                .into_iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            Role::ALL.len()
+        );
         let all: Vec<String> = CONDITIONAL_FLAGS.iter().map(|f| f.to_string()).collect();
         assert_eq!(
             Role::Main.extra_args(&all),

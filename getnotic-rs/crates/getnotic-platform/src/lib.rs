@@ -6,6 +6,8 @@
 //! a desktop cannot provide something (for example GNOME on Wayland without a
 //! window-information extension).
 
+#[cfg(target_os = "macos")]
+pub mod apple_language;
 pub mod autostart;
 pub mod browser_profile;
 pub mod insert;

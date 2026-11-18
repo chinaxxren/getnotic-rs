@@ -685,16 +685,16 @@ impl Inner {
                 log::warn!("updating meaning search failed: {err:#}");
             }
         }
-        if library
+        if let Some(options) = library
             .transcript(&meeting)?
-            .as_ref()
-            .and_then(|t| t.local_translation.as_ref())
-            .is_some_and(|o| !o.pending.is_empty())
+            .and_then(|t| t.local_translation)
+            .filter(|o| !o.pending.is_empty())
         {
-            let mut translation_settings = settings.clone();
-            translation_settings.summarizer_backend =
-                getnotic_core::settings::SummarizerBackend::BuiltIn;
-            let requirements = self.models.think_requirements_for(&translation_settings);
+            let requirements = crate::models::translation_model_requirements(
+                &settings.translation_model_id,
+                &options.source_language,
+                &options.target_language,
+            );
             if !self.models.ensure(&requirements, job.user_initiated)? {
                 return Ok(Outcome::WaitingForModels);
             }

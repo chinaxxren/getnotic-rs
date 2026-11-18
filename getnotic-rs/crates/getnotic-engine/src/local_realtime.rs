@@ -8,6 +8,8 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
+use anyhow::Context as _;
 use anyhow::{Result, bail, ensure};
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use getnotic_core::model::{
@@ -33,6 +35,8 @@ type PrepareRecognition = Box<dyn FnOnce() -> Result<Recognizer> + Send>;
 enum Recognizer {
     Batch(Recognize),
     Streaming(Box<dyn FnMut(&[f32], bool) -> Result<Option<StreamingUpdate>> + Send>),
+    #[cfg(target_os = "macos")]
+    Apple(AppleRecognizer),
 }
 const AUDIO_CAPACITY: usize = 30 * RATE;
 const TRANSLATION_DRAIN: Duration = Duration::from_secs(2);
@@ -139,7 +143,12 @@ impl LocalServer {
         else {
             bail!("Local live transcription requires a local model");
         };
-        let model = model.clone();
+        let apple = settings.apple_live_transcription;
+        let model = if apple {
+            crate::APPLE_SPEECH.into()
+        } else {
+            model.clone()
+        };
         let language = settings.live_source_language.clone();
         let cancelled = Arc::new(AtomicBool::new(false));
         let options = local_translation::options(settings);
@@ -171,6 +180,23 @@ impl LocalServer {
             .enqueue_job(meeting.id, true, settings.auto_summarize, false)?;
         Self::start_prepared(
             Box::new(move || {
+                #[cfg(target_os = "macos")]
+                if apple {
+                    let language =
+                        speech_language.context("Select a spoken language for Apple Speech.")?;
+                    let stream = getnotic_platform::apple_language::SpeechStream::new(
+                        &language,
+                        &vocabulary,
+                    )?;
+                    return Ok(Recognizer::Apple(AppleRecognizer {
+                        language,
+                        vocabulary,
+                        cancel,
+                        stream: Some(stream),
+                        frames: 0,
+                        offset: 0.0,
+                    }));
+                }
                 let lease = speech_shared
                     .speech
                     .lease_live(speech_shared.library.paths(), &speech_model)?;
@@ -731,13 +757,22 @@ fn process(
     let mut sequence = 1u64;
     while !cancel.load(Ordering::Relaxed) {
         let input = match audio.recv_timeout(POLL) {
-            Ok(input) => input,
-            Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
+            Ok(input) => Some(input),
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                #[cfg(target_os = "macos")]
+                if matches!(recognize, Recognizer::Apple(_)) {
+                    None
+                } else {
+                    continue;
+                }
+                #[cfg(not(target_os = "macos"))]
+                continue;
+            }
             Err(_) => break,
         };
-        let flush = matches!(input, Input::Flush | Input::Stop);
-        let stop = matches!(input, Input::Stop);
-        if let Input::Audio(bytes) = input {
+        let flush = matches!(input, Some(Input::Flush | Input::Stop));
+        let stop = matches!(input, Some(Input::Stop));
+        if let Some(Input::Audio(bytes)) = input {
             metrics.lock().queued_frames -= bytes.len() / 2;
             samples.extend(
                 bytes
@@ -747,6 +782,15 @@ fn process(
         }
         let mut updates = Vec::new();
         match &mut recognize {
+            #[cfg(target_os = "macos")]
+            Recognizer::Apple(recognize) => {
+                let started = Instant::now();
+                updates = recognize.accept(&samples, flush)?;
+                if !samples.is_empty() || flush {
+                    metrics.lock().decoded(started.elapsed());
+                }
+                samples.clear();
+            }
             Recognizer::Streaming(recognize) => {
                 let started = Instant::now();
                 if let Some(update) = recognize(&samples, flush)? {
@@ -818,6 +862,51 @@ fn process(
     }
     translation_cancel.store(true, Ordering::Relaxed);
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+struct AppleRecognizer {
+    language: String,
+    vocabulary: String,
+    cancel: Arc<AtomicBool>,
+    stream: Option<getnotic_platform::apple_language::SpeechStream>,
+    frames: usize,
+    offset: f64,
+}
+
+#[cfg(target_os = "macos")]
+impl AppleRecognizer {
+    fn accept(&mut self, samples: &[f32], flush: bool) -> Result<Vec<StreamingUpdate>> {
+        if !samples.is_empty() {
+            if self.stream.is_none() {
+                self.offset = self.frames as f64 / RATE as f64;
+                self.stream = Some(getnotic_platform::apple_language::SpeechStream::new(
+                    &self.language,
+                    &self.vocabulary,
+                )?);
+            }
+            self.stream.as_ref().unwrap().feed(samples)?;
+            self.frames += samples.len();
+        }
+        let updates = if flush {
+            self.stream.take().map(|stream| stream.finish(&self.cancel))
+        } else {
+            self.stream.as_ref().map(|stream| stream.poll())
+        };
+        Ok(updates
+            .transpose()?
+            .unwrap_or_default()
+            .into_iter()
+            .map(|update| StreamingUpdate {
+                segment: RawSegment {
+                    start: update.start + self.offset,
+                    end: update.end + self.offset,
+                    text: update.text,
+                },
+                is_final: update.is_final,
+            })
+            .collect())
+    }
 }
 
 fn chunk_len(samples: &[f32], flush: bool) -> Option<usize> {
@@ -956,6 +1045,136 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires GETNOTIC_MT_TEST_ROOT with the pinned translation model; prepares runtime; synthetic ASR, real translation"]
+    fn installed_hy_mt_translates_both_directions_over_the_shared_socket() {
+        installed_translation_over_the_shared_socket(getnotic_ai::catalog::DEFAULT_TRANSLATION_ID);
+    }
+
+    #[test]
+    #[ignore = "requires GETNOTIC_MT_TEST_ROOT with both pinned NLLB model directories; synthetic ASR, real translation"]
+    fn installed_nllb_models_translate_both_directions_over_the_shared_socket() {
+        for model in &getnotic_ai::nllb_models::MODELS {
+            installed_translation_over_the_shared_socket(model.id);
+        }
+    }
+
+    fn installed_translation_over_the_shared_socket(model_id: &str) {
+        let _ = env_logger::builder().is_test(true).try_init();
+        let root = std::env::var("GETNOTIC_MT_TEST_ROOT").unwrap();
+        let library =
+            getnotic_core::Library::open(getnotic_core::LibraryPaths::new(&root)).unwrap();
+        let settings = Settings {
+            model_source: getnotic_core::settings::ModelSource::Local,
+            summarizer_backend: getnotic_core::settings::SummarizerBackend::OpenAICompatible,
+            openai_base_url: "https://must-not-be-contacted.invalid/v1".into(),
+            translation_model_id: model_id.into(),
+            live_translation: true,
+            ..Default::default()
+        };
+        let runtime = getnotic_ai::RuntimeManager::new(library.paths().clone(), &settings);
+        let is_nllb = getnotic_ai::nllb_models::entry(model_id).is_some();
+        if !is_nllb {
+            runtime
+                .ensure_runtime(&settings, &AtomicBool::new(false), &mut |_, _| {})
+                .unwrap();
+        }
+        let shared = Arc::new(Shared {
+            library,
+            settings: parking_lot::RwLock::new(settings.clone()),
+            emit: Box::new(|_| {}),
+            capture_active: false.into(),
+            recording_active: false.into(),
+            speech: Arc::new(crate::speech::SpeechCache::default()),
+            runtime: runtime.clone(),
+            background: parking_lot::Mutex::new(Vec::new()),
+            shutting_down: false.into(),
+        });
+        for (source, target, text) in [
+            ("en", "zh", "The meeting starts at nine tomorrow morning."),
+            ("zh", "en", "请在周五之前发送报告。"),
+        ] {
+            let mut settings = settings.clone();
+            settings.live_source_language = source.into();
+            settings.live_target_language = target.into();
+            let options = local_translation::options(&settings).unwrap();
+            let translate = local_translation::prepare(shared.clone(), settings, &options);
+            let journal = Arc::new(Journal::new("synthetic-asr", Some(options), None));
+            let server = LocalServer::start_prepared(
+                Box::new(move || {
+                    Ok(Recognizer::Batch(Box::new(move |samples| {
+                        Ok(vec![RawSegment {
+                            start: 0.0,
+                            end: samples.len() as f64 / RATE as f64,
+                            text: text.into(),
+                        }])
+                    })))
+                }),
+                Some(translate),
+                "synthetic-asr".into(),
+                source.into(),
+                target.into(),
+                Arc::new(false.into()),
+                journal,
+            )
+            .unwrap();
+            let mut cfg = config(&server);
+            cfg.language = Some(source.into());
+            cfg.target_language = Some(target.into());
+            let (tx, rx) = crossbeam_channel::unbounded();
+            let client = RealtimeTranscriber::start(cfg, 1, move |event| {
+                let _ = tx.send(event);
+            })
+            .unwrap();
+            wait_for(&rx, |e| matches!(e, RealtimeEvent::SessionUuidReceived));
+            let started = std::time::Instant::now();
+            client
+                .sender()
+                .send((vec![0.1; RATE * 12], RATE as u32))
+                .unwrap();
+            let deadline = started + Duration::from_secs(180);
+            let mut original_id = None;
+            let translated = loop {
+                match rx
+                    .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                    .unwrap()
+                {
+                    RealtimeEvent::Final(t) if t.translation_status == "translation" => break t,
+                    RealtimeEvent::Final(t) => original_id = Some(t.utterance_id),
+                    RealtimeEvent::Error(message) | RealtimeEvent::Warning(message) => {
+                        panic!("{message}")
+                    }
+                    _ => {}
+                }
+            };
+            eprintln!(
+                "{model_id} {source}→{target}: {} ({:.2}s including model startup)",
+                translated.text,
+                started.elapsed().as_secs_f64()
+            );
+            assert_eq!(Some(translated.utterance_id), original_id);
+            assert_eq!(translated.language, target);
+            assert!(!translated.text.trim().is_empty());
+            assert_ne!(translated.text, text);
+            assert!(!translated.text.contains("hy_place"));
+            if target == "en" {
+                assert!(translated.text.to_lowercase().contains("report"));
+            } else {
+                assert!(translated.text.contains("会议"));
+            }
+            assert_eq!(
+                runtime
+                    .server(getnotic_ai::Role::Translation)
+                    .status()
+                    .running,
+                !is_nllb
+            );
+            assert!(!runtime.server(getnotic_ai::Role::Main).status().running);
+            assert!(client.stop().unwrap());
+        }
+        runtime.shutdown();
+    }
+
+    #[test]
     fn same_client_preserves_audio_and_translations_across_pause_resume_and_paused_stop() {
         let server = server(Some(Box::new(|_| Ok("Hello".into()))));
         let (tx, rx) = crossbeam_channel::unbounded();
@@ -1072,7 +1291,7 @@ mod tests {
         assert_eq!(
             translate.err().unwrap().to_string(),
             getnotic_i18n::tr(
-                "Install the selected built-in text model in Settings → Models for local translation."
+                "Download the selected model in Settings → Models → Translation model."
             )
         );
     }
@@ -1332,6 +1551,92 @@ mod tests {
         assert!((report["asr_rtf"].as_f64().unwrap() - 0.3).abs() < 0.00001);
         assert_eq!(report["recent_asr_call_p95_seconds"], 0.01);
         assert_eq!(report["peak_audio_queue_seconds"], 3.0);
+    }
+
+    /// Replays English speech through Apple Speech and the same socket as other models.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires installed Apple Speech resources and GETNOTIC_REPLAY_WAV"]
+    fn replay_apple_speech_over_shared_websocket() {
+        let _ = env_logger::builder().is_test(true).try_init();
+        let wav = std::env::var("GETNOTIC_REPLAY_WAV").unwrap();
+        let samples = getnotic_audio::read_mono_16k(std::path::Path::new(&wav)).unwrap();
+        let cancel: Arc<AtomicBool> = Arc::new(false.into());
+        let asr_cancel = cancel.clone();
+        let server = LocalServer::start_prepared(
+            Box::new(move || {
+                Ok(Recognizer::Apple(AppleRecognizer {
+                    language: "en".into(),
+                    vocabulary: String::new(),
+                    cancel: asr_cancel,
+                    stream: Some(getnotic_platform::apple_language::SpeechStream::new(
+                        "en", "",
+                    )?),
+                    frames: 0,
+                    offset: 0.0,
+                }))
+            }),
+            None,
+            crate::APPLE_SPEECH.into(),
+            "en".into(),
+            "zh".into(),
+            cancel,
+            Arc::new(Journal::new(crate::APPLE_SPEECH, None, None)),
+        )
+        .unwrap();
+        let (tx, rx) = unbounded();
+        let mut config = config(&server);
+        config.language = Some("en".into());
+        config.target_language = None;
+        let client = RealtimeTranscriber::start(config, 1, move |event| {
+            let _ = tx.send(event);
+        })
+        .unwrap();
+        wait_for(&rx, |event| {
+            matches!(event, RealtimeEvent::SessionUuidReceived)
+        });
+        let chunk_frames = getnotic_audio::REALTIME_CHUNK_FRAMES;
+        let started = Instant::now();
+        for (index, chunk) in samples.chunks(chunk_frames).enumerate() {
+            let due =
+                started + Duration::from_secs_f64((index * chunk_frames) as f64 / RATE as f64);
+            if let Some(wait) = due.checked_duration_since(Instant::now()) {
+                std::thread::sleep(wait);
+            }
+            assert!(
+                client.sender().send((chunk.to_vec(), RATE as u32)).is_ok(),
+                "{:?}",
+                rx.try_iter().collect::<Vec<_>>()
+            );
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let event = rx.recv_deadline(deadline).unwrap();
+            match event {
+                RealtimeEvent::Interim(ref t) if !t.temp.is_empty() => {
+                    eprintln!(
+                        "Apple Speech interim at {:.2}s: {}",
+                        started.elapsed().as_secs_f64(),
+                        t.temp
+                    );
+                    break;
+                }
+                RealtimeEvent::Error(error) => panic!("{error}"),
+                _ => {}
+            }
+        }
+        assert!(client.stop().unwrap());
+        let transcript = server.finish();
+        assert!(
+            transcript
+                .segments
+                .iter()
+                .any(|segment| segment.text.to_lowercase().contains("meeting"))
+        );
+        assert!(
+            rx.try_iter()
+                .any(|event| matches!(event, RealtimeEvent::Final(t) if !t.text.is_empty()))
+        );
     }
 
     /// Replays an explicitly supplied fixture through the production socket/client.

@@ -24,6 +24,8 @@ pub mod getnotic_transcript;
 mod http;
 pub mod json;
 pub mod language;
+pub mod nllb;
+pub mod nllb_models;
 pub mod notes;
 pub mod plans;
 mod process;

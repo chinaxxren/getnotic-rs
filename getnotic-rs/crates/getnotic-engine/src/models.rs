@@ -15,6 +15,77 @@ use getnotic_core::settings::SummarizerBackend;
 use crate::{BackgroundItem, BackgroundKind, DownloadUpdate, EngineEvent, ModelStatus, Shared};
 
 pub const RUNTIME_ID: &str = "llama-runtime";
+pub const APPLE_SPEECH: &str = "apple-speech";
+pub const APPLE_TRANSLATION: &str = "apple-translation";
+
+pub fn apple_language_available(speech: bool) -> bool {
+    #[cfg(target_os = "macos")]
+    return getnotic_platform::apple_language::available(speech);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = speech;
+        false
+    }
+}
+
+pub fn apple_speech_asset(settings: &getnotic_core::Settings) -> String {
+    format!("{APPLE_SPEECH}:{}", settings.live_source_language)
+}
+
+pub fn is_apple_language_asset(id: &str) -> bool {
+    matches!(
+        id.split_once(':').map(|(family, _)| family),
+        Some(APPLE_SPEECH | APPLE_TRANSLATION)
+    )
+}
+
+fn apple_asset(id: &str, download: bool) -> Result<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        let (family, pair) = id.split_once(':').context("Missing Apple language")?;
+        let (source, target) = match family {
+            APPLE_SPEECH => (pair, None),
+            APPLE_TRANSLATION => {
+                let (source, target) = pair
+                    .split_once(':')
+                    .context("Missing Apple translation pair")?;
+                (source, Some(target))
+            }
+            _ => return Err(anyhow!("Unknown Apple language asset")),
+        };
+        return getnotic_platform::apple_language::asset(source, target, download);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (id, download);
+        Err(anyhow!("Apple language tools require macOS 26 or later."))
+    }
+}
+
+/// Models used by translation on the local socket; remote sockets return their own translations.
+pub fn local_translation_requirements(settings: &getnotic_core::Settings) -> Vec<String> {
+    if crate::uses_local_realtime(settings) && crate::local_translation::options(settings).is_some()
+    {
+        translation_model_requirements(
+            &settings.translation_model_id,
+            &settings.live_source_language,
+            &settings.live_target_language,
+        )
+    } else {
+        Vec::new()
+    }
+}
+
+pub fn translation_model_requirements(id: &str, source: &str, target: &str) -> Vec<String> {
+    if id == APPLE_TRANSLATION {
+        return vec![format!("{APPLE_TRANSLATION}:{source}:{target}")];
+    }
+    let mut ids = vec![id.to_string()];
+    if getnotic_ai::nllb_models::entry(id).is_none() {
+        ids.push(RUNTIME_ID.to_string());
+    }
+    ids
+}
 
 #[derive(Clone)]
 pub struct Models {
@@ -33,6 +104,7 @@ fn configured_speech_model(settings: &getnotic_core::Settings) -> Option<String>
 
 enum ModelRef {
     Gguf(&'static getnotic_ai::catalog::ModelEntry),
+    Nllb(&'static getnotic_ai::nllb_models::Model),
     Speech(&'static getnotic_speech::models::SpeechModel),
     Runtime,
 }
@@ -49,6 +121,9 @@ impl Models {
         if id == RUNTIME_ID {
             return Some(ModelRef::Runtime);
         }
+        if let Some(entry) = getnotic_ai::nllb_models::entry(id) {
+            return Some(ModelRef::Nllb(entry));
+        }
         if let Some(entry) = getnotic_ai::catalog::entry(id) {
             return Some(ModelRef::Gguf(entry));
         }
@@ -56,9 +131,13 @@ impl Models {
     }
 
     pub fn is_installed(&self, id: &str) -> bool {
+        if is_apple_language_asset(id) {
+            return apple_asset(id, false).unwrap_or_default();
+        }
         let paths = self.shared.library.paths();
         match Self::resolve(id) {
             Some(ModelRef::Gguf(entry)) => getnotic_ai::catalog::is_downloaded(paths, entry),
+            Some(ModelRef::Nllb(model)) => model.is_installed(paths),
             Some(ModelRef::Speech(model)) => getnotic_speech::models::is_installed(paths, model),
             Some(ModelRef::Runtime) => self.shared.runtime.usable_backend().is_some(),
             None => false,
@@ -111,6 +190,9 @@ impl Models {
 
     pub fn transcription_requirements(&self) -> Vec<String> {
         let settings = self.shared.settings();
+        if crate::uses_local_realtime(&settings) && settings.apple_live_transcription {
+            return vec![apple_speech_asset(&settings)];
+        }
         let mut ids = configured_speech_model(&settings)
             .into_iter()
             .collect::<Vec<_>>();
@@ -126,11 +208,19 @@ impl Models {
     }
 
     pub fn publish_status(&self) {
+        let settings = self.shared.settings();
+        let speech_requirements = self.transcription_requirements();
         let mut installed: Vec<String> = getnotic_ai::catalog::catalog()
             .iter()
             .filter(|entry| getnotic_ai::catalog::is_downloaded(self.shared.library.paths(), entry))
             .map(|entry| entry.id.to_string())
             .collect();
+        installed.extend(
+            getnotic_ai::nllb_models::MODELS
+                .iter()
+                .filter(|model| model.is_installed(self.shared.library.paths()))
+                .map(|model| model.id.to_string()),
+        );
         installed.extend(
             getnotic_speech::models::all()
                 .iter()
@@ -145,9 +235,28 @@ impl Models {
         if self.shared.runtime.usable_backend().is_some() {
             installed.push(RUNTIME_ID.to_string());
         }
+        for id in speech_requirements
+            .iter()
+            .filter(|id| is_apple_language_asset(id))
+            .cloned()
+            .chain(
+                (settings.translation_model_id == APPLE_TRANSLATION).then(|| {
+                    translation_model_requirements(
+                        APPLE_TRANSLATION,
+                        &settings.live_source_language,
+                        &settings.live_target_language,
+                    )
+                    .remove(0)
+                }),
+            )
+        {
+            if self.is_installed(&id) {
+                installed.push(id);
+            }
+        }
         let ready = |ids: Vec<String>| ids.iter().all(|id| installed.contains(id));
         let status = ModelStatus {
-            transcription_ready: ready(self.transcription_requirements()),
+            transcription_ready: ready(speech_requirements),
             think_ready: ready(self.think_requirements()),
             embeddings_ready: ready(self.embedding_requirements()),
             runtime_backend,
@@ -161,6 +270,9 @@ impl Models {
     /// Downloads the models the current settings need, one after another.
     pub fn prepare_for_settings(&self) {
         let mut ids = self.meeting_requirements(true);
+        ids.extend(local_translation_requirements(&self.shared.settings()));
+        // System language packs are prepared explicitly from their model rows.
+        ids.retain(|id| !is_apple_language_asset(id));
         if self.shared.settings().semantic_search_enabled {
             ids.extend(self.embedding_requirements());
         }
@@ -205,7 +317,7 @@ impl Models {
         if missing.is_empty() {
             return Ok(true);
         }
-        if !allow_download {
+        if !allow_download || missing.iter().any(|id| is_apple_language_asset(id)) {
             return Ok(false);
         }
         for id in missing {
@@ -226,6 +338,9 @@ impl Models {
             Some(ModelRef::Gguf(entry)) => {
                 std::fs::remove_file(getnotic_ai::catalog::model_path(&paths, entry))
                     .map_err(anyhow::Error::from)
+            }
+            Some(ModelRef::Nllb(model)) => {
+                std::fs::remove_dir_all(model.path(&paths)).map_err(anyhow::Error::from)
             }
             Some(ModelRef::Speech(model)) => getnotic_speech::models::uninstall(&paths, model),
             Some(ModelRef::Runtime) => self.shared.runtime.uninstall(),
@@ -262,10 +377,25 @@ impl Models {
     }
 
     fn download_inner(&self, id: &str, cancel: &AtomicBool) -> Result<()> {
+        if is_apple_language_asset(id) {
+            self.shared.emit(EngineEvent::Download(DownloadUpdate {
+                id: id.to_string(),
+                done_bytes: 0,
+                total_bytes: 0,
+                finished: false,
+                error: None,
+            }));
+            anyhow::ensure!(
+                apple_asset(id, true)?,
+                "The Apple language pack was not installed."
+            );
+            return Ok(());
+        }
         let paths = self.shared.library.paths().clone();
         let model = Self::resolve(id).with_context(|| format!("unknown model {id}"))?;
         let name = match &model {
             ModelRef::Gguf(entry) => entry.display_name.to_string(),
+            ModelRef::Nllb(model) => model.display_name.to_string(),
             ModelRef::Speech(model) => model.display_name.to_string(),
             ModelRef::Runtime => "the llama.cpp runtime".to_string(),
         };
@@ -298,6 +428,7 @@ impl Models {
             }));
         };
         match model {
+            ModelRef::Nllb(model) => model.download(&paths, cancel, &mut progress),
             ModelRef::Gguf(entry) => {
                 let spec = getnotic_ai::catalog::download_spec(&paths, entry);
                 getnotic_ai::download::download(&spec, cancel, &mut progress)
@@ -357,5 +488,77 @@ impl Models {
                     .ensure_runtime(&settings, cancel, &mut progress)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use getnotic_core::Settings;
+    use getnotic_core::settings::{
+        ModelSource, RemoteTranscriptionProvider, TranscriptionProviderConfig,
+    };
+
+    #[test]
+    fn apple_translation_uses_the_language_pair_and_no_app_runtime() {
+        assert_eq!(
+            translation_model_requirements(APPLE_TRANSLATION, "en", "zh"),
+            ["apple-translation:en:zh"]
+        );
+        assert_ne!(
+            translation_model_requirements(APPLE_TRANSLATION, "en", "zh"),
+            translation_model_requirements(APPLE_TRANSLATION, "zh", "en"),
+        );
+    }
+
+    #[test]
+    fn nllb_requires_its_directory_but_no_llama_runtime() {
+        let mut settings = Settings {
+            model_source: ModelSource::Local,
+            live_translation: true,
+            live_source_language: "en".into(),
+            live_target_language: "zh".into(),
+            ..Default::default()
+        };
+        for model in &getnotic_ai::nllb_models::MODELS {
+            settings.translation_model_id = model.id.into();
+            assert_eq!(local_translation_requirements(&settings), [model.id]);
+            settings.model_source = ModelSource::Remote;
+            assert!(local_translation_requirements(&settings).is_empty());
+            settings.model_source = ModelSource::Local;
+        }
+    }
+
+    #[test]
+    fn only_local_socket_translation_requires_local_text_models() {
+        let mut settings = Settings {
+            model_source: ModelSource::Local,
+            summarizer_backend: SummarizerBackend::OpenAICompatible,
+            live_translation: true,
+            live_source_language: "en".into(),
+            live_target_language: "zh".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            local_translation_requirements(&settings),
+            [settings.translation_model_id.clone(), RUNTIME_ID.into()]
+        );
+        for source in [ModelSource::Official, ModelSource::Remote] {
+            settings.model_source = source;
+            assert!(local_translation_requirements(&settings).is_empty());
+        }
+        settings.model_source = ModelSource::Local;
+        settings.live_translation = false;
+        assert!(local_translation_requirements(&settings).is_empty());
+        settings.live_translation = true;
+        settings.live_target_language = "en".into();
+        assert!(local_translation_requirements(&settings).is_empty());
+        settings.live_target_language = "zh".into();
+        settings.transcription_config.default = TranscriptionProviderConfig::Remote {
+            provider: RemoteTranscriptionProvider::Deepgram,
+            model: "nova-3".into(),
+            base_url: "https://api.deepgram.com".into(),
+        };
+        assert!(local_translation_requirements(&settings).is_empty());
     }
 }

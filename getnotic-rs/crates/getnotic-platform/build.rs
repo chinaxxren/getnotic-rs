@@ -1,8 +1,6 @@
 fn main() {
     println!("cargo:rerun-if-changed=../../macos-bridge/Package.swift");
-    println!(
-        "cargo:rerun-if-changed=../../macos-bridge/Sources/GetNoticMacBridge/GetNoticMacBridge.swift"
-    );
+    println!("cargo:rerun-if-changed=../../macos-bridge/Sources");
     if std::env::var_os("CARGO_CFG_TARGET_OS").as_deref() != Some(std::ffi::OsStr::new("macos")) {
         return;
     }
@@ -51,7 +49,13 @@ fn main() {
         "EventKit",
         "UserNotifications",
         "Network",
+        "Speech",
+        "AVFoundation",
+        "CoreMedia",
+        "SwiftUI",
     ] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
+    // Translation was introduced after the app's deployment target.
+    println!("cargo:rustc-link-lib=framework:+verbatim=Translation");
 }

@@ -1600,5 +1600,14 @@
   "Preview paused. Recording continues.": "转录已暂停，录音仍在继续。",
   "Main window": "主界面",
   "Recording takes priority. Retranscription will continue when recording ends.": "实时录音优先，重新转录将在录音结束后继续。",
-  "Closing this dialog does not stop the background task.": "关闭此弹框不会停止后台任务。"
+  "Closing this dialog does not stop the background task.": "关闭此弹框不会停止后台任务。",
+  "Translation model": "翻译模型",
+  "Uses language packs managed by macOS.": "使用 macOS 管理的语言包。",
+  "Preparing language packs…": "正在准备语言包…",
+  "Select a spoken language": "请选择原文语言",
+  "NLLB translates sentences locally on CPU. CC-BY-NC-4.0: non-commercial use only. Glossary and conversation context are not used.": "NLLB 在本地 CPU 上逐句翻译，仅限非商业使用（CC-BY-NC-4.0），不使用术语表或对话上下文。",
+  "Runs locally with its own model, independently of summaries.": "使用独立模型在本地翻译，与总结模型分开。",
+  "Download the selected model in Settings → Models → Translation model.": "请前往设置 → 模型 → 翻译模型，下载所选模型。",
+  "Select a supported model in Settings → Models → Translation model.": "请前往设置 → 模型 → 翻译模型，选择受支持的模型。",
+  "The selected translation model does not support language {language}.": "所选翻译模型不支持语言 {language}。"
 }

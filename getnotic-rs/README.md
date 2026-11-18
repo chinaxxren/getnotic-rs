@@ -300,12 +300,85 @@ pause/stop. Provisional and final messages keep the same utterance ID. Offline m
 re-decode the entire recording on every frame. The pinned sherpa runtime still uses CPU;
 this change does not enable or claim a validated GPU ASR speedup.
 
-Local translation preloads and holds the installed built-in text model/runtime on its
-own worker, even when summaries use a remote provider. Missing local models never
-trigger remote inference. It translates committed text at sentence boundaries, caps long
-clauses at 384 characters, and uses the last two successful sentence pairs plus up to
-2,048 characters of the session's terminology prompt. ASR models that support hotwords
-also receive that prompt. No provisional hypothesis is translated.
+Local translation has its own model, independently of the summary model.
+Settings → Models → Translation model always offers its selector, verified download
+and installation status, regardless of the selected transcription provider:
+
+| Translation model | Download | Local engine |
+| --- | --- | --- |
+| Hy-MT2 1.8B Q4_K_M (default) | 1.13 GB | llama.cpp |
+| NLLB-200 distilled 600M INT8 | 642.5 MB | CTranslate2, CPU |
+| NLLB-200 distilled 1.3B INT8 | 1.40 GB | CTranslate2, CPU |
+
+NLLB uses pinned community/OpenNMT CTranslate2 exports of Meta's models. Every
+required file is size- and SHA-256-verified; partial downloads are not installed
+models. Its CPU runtime and Hugging Face tokenizer are compiled into the Rust app,
+so it needs no Python, extra server, or llama.cpp download. NLLB's CC-BY-NC-4.0
+license restricts use to non-commercial purposes. It translates sentences without
+Hy-MT2's glossary/history prompts. Source and target codes map to FLORES language
+tokens, including simplified/traditional Chinese. Auto source language uses local
+text detection; uncertain short text reports an error and requires an explicit
+source language. Input over 512 tokens is rejected, and output without EOS is
+retained as pending work. Cancellation is checked on each decoded token; native
+model load and the encoder cannot be interrupted mid-call. Each session holds its
+NLLB model until its worker exits, so concurrent sessions add memory use.
+
+Existing settings gain `translationModelId` without changing
+the summary provider or its model. Switching to remote WebSocket transcription adds
+no local translation dependency; its server returns the translations.
+
+On macOS 26 or later, Settings → Models offers **Apple Speech** for local real-time
+transcription on supported Macs and **Apple Translation** as a separate local
+translation model. Select a spoken language and, for translation, a different
+target language. Use **Download** in each model row to prepare the current
+language or pair. macOS manages the assets and may ask for download permission.
+With the resources installed, recording uses Apple’s on-device APIs and the same
+GetNotic loopback socket for partial text, final text, and translations. Apple
+Translation only receives final text. Missing translation resources leave the
+original transcript intact, with unfinished translations saved for retry. The
+previous file transcription model remains selected for imports and recovery.
+
+To replay English audio through Apple Speech on a supported Mac with the English
+recognition resource installed, provide a fixture containing the word “meeting”:
+
+```bash
+GETNOTIC_REPLAY_WAV=/path/to/english-speech.wav \
+cargo test -p getnotic-engine replay_apple_speech_over_shared_websocket -- --ignored --nocapture
+```
+
+The Hy-MT2 worker uses the existing llama.cpp runtime with a separate translation
+role, a 4,096-token context and a 60-second idle unload. This avoids waiting behind
+a summary model lease. Running both models can use more RAM/VRAM than sharing one.
+The internal translation inference server binds to loopback on port 17874 (plus
+`GETNOTIC_PORT_OFFSET`) with a random bearer token. It adds no client WebSocket:
+originals and translations still travel over the same transcription socket.
+
+The Hy-MT2 download pins Tencent's official GGUF revision, byte size and SHA-256.
+Hy-MT2 requires the installed model and llama.cpp runtime; missing files never trigger
+remote inference.
+The model receives a user-only translation prompt with full language names, supported
+language validation, bounded terminology and the last two successful sentence pairs.
+It translates committed sentences (long clauses capped at 384 characters), stops at
+Hy-MT placeholder tokens and rejects empty or truncated replies. No provisional ASR
+hypothesis is translated. AlignAtt attention-head calibration is not enabled.
+
+To exercise the actual translation model through the shared WebSocket, place the pinned
+GGUF in an isolated test library's `models/` folder and run:
+
+```bash
+GETNOTIC_MT_TEST_ROOT=/path/to/test-library GETNOTIC_PORT_OFFSET=1000 \
+cargo test -p getnotic-engine installed_hy_mt_translates_both_directions_over_the_shared_socket -- --ignored --nocapture
+```
+
+For both NLLB exports, put the four pinned files for each model in
+`models/nllb-200-600m-int8/` and `models/nllb-200-1.3b-int8/`, and use the same
+`GETNOTIC_MT_TEST_ROOT` with the test filter
+`installed_nllb_models_translate_both_directions_over_the_shared_socket`.
+NLLB verifies these files before loading and starts no llama.cpp role.
+
+The Hy-MT2 test prepares its pinned runtime if absent. Both tests use synthetic ASR
+with real Chinese ↔ English translation and verify result pairing and role isolation.
+They are not ASR accuracy benchmarks or broad translation-quality evaluations.
 
 Committed originals and pending translations are checkpointed in the existing SQLite
 transcript. A slow translator never drops a pending sentence or blocks ASR on a full
@@ -352,7 +425,9 @@ accuracy against a labeled fixture.
 
 ## Build from source
 
-Requires Rust 1.99.1 (pinned in `rust-toolchain.toml`).
+Requires Rust 1.99.1 (pinned in `rust-toolchain.toml`), CMake and a C++17 compiler.
+The pinned `ct2rs-sys` crate builds CTranslate2 with its CPU RUY backend statically;
+no system CTranslate2 installation or CUDA toolkit is needed.
 
 ```bash
 # Ubuntu/Debian build dependencies

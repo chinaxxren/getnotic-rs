@@ -119,11 +119,15 @@ pub struct Settings {
     // Models
     pub transcription_model: String,
     pub transcription_language: String,
+    /// Use Apple Speech for the local live socket while retaining the file transcription model.
+    pub apple_live_transcription: bool,
     /// Live transcription page: translate as you speak (翻译 switch).
     pub live_translation: bool,
     /// Live transcription language pair (🇨🇳 → 🇺🇸 is "zh" → "en").
     pub live_source_language: String,
     pub live_target_language: String,
+    /// Dedicated local translation model, independent of the summary provider.
+    pub translation_model_id: String,
     /// Settings → Models → 选择模型: where recordings are transcribed and
     /// summarized. Remembered across launches.
     pub model_source: ModelSource,
@@ -205,9 +209,11 @@ impl Default for Settings {
 
             transcription_model: "qwen3-asr-0.6b".into(),
             transcription_language: "auto".into(),
+            apple_live_transcription: false,
             live_translation: true,
             live_source_language: "zh".into(),
             live_target_language: "en".into(),
+            translation_model_id: "hy-mt2-1.8b-q4".into(),
             model_source: ModelSource::Official,
             transcription_config: TranscriptionConfig {
                 default: TranscriptionProviderConfig::Local {
@@ -612,6 +618,24 @@ impl ReasoningLevel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translation_model_upgrade_preserves_summary_and_remote_configuration() {
+        let mut expected = Settings {
+            built_in_model_id: "qwen3.5-2b".into(),
+            summarizer_backend: SummarizerBackend::OpenAICompatible,
+            openai_model: "remote-summary".into(),
+            ..Default::default()
+        };
+        let mut old = serde_json::to_value(&expected).unwrap();
+        old.as_object_mut().unwrap().remove("translationModelId");
+        let restored: Settings = serde_json::from_value(old).unwrap();
+        assert_eq!(restored, expected);
+        expected.translation_model_id = "future-translation-model".into();
+        let round_trip: Settings =
+            serde_json::from_slice(&serde_json::to_vec(&expected).unwrap()).unwrap();
+        assert_eq!(round_trip, expected);
+    }
 
     #[test]
     fn removed_note_visibility_settings_are_deleted_without_changing_source() {

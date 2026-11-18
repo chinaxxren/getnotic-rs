@@ -32,6 +32,52 @@ use crate::ui::{self, Ico, settings_row};
 /// A picker entry: label, whether it is current, and how to select it.
 type ModelChoice = (SharedString, bool, Box<dyn Fn(&mut Settings)>);
 
+fn local_text_model_choices(settings: &Settings, translation: bool) -> Vec<ModelChoice> {
+    let mut choices: Vec<ModelChoice> = getnotic_ai::catalog::catalog()
+        .iter()
+        .filter(|model| {
+            if translation {
+                model.kind == getnotic_ai::ModelKind::Translation
+            } else {
+                model.kind == getnotic_ai::ModelKind::Text && model.think
+            }
+        })
+        .map(|model| (model.id, model.display_name, model.size_bytes))
+        .chain(
+            getnotic_ai::nllb_models::MODELS
+                .iter()
+                .filter(|_| translation)
+                .map(|model| (model.id, model.display_name, model.size_bytes())),
+        )
+        .map(|(id, name, bytes)| {
+            (
+                SharedString::from(format!("{} · {}", name, size_label(bytes))),
+                (if translation {
+                    &settings.translation_model_id
+                } else {
+                    &settings.built_in_model_id
+                }) == id,
+                Box::new(move |s: &mut Settings| {
+                    if translation {
+                        s.translation_model_id = id.into();
+                    } else {
+                        s.built_in_model_id = id.into();
+                    }
+                }) as Box<dyn Fn(&mut Settings)>,
+            )
+        })
+        .collect();
+    if translation && getnotic_engine::apple_language_available(false) {
+        let id = getnotic_engine::APPLE_TRANSLATION;
+        choices.push((
+            model_name(id).into(),
+            settings.translation_model_id == id,
+            Box::new(move |s| s.translation_model_id = id.into()),
+        ));
+    }
+    choices
+}
+
 /// The engine's id for the llama.cpp binaries (`getnotic_engine` `RUNTIME_ID`).
 pub const RUNTIME_ID: &str = "llama-runtime";
 
@@ -69,6 +115,7 @@ fn configured_speech_label(settings: &Settings) -> String {
 }
 
 pub(crate) fn set_local_speech_model(settings: &mut Settings, model: &str) {
+    settings.apple_live_transcription = false;
     if let TranscriptionProviderConfig::Remote { .. } = settings.transcription_config.default {
         settings.remote_transcription_config = Some(settings.transcription_config.default.clone());
     }
@@ -148,6 +195,14 @@ fn transcription_config_model(config: &TranscriptionProviderConfig) -> &str {
 
 /// Display name of a speech or text model id.
 pub fn model_name(id: &str) -> String {
+    match id {
+        getnotic_engine::APPLE_SPEECH => return "Apple Speech".into(),
+        getnotic_engine::APPLE_TRANSLATION => return "Apple Translation".into(),
+        _ => {}
+    }
+    if let Some(model) = getnotic_ai::nllb_models::entry(id) {
+        return model.display_name.to_string();
+    }
     if let Some(entry) = getnotic_ai::catalog::entry(id) {
         return entry.display_name.to_string();
     }
@@ -162,6 +217,9 @@ pub fn model_name(id: &str) -> String {
 /// Download size of a model id from its catalog. The llama.cpp runtime is
 /// includes the optional CUDA libraries until system reuse is established.
 pub fn model_bytes(id: &str, settings: &Settings) -> u64 {
+    if let Some(model) = getnotic_ai::nllb_models::entry(id) {
+        return model.size_bytes();
+    }
     if let Some(entry) = getnotic_ai::catalog::entry(id) {
         return entry.size_bytes;
     }
@@ -191,6 +249,11 @@ pub fn models_in_use(settings: &Settings) -> Vec<String> {
     if built_in || settings.semantic_search_enabled {
         ids.push(RUNTIME_ID.to_string());
     }
+    for id in getnotic_engine::local_translation_requirements(settings) {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
     ids
 }
 
@@ -199,13 +262,16 @@ pub fn unused_models(settings: &Settings, installed: &[String]) -> Vec<String> {
     let in_use = models_in_use(settings);
     installed
         .iter()
-        .filter(|id| !in_use.contains(id))
+        .filter(|id| !getnotic_engine::is_apple_language_asset(id) && !in_use.contains(id))
         .cloned()
         .collect()
 }
 
 /// What a downloaded model is for, for the storage list.
 fn model_purpose(id: &str) -> &'static str {
+    if getnotic_ai::nllb_models::entry(id).is_some() {
+        return getnotic_i18n::tr("Translation model");
+    }
     if id == RUNTIME_ID {
         return getnotic_i18n::tr("Runs Think and search models");
     }
@@ -213,8 +279,8 @@ fn model_purpose(id: &str) -> &'static str {
         return getnotic_i18n::tr("Search by meaning");
     }
     if let Some(entry) = getnotic_ai::catalog::entry(id) {
-        return if entry.think {
-            getnotic_i18n::tr("Think model")
+        return if entry.kind == getnotic_ai::ModelKind::Translation {
+            getnotic_i18n::tr("Translation model")
         } else {
             getnotic_i18n::tr("Think model")
         };
@@ -475,31 +541,29 @@ impl SettingsPage {
         let settings = self.data.read(cx).settings.clone();
         let speech_remote = is_remote_speech(&settings);
         let text_remote = settings.summarizer_backend != SummarizerBackend::BuiltIn;
-        let mut sections = self.active_models(cx);
+        let [
+            mut transcription,
+            translation,
+            mut text_model,
+            local_settings,
+        ] = self.active_models(cx);
 
         // Keep each remote form beside its model selector; local settings stay last.
-        let local_settings = sections.split_off(2);
-        let text_model = sections.remove(1);
-        let transcription = sections.remove(0);
         let mut remote_forms = self.connections(window, cx).into_iter();
-        let mut transcription = transcription;
         if speech_remote {
             if let Some(form) = remote_forms.next() {
                 Self::merge_section(&mut transcription, form);
             }
         }
-        let mut text_model = text_model;
         if text_remote {
             if let Some(form) = remote_forms.next() {
                 Self::merge_section(&mut text_model, form);
             }
         }
-        let mut ordered = vec![transcription, text_model];
-        ordered.extend(local_settings);
-        ordered
+        vec![transcription, translation, text_model, local_settings]
     }
 
-    fn active_models(&mut self, cx: &mut Context<Self>) -> Vec<Section> {
+    fn active_models(&mut self, cx: &mut Context<Self>) -> [Section; 4] {
         let (settings, status, downloads, root) = {
             let data = self.data.read(cx);
             (
@@ -600,12 +664,19 @@ impl SettingsPage {
             ),
         );
         if !speech_remote {
+            if settings.apple_live_transcription {
+                speech_needs = vec![getnotic_engine::apple_speech_asset(&settings)];
+            }
             roles = roles.row(
                 "settings.transcriptionModel",
                 self.role_row(
                     RoleRow {
                         id: "settings.transcriptionModel",
-                        model: configured_speech_label(&settings),
+                        model: if settings.apple_live_transcription {
+                            model_name(getnotic_engine::APPLE_SPEECH)
+                        } else {
+                            configured_speech_label(&settings)
+                        },
                         remote: match &settings.transcription_config.default {
                             TranscriptionProviderConfig::Remote { base_url, .. } => {
                                 Some(base_url.clone())
@@ -622,6 +693,42 @@ impl SettingsPage {
                 ),
             );
         }
+        let translation_needs = getnotic_engine::translation_model_requirements(
+            &settings.translation_model_id,
+            &settings.live_source_language,
+            &settings.live_target_language,
+        );
+        let translation_role = Section::new(getnotic_i18n::tr("Translation model")).row(
+            "settings.localTranslationModel",
+            v_flex()
+                .child(div().px(px(14.)).pt(px(12.)).child(settings_row::help(
+                    if settings.translation_model_id == getnotic_engine::APPLE_TRANSLATION {
+                        getnotic_i18n::tr("Uses language packs managed by macOS.")
+                    } else if getnotic_ai::nllb_models::entry(&settings.translation_model_id).is_some() {
+                        getnotic_i18n::tr("NLLB translates sentences locally on CPU. CC-BY-NC-4.0: non-commercial use only. Glossary and conversation context are not used.")
+                    } else {
+                        getnotic_i18n::tr("Runs locally with its own model, independently of summaries.")
+                    },
+                    cx,
+                )))
+                .child(
+                    self.role_row(
+                        RoleRow {
+                            id: "settings.localTranslationModel",
+                            model: model_name(&settings.translation_model_id),
+                            remote: None,
+                            ready: translation_needs
+                                .iter()
+                                .all(|id| status.installed.contains(id)),
+                            downloading: progress(&translation_needs),
+                            needs: translation_needs,
+                            installed: status.installed.clone(),
+                        },
+                        RoleChoices::TranslationLocal,
+                        cx,
+                    ),
+                ),
+        );
         let text_remote = settings.summarizer_backend != SummarizerBackend::BuiltIn;
         let text_data = self.data.clone();
         let text_page = page.clone();
@@ -1046,13 +1153,19 @@ impl SettingsPage {
             Self::merge_section(&mut local_settings, storage);
             Self::merge_section(&mut local_settings, budget);
         }
-        vec![roles, text_role, local_settings]
+        [roles, translation_role, text_role, local_settings]
     }
 
     fn role_row(&self, row: RoleRow, choices: RoleChoices, cx: &mut Context<Self>) -> AnyElement {
         let lb = cx.lb().clone();
         let settings = self.data.read(cx).settings.clone();
         let remote = row.remote.clone();
+        let system_assets = row
+            .needs
+            .iter()
+            .any(|id| getnotic_engine::is_apple_language_asset(id));
+        let auto_language =
+            system_assets && matches!(settings.live_source_language.as_str(), "" | "auto");
         let location: SharedString = match (&remote, row.ready) {
             (Some(url), _) => {
                 let host = getnotic_core::access::origin_of(url).unwrap_or_else(|| url.clone());
@@ -1078,6 +1191,14 @@ impl SettingsPage {
         });
         let status: Option<(SharedString, gpui_kit::Hsla)> =
             match (row.downloading, row.ready, &remote) {
+                (Some(_), _, _) if system_assets => Some((
+                    getnotic_i18n::tr("Preparing language packs…").into(),
+                    lb.text_secondary,
+                )),
+                (None, _, None) if auto_language => Some((
+                    getnotic_i18n::tr("Select a spoken language").into(),
+                    lb.attention_text,
+                )),
                 (Some(fraction), _, _) => Some((
                     getnotic_i18n::format(
                         "Downloading · {0}%",
@@ -1105,10 +1226,9 @@ impl SettingsPage {
                 _ => None,
             };
         let data = self.data.clone();
-        let page = cx.entity();
         let options: Vec<ModelChoice> = match choices {
             RoleChoices::SpeechLocal => {
-                let items: Vec<ModelChoice> = getnotic_speech::models::transcription_models()
+                let mut items: Vec<ModelChoice> = getnotic_speech::models::transcription_models()
                     .iter()
                     .map(|m| {
                         let id = m.id;
@@ -1118,35 +1238,29 @@ impl SettingsPage {
                                 m.display_name,
                                 size_label(m.archive.size)
                             )),
-                            configured_speech_model(&settings).as_deref() == Some(id),
+                            !settings.apple_live_transcription
+                                && configured_speech_model(&settings).as_deref() == Some(id),
                             Box::new(move |s: &mut Settings| set_local_speech_model(s, id))
                                 as Box<dyn Fn(&mut Settings)>,
                         )
                     })
                     .collect();
+                if getnotic_engine::apple_language_available(true) {
+                    items.push((
+                        model_name(getnotic_engine::APPLE_SPEECH).into(),
+                        settings.apple_live_transcription,
+                        Box::new(|s| {
+                            let model = configured_speech_model(s)
+                                .unwrap_or_else(|| s.transcription_model.clone());
+                            set_local_speech_model(s, &model);
+                            s.apple_live_transcription = true;
+                        }),
+                    ));
+                }
                 items
             }
-            RoleChoices::ThinkLocal => {
-                let items: Vec<ModelChoice> = getnotic_ai::catalog::think_entries()
-                    .map(|m| {
-                        let id = m.id;
-                        (
-                            SharedString::from(format!(
-                                "{} · {}",
-                                m.display_name,
-                                size_label(m.size_bytes)
-                            )),
-                            settings.summarizer_backend == SummarizerBackend::BuiltIn
-                                && settings.built_in_model_id == id,
-                            Box::new(move |s: &mut Settings| {
-                                s.summarizer_backend = SummarizerBackend::BuiltIn;
-                                s.built_in_model_id = id.into();
-                            }) as Box<dyn Fn(&mut Settings)>,
-                        )
-                    })
-                    .collect();
-                items
-            }
+            RoleChoices::ThinkLocal => local_text_model_choices(&settings, false),
+            RoleChoices::TranslationLocal => local_text_model_choices(&settings, true),
         };
         let options = std::rc::Rc::new(options);
         let change = Button::new(SharedString::from(format!("{}-change", row.id)))
@@ -1159,7 +1273,6 @@ impl SettingsPage {
                 for (index, (label, checked, _)) in options.iter().enumerate() {
                     let data = data.clone();
                     let options = options.clone();
-                    let page = page.clone();
                     menu = menu.item(
                         PopupMenuItem::new(label.clone())
                             .checked(*checked)
@@ -1168,15 +1281,6 @@ impl SettingsPage {
                                     data.update(cx, |data, cx| {
                                         data.update_settings(|s| apply(s), cx)
                                     });
-                                    if matches!(choices, RoleChoices::ThinkLocal) {
-                                        let backend = data.read(cx).settings.summarizer_backend;
-                                        page.update(cx, |page, cx| {
-                                            if backend != SummarizerBackend::BuiltIn {
-                                                page.models.connection = backend;
-                                            }
-                                            cx.notify();
-                                        });
-                                    }
                                 }
                             }),
                     );
@@ -1209,7 +1313,7 @@ impl SettingsPage {
                             .child(location_label(location, false, cx))
                         })
                         .when_some(status, |this, (text, color)| {
-                            let cancel = row.downloading.is_some().then(|| {
+                            let cancel = (row.downloading.is_some() && !system_assets).then(|| {
                                 let data = self.data.clone();
                                 let ids = row.needs.clone();
                                 div()
@@ -1229,8 +1333,10 @@ impl SettingsPage {
                                         })
                                     })
                             });
-                            let download =
-                                (row.downloading.is_none() && !missing.is_empty()).then(|| {
+                            let download = (row.downloading.is_none()
+                                && !missing.is_empty()
+                                && !auto_language)
+                                .then(|| {
                                     let data = self.data.clone();
                                     let ids = missing.clone();
                                     Button::new(SharedString::from(format!("{}-download", row.id)))
@@ -1781,6 +1887,7 @@ struct RoleRow {
 enum RoleChoices {
     SpeechLocal,
     ThinkLocal,
+    TranslationLocal,
 }
 
 /// "On this PC · Downloaded", or a remote origin in an amber capsule.
@@ -1841,6 +1948,79 @@ fn confirm_remove(data: Entity<AppData>, id: String, window: &mut Window, cx: &m
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_translation_keeps_its_model_in_use_with_remote_summaries() {
+        let mut settings = Settings {
+            model_source: ModelSource::Local,
+            summarizer_backend: SummarizerBackend::OpenAICompatible,
+            semantic_search_enabled: false,
+            live_translation: true,
+            live_source_language: "en".into(),
+            live_target_language: "zh".into(),
+            ..Default::default()
+        };
+        let installed = vec![settings.translation_model_id.clone(), RUNTIME_ID.into()];
+        assert!(unused_models(&settings, &installed).is_empty());
+        for source in [ModelSource::Official, ModelSource::Remote] {
+            settings.model_source = source;
+            assert_eq!(unused_models(&settings, &installed), installed);
+        }
+        settings.model_source = ModelSource::Local;
+        settings.live_translation = false;
+        assert_eq!(unused_models(&settings, &installed), installed);
+        settings.live_translation = true;
+        settings.live_target_language = settings.live_source_language.clone();
+        assert_eq!(unused_models(&settings, &installed), installed);
+    }
+
+    #[test]
+    fn picking_a_translation_model_preserves_remote_summary_settings() {
+        let mut settings = Settings {
+            model_source: ModelSource::Local,
+            summarizer_backend: SummarizerBackend::OpenAICompatible,
+            openai_base_url: "https://summary.example/v1".into(),
+            openai_model: "summary-model".into(),
+            translation_model_id: "previous-translation-model".into(),
+            ..Default::default()
+        };
+        let expected = settings.clone();
+        let options = local_text_model_choices(&settings, true);
+        let ids = getnotic_ai::catalog::translation_entries()
+            .map(|m| m.id)
+            .chain(getnotic_ai::nllb_models::MODELS.iter().map(|m| m.id))
+            .chain(
+                getnotic_engine::apple_language_available(false)
+                    .then_some(getnotic_engine::APPLE_TRANSLATION),
+            )
+            .collect::<Vec<_>>();
+        assert_eq!(options.len(), ids.len());
+        for ((_, selected, apply), id) in options.into_iter().zip(ids) {
+            assert_eq!(selected, id == expected.translation_model_id);
+            apply(&mut settings);
+            let mut changed = expected.clone();
+            changed.translation_model_id = id.into();
+            assert_eq!(settings, changed);
+        }
+        assert!(
+            !local_text_model_choices(&settings, false)
+                .iter()
+                .any(|(label, _, _)| label.contains("NLLB"))
+        );
+    }
+
+    #[test]
+    fn system_language_packs_cannot_be_removed_from_model_storage() {
+        let installed = ["apple-speech:en".into(), "apple-translation:en:zh".into()];
+        assert!(unused_models(&Settings::default(), &installed).is_empty());
+    }
+
+    #[test]
+    fn nllb_supports_every_language_offered_by_the_live_picker() {
+        for (code, _) in crate::i18n::CONTENT_LANGUAGES {
+            assert!(getnotic_ai::nllb::language_code(code).is_some(), "{code}");
+        }
+    }
 
     #[test]
     fn failed_download_does_not_hide_retry_or_another_active_download() {

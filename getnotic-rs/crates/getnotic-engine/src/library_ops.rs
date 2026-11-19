@@ -304,7 +304,8 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(manifest.version, 2);
-        assert_eq!(manifest.sources[0].duration, 2.0);
+        assert_eq!(manifest.sources[0].id, sources[0].id);
+        assert_eq!(manifest.sources[0].duration, 3.0);
         assert_eq!(manifest.sources[0].has_audio, Some(true));
         assert_eq!(manifest.sources[1].has_transcript, Some(false));
 

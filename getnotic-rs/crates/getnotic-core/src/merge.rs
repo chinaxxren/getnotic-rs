@@ -693,6 +693,13 @@ mod tests {
             assert!(source.merged_source_meeting_ids.is_none());
             assert!(library.transcript(source).unwrap().is_some());
         }
+        let restored = undo_merge(&library, merged).unwrap();
+        assert_eq!(restored.len(), 2);
+        for source in restored {
+            let transcript = library.transcript(&source).unwrap().unwrap();
+            assert_eq!(transcript.segments.len(), 2);
+            assert_eq!(transcript.speaker_aliases["them"], "Ana");
+        }
     }
 
     #[test]

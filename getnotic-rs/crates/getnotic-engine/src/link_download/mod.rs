@@ -34,7 +34,7 @@ impl std::fmt::Display for Failure {
             Self::Authentication => "This website requires browser sign-in. Allow access to the default browser's most recently used profile for this link?",
             Self::MissingDownloader => "Install yt-dlp to download links, then try again.",
             Self::MissingFfmpeg => "FFmpeg is missing or cannot run. Download or repair FFmpeg and ffprobe, then retry. Subtitle downloads do not need them.",
-            Self::MissingModel => "Download the local transcription and speaker separation models in Settings, then retry. The downloaded audio is kept.",
+            Self::MissingModel => "Local transcription models are missing. The downloaded audio is kept.",
             Self::Browser => "Could not read the default browser's recent profile or cookies. Sign in there and check browser access permissions, then retry.",
             Self::Download => "The link could not be downloaded. Check the address, network and yt-dlp version, then retry.",
             Self::Storage => "Could not save the downloaded content. Check free space and folder permissions, then retry.",
@@ -494,15 +494,14 @@ pub fn local_settings(meeting: &Meeting, mut settings: Settings) -> Settings {
     if meeting.app_name == APP_NAME {
         settings.model_source = ModelSource::Local;
         settings.summarizer_backend = SummarizerBackend::BuiltIn;
-        if !matches!(
+        let use_gpu = !matches!(
             settings.transcription_config.default,
-            TranscriptionProviderConfig::Local { .. }
-        ) {
-            settings.transcription_config.default = TranscriptionProviderConfig::Local {
-                model: settings.transcription_model.clone(),
-                use_gpu: true,
-            };
-        }
+            TranscriptionProviderConfig::Local { use_gpu: false, .. }
+        );
+        settings.transcription_config.default = TranscriptionProviderConfig::Local {
+            model: transcription_model(&settings).into(),
+            use_gpu,
+        };
     }
     settings
 }
@@ -521,27 +520,20 @@ pub fn transcribe(
     {
         return queue_processing(library, meeting, settings);
     }
-    let model_id = match &settings.transcription_config.default {
-        TranscriptionProviderConfig::Local { model, .. } => model,
-        _ => &settings.transcription_model,
-    };
-    let model = getnotic_speech::models::find(model_id)
-        .filter(|m| {
-            m.is_transcription() && getnotic_speech::models::is_installed(library.paths(), m)
-        })
-        .ok_or(Failure::MissingModel)?;
-    if getnotic_speech::models::diarization_models()
-        .iter()
-        .any(|m| !getnotic_speech::models::is_installed(library.paths(), m))
-    {
+    let models = transcription_models(settings);
+    if models.iter().any(|id| {
+        !getnotic_speech::models::find(id)
+            .is_some_and(|model| getnotic_speech::models::is_installed(library.paths(), model))
+    }) {
         return Err(Failure::MissingModel.into());
     }
     progress(Progress::Transcribing);
     let threads = std::thread::available_parallelism()
         .map(|n| n.get().clamp(2, 8))
         .unwrap_or(4);
-    let transcriber = getnotic_speech::Transcriber::load(library.paths(), model.id, threads)
-        .map_err(|_| Failure::Transcription)?;
+    let transcriber =
+        getnotic_speech::Transcriber::load(library.paths(), transcription_model(settings), threads)
+            .map_err(|_| Failure::Transcription)?;
     let done = AtomicBool::new(false);
     let audio = library
         .audio(meeting)
@@ -579,6 +571,24 @@ pub fn transcribe(
         .reindex_meeting(meeting)
         .map_err(|_| Failure::Storage)?;
     queue_processing(library, meeting, settings)
+}
+
+/// Offline link imports need their own models even when live transcription is remote.
+pub fn transcription_models(settings: &Settings) -> Vec<String> {
+    let mut ids = vec![transcription_model(settings).to_string()];
+    ids.extend(getnotic_speech::models::supporting_ids(true));
+    ids
+}
+
+fn transcription_model(settings: &Settings) -> &'static str {
+    let model = match &settings.transcription_config.default {
+        TranscriptionProviderConfig::Local { model, .. } => model,
+        _ => &settings.transcription_model,
+    };
+    getnotic_speech::models::find(model)
+        .filter(|model| model.is_transcription())
+        .map(|model| model.id)
+        .unwrap_or(getnotic_speech::models::DEFAULT_TRANSCRIPTION_MODEL)
 }
 
 /// Also used by a manual retry of a note created before download post-processing existed.
@@ -1252,14 +1262,23 @@ fi
     #[test]
     fn local_links_cannot_inherit_remote_processing() {
         let meeting = Meeting::new("test", APP_NAME, chrono::Utc::now(), "test");
-        let mut settings = Settings::default();
-        settings.summarizer_backend = SummarizerBackend::OpenAICompatible;
+        let mut settings = Settings {
+            summarizer_backend: SummarizerBackend::OpenAICompatible,
+            apple_live_transcription: true,
+            ..Settings::default()
+        };
         settings.transcription_config.default = TranscriptionProviderConfig::Remote {
             provider: getnotic_core::settings::RemoteTranscriptionProvider::Deepgram,
             model: "remote".into(),
             base_url: "https://example.com".into(),
         };
+        let models = transcription_models(&settings);
+        assert!(models.contains(&settings.transcription_model));
+        for model in getnotic_speech::models::diarization_models() {
+            assert!(models.iter().any(|id| id == model.id));
+        }
         let settings = local_settings(&meeting, settings);
+        assert_eq!(models, transcription_models(&settings));
         assert_eq!(settings.summarizer_backend, SummarizerBackend::BuiltIn);
         assert!(matches!(
             settings.transcription_config.default,

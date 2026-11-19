@@ -158,8 +158,7 @@ impl Panel {
                             for message in &history.messages {
                                 let _ = library.upsert_external_ask_message(
                                     session.id,
-                                    "official_meeting",
-                                    &id,
+                                    ("official_meeting", &id),
                                     &message.id.to_string(),
                                     &message.role,
                                     &message.content,

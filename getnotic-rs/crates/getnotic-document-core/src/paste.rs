@@ -884,9 +884,7 @@ fn table(n: &Handle, ctx: &Ctx) -> Option<Block> {
                 if rows[rr].len() < c + colspan {
                     rows[rr].resize_with(c + colspan, TableCell::covered);
                 }
-                for cc in c..c + colspan {
-                    taken[rr][cc] = true;
-                }
+                taken[rr][c..c + colspan].fill(true);
             }
             let mut blocks = vec![];
             container(

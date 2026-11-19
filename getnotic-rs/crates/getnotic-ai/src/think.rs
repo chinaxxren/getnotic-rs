@@ -272,19 +272,11 @@ impl ThinkClient {
                     runner: plans::codex::LiveRunner::default(),
                 })
             }
-            SummarizerBackend::ClaudePlan => {
-                let plan = settings
-                    .think_plan()
-                    .expect("a plan backend names its plan");
-                if !plan.is_approved(settings) {
-                    return Err(AiError::ConsentRequired(plan.approval_required_message()).into());
-                }
-                Backend::ClaudePlan(plans::claude::Engine {
-                    model: settings.claude_plan_model.trim().to_string(),
-                    level: settings.think_reasoning_level,
-                    runner: Arc::new(plans::claude::LiveRunner::default()),
-                })
-            }
+            SummarizerBackend::ClaudePlan => Backend::ClaudePlan(plans::claude::Engine {
+                model: settings.claude_plan_model.trim().to_string(),
+                level: settings.think_reasoning_level,
+                runner: Arc::new(plans::claude::LiveRunner::default()),
+            }),
         };
         Ok(Self::with_runtime(
             backend,
@@ -2103,6 +2095,7 @@ mod tests {
         let settings = Settings {
             summarizer_backend: SummarizerBackend::OpenAICompatible,
             openai_model: "gpt-6.1-sol".into(),
+            openai_base_url: "https://api.openai.com/v1".into(),
             ..Settings::default()
         };
         assert_eq!(reasoning_choices(&settings), (up_to_max, Some(Medium)));
@@ -2424,7 +2417,7 @@ mod tests {
     #[test]
     fn anthropic_urls_use_the_messages_api_with_the_saved_key() {
         let dir = tempfile::tempdir().unwrap();
-        let mut settings = Settings {
+        let settings = Settings {
             summarizer_backend: SummarizerBackend::OpenAICompatible,
             openai_base_url: "https://api.anthropic.com".into(),
             openai_model: "claude-opus-5-5".into(),
@@ -2450,15 +2443,13 @@ mod tests {
     }
 
     #[test]
-    fn plans_need_their_own_approval() {
+    fn selected_claude_model_needs_no_extra_approval() {
         let dir = tempfile::tempdir().unwrap();
         let mut settings = Settings {
             summarizer_backend: SummarizerBackend::ClaudePlan,
             ..Settings::default()
         };
         let runtime = RuntimeManager::new(getnotic_core::LibraryPaths::new(dir.path()), &settings);
-        assert!(ThinkClient::new(&runtime, &settings).is_err());
-        SubscriptionPlan::Claude.set_approved(&mut settings, true);
         let client = ThinkClient::new(&runtime, &settings).unwrap();
         assert_eq!(client.display_name(), "Claude Code default · Claude plan");
         assert_eq!(client.context_tokens(), 200_000);

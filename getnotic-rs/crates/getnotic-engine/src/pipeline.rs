@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use parking_lot::{Condvar, Mutex};
@@ -40,6 +40,14 @@ struct Job {
     summarize: bool,
     user_initiated: bool,
     attempts: u32,
+    ready_at: Option<Instant>,
+}
+
+fn pop_ready(queue: &mut VecDeque<Job>, now: Instant) -> Option<Job> {
+    let index = queue
+        .iter()
+        .position(|job| job.ready_at.is_none_or(|at| at <= now))?;
+    queue.remove(index)
 }
 
 enum Outcome {
@@ -80,6 +88,7 @@ impl Pipeline {
                         summarize: job.summarize,
                         user_initiated: false,
                         attempts: job.attempts,
+                        ready_at: None,
                     });
                 }
             }
@@ -119,6 +128,10 @@ impl Pipeline {
                     existing.summarize || summarize
                 };
                 existing.user_initiated |= user_initiated;
+                if user_initiated {
+                    existing.attempts = 0;
+                    existing.ready_at = None;
+                }
             } else {
                 queue.push_back(Job {
                     meeting_id,
@@ -126,6 +139,7 @@ impl Pipeline {
                     summarize,
                     user_initiated,
                     attempts: 0,
+                    ready_at: None,
                 });
             }
         }
@@ -154,6 +168,7 @@ impl Pipeline {
                     summarize: job.summarize,
                     user_initiated: false,
                     attempts: job.attempts,
+                    ready_at: None,
                 });
                 drop(queue);
                 self.inner.shared.emit(EngineEvent::Processing {
@@ -184,10 +199,16 @@ impl Inner {
                         self.signal.wait_for(&mut queue, Duration::from_millis(250));
                         continue;
                     }
-                    if let Some(job) = queue.pop_front() {
+                    let now = Instant::now();
+                    if let Some(job) = pop_ready(&mut queue, now) {
                         break job;
                     }
-                    self.signal.wait_for(&mut queue, Duration::from_secs(5));
+                    if let Some(next) = queue.iter().filter_map(|job| job.ready_at).min() {
+                        self.signal
+                            .wait_for(&mut queue, next.saturating_duration_since(now));
+                    } else {
+                        self.signal.wait_for(&mut queue, Duration::from_secs(5));
+                    }
                 }
             };
             self.publish_queue_length();
@@ -221,15 +242,17 @@ impl Inner {
                         });
                         let delay = getnotic_core::jobs::retry_delay(next_attempt);
                         log::warn!("retrying {meeting_id} in {:?}", delay);
-                        std::thread::sleep(delay);
-                        self.queue.lock().push_back(Job {
-                            meeting_id,
-                            transcribe: job.transcribe,
-                            summarize: job.summarize,
-                            user_initiated: false,
-                            attempts: next_attempt,
-                        });
-                        self.signal.notify_one();
+                        let mut queue = self.queue.lock();
+                        if !queue.iter().any(|queued| queued.meeting_id == meeting_id) {
+                            queue.push_back(Job {
+                                meeting_id,
+                                transcribe: job.transcribe,
+                                summarize: job.summarize,
+                                user_initiated: false,
+                                attempts: next_attempt,
+                                ready_at: Some(Instant::now() + delay),
+                            });
+                        }
                     } else {
                         self.shared.emit(EngineEvent::Processing {
                             meeting_id,
@@ -329,12 +352,9 @@ impl Inner {
                 );
             }
             if let Some(adapter) = cloud_adapter {
-                let audio = library.audio(&meeting);
-                let path = audio
-                    .mic
-                    .as_ref()
-                    .or(audio.system.as_ref())
-                    .context("No recording audio track available")?;
+                library.mark_job_started(meeting.id)?;
+                attempt_started = true;
+                let (path, _mixed) = remote_audio(library.audio(&meeting))?;
                 self.stage(
                     &meeting,
                     Stage::Transcribing,
@@ -342,7 +362,7 @@ impl Inner {
                     None,
                 );
                 let result = adapter.transcribe(
-                    path,
+                    &path,
                     Some(settings.transcription_language.as_str())
                         .filter(|language| *language != "auto"),
                 )?;
@@ -429,12 +449,9 @@ impl Inner {
                     "Transcribing with GetNotic",
                     None,
                 );
-                let audio = library.audio(&meeting);
-                let path = audio
-                    .mic
-                    .as_ref()
-                    .or(audio.system.as_ref())
-                    .context("No recording audio track available")?;
+                library.mark_job_started(meeting.id)?;
+                attempt_started = true;
+                let (path, _mixed) = remote_audio(library.audio(&meeting))?;
                 let adapter = crate::transcription_adapter::RemoteTranscriptionAdapter::new(
                     config,
                     meeting.id.as_u128() as u64,
@@ -448,7 +465,7 @@ impl Inner {
                         vocabulary: None,
                         prior_context: None,
                     },
-                    path,
+                    &path,
                 )?;
                 let chunks = result
                     .segments
@@ -711,6 +728,43 @@ pub(super) fn wait_for_capture(capture_active: &AtomicBool, stop: &AtomicBool) {
     }
 }
 
+fn remote_audio(
+    audio: getnotic_core::library::MeetingAudio,
+) -> Result<(std::path::PathBuf, Option<tempfile::TempDir>)> {
+    let (Some(mic), Some(system)) = (&audio.mic, &audio.system) else {
+        return Ok((
+            audio
+                .mic
+                .or(audio.system)
+                .context("No recording audio track available")?,
+            None,
+        ));
+    };
+    let temp = tempfile::tempdir()?;
+    let normalize = |path: &std::path::Path, name: &str| -> Result<std::path::PathBuf> {
+        let reader = getnotic_audio::TrackReader::open(path)?;
+        if reader.sample_rate() == getnotic_audio::SAMPLE_RATE {
+            return Ok(path.to_owned());
+        }
+        let aligned = temp.path().join(name);
+        anyhow::ensure!(
+            getnotic_audio::splice_tracks(
+                &[(Some(path), 0.0, reader.duration_seconds())],
+                &aligned
+            )? == [true],
+            "Could not normalize recording track"
+        );
+        Ok(aligned)
+    };
+    let path = temp.path().join("mixed.wav");
+    getnotic_audio::mix_recording_tracks(
+        &normalize(mic, "mic.wav")?,
+        &normalize(system, "system.wav")?,
+        &path,
+    )?;
+    Ok((path, Some(temp)))
+}
+
 fn retry_status(next_attempt: u32, message: String) -> Stage {
     if next_attempt < MAX_AUTO_ATTEMPTS {
         Stage::Queued
@@ -729,6 +783,61 @@ mod tests {
         mpsc,
     };
     use std::time::Duration;
+
+    #[test]
+    fn deferred_retry_does_not_block_a_ready_note() {
+        use super::*;
+        let now = Instant::now();
+        let retry = Job {
+            meeting_id: Uuid::new_v4(),
+            transcribe: true,
+            summarize: false,
+            user_initiated: false,
+            attempts: 1,
+            ready_at: Some(now + Duration::from_secs(2)),
+        };
+        let ready = Job {
+            meeting_id: Uuid::new_v4(),
+            ready_at: None,
+            ..retry.clone()
+        };
+        let mut queue = VecDeque::from([retry.clone(), ready.clone()]);
+        assert_eq!(
+            pop_ready(&mut queue, now).unwrap().meeting_id,
+            ready.meeting_id
+        );
+        assert!(pop_ready(&mut queue, now).is_none());
+        assert_eq!(
+            pop_ready(&mut queue, now + Duration::from_secs(2))
+                .unwrap()
+                .meeting_id,
+            retry.meeting_id
+        );
+    }
+
+    #[test]
+    fn remote_audio_contains_both_tracks_and_keeps_the_originals() {
+        use super::remote_audio;
+        let fixture = tempfile::tempdir().unwrap();
+        let mic = fixture.path().join("mic.wav");
+        let system = fixture.path().join("system.wav");
+        getnotic_audio::write_wav_16k(&mic, &vec![0.5; 16_000]).unwrap();
+        let mut system_samples = vec![0.0; 16_000];
+        system_samples.extend(vec![-0.5; 16_000]);
+        getnotic_audio::write_wav_16k(&system, &system_samples).unwrap();
+        let (mixed, temp) = remote_audio(getnotic_core::library::MeetingAudio {
+            mic: Some(mic.clone()),
+            system: Some(system.clone()),
+        })
+        .unwrap();
+        let samples = getnotic_audio::read_mono_16k(&mixed).unwrap();
+        assert_eq!(samples.len(), 32_000);
+        assert!((samples[100] - 0.25).abs() < 0.01);
+        assert!((samples[20_000] + 0.25).abs() < 0.01);
+        drop(temp);
+        assert!(!mixed.exists());
+        assert!(mic.exists() && system.exists());
+    }
 
     #[test]
     fn downloaded_note_resumes_without_model_downloads_and_prepares_legacy_translation() {

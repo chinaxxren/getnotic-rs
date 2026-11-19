@@ -221,16 +221,16 @@ impl SettingsPage {
                 .into_any_element()
         };
         let audio_notes = Section::new(getnotic_i18n::tr("Audio notes")).row(
+            "settings.officialAutoSummary",
+            settings_row::row(
                 "settings.officialAutoSummary",
-                settings_row::row(
-                    "settings.officialAutoSummary",
-                    getnotic_i18n::tr("Automatically summarize official audio notes"),
-                    Some(auto_summary_help),
-                    auto_summary_control,
-                    self.is_focused("settings.officialAutoSummary"),
-                    cx,
-                ),
-            );
+                getnotic_i18n::tr("Automatically summarize official audio notes"),
+                Some(auto_summary_help),
+                auto_summary_control,
+                self.is_focused("settings.officialAutoSummary"),
+                cx,
+            ),
+        );
         let audio_notes = self.local_summary_rows(audio_notes, &settings, cx);
         general = general.row(
                 "settings.getnoticAccount",

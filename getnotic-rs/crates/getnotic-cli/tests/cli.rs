@@ -96,7 +96,7 @@ fn commands_honor_the_access_gate() {
     let (_dir, root) = test_library();
     let output = cli(&root, &["list", "--table"]);
     assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("External agent access is off"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains(access::MEETINGS_DISABLED_MESSAGE));
     let brief = cli(&root, &["brief"]);
     assert!(brief.status.success());
     assert!(stdout(&brief).contains("- Meetings: off."));
@@ -390,7 +390,6 @@ fn agent_text_names_only_settings_this_app_has() {
         getnotic_cli::mcp::INSTRUCTIONS.to_string(),
         getnotic_cli::personal::UNAVAILABLE_MESSAGE.to_string(),
         access::MEETINGS_DISABLED_MESSAGE.to_string(),
-        access::SCREEN_DISABLED_MESSAGE.to_string(),
     ];
     texts.extend(
         getnotic_cli::mcp::tools()

@@ -152,7 +152,7 @@ Choosing a remote server or ChatGPT/Claude plan selects that provider for the re
 the selected plan may receive the feature's context.
 Global Ask defaults to the text model selected for meetings. Its composer lets you temporarily
 choose another model from that provider and a reasoning level; it reuses the configured provider
-connection and its existing consent.
+connection.
 
 Knowledge Graph and Global Ask index only local text notes and audio notes (their notes,
 transcripts, and summaries). Both Ask retrieval modes exclude legacy Wiki pages and screen
@@ -484,8 +484,8 @@ Install `yt-dlp` on PATH. Install `ffmpeg` (including `ffprobe`) when prompted f
 audio/video processing; subtitles work without it. On macOS, Homebrew's
 `/opt/homebrew/bin` and `/usr/local/bin` are also searched. The download buttons
 open the official installation pages; GetNotic does not install executables
-without user action. Download a local transcription model under Settings → Models
-before transcribing audio. No model is needed to import subtitles.
+without user action. If audio needs local transcription and models are missing,
+install them in the link dialog, then retry. No model is needed to import subtitles.
 
 After either subtitle import or audio transcription,
 the dialog wakes the existing durable processing queue: automatic summaries follow
@@ -565,4 +565,4 @@ The document editor's architecture and Quiet.md upstream sync workflow are docum
 [Document module integration and sync](docs/document-editor-integration-plan.md).
 
 The application keeps meeting audio and transcripts local by default. Remote inference requires an explicit
-provider configuration and user approval.
+provider configuration and selection.

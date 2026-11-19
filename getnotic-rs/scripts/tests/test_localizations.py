@@ -147,7 +147,7 @@ def source_keys():
         match = re.search(r'const ' + constant + r'[^=]*=\s*("(?:[^"\\]|\\.)*")', source)
         if match:
             keys.add(json.loads(match[1]))
-    source = (APP / "pages/settings/meetings.rs").read_text().split("pub fn summary_language_label")[0]
+    source = (APP / "i18n.rs").read_text().split("pub fn content_language_label")[0]
     keys.update(json.loads(m[1]) for m in re.finditer(r'\("[^"\n]+",\s*("[^"\n]+")\)', source))
     source = (APP / "component_i18n.rs").read_text().split("struct ComponentTranslations")[0]
     keys.update(json.loads(m[1]) for m in re.finditer(r'\("[^"\n]+",\s*("[^"\n]+")\)', source))

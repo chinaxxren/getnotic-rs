@@ -1187,8 +1187,10 @@ impl Core {
         self.checkpoint(EditKind::Other);
         self.break_coalescing();
         let Some(b) = self.block_mut(id) else { return };
-        let mut marks = crate::model::Marks::default();
-        marks.inline = Some(crate::docxml::to_inline(InlineKind::File(f)));
+        let marks = crate::model::Marks {
+            inline: Some(crate::docxml::to_inline(InlineKind::File(f))),
+            ..Default::default()
+        };
         let mut t = RichText::default();
         t.push(EQUATION, marks);
         b.kind = BlockKind::Text;

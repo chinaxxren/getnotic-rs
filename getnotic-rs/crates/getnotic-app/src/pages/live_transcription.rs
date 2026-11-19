@@ -269,17 +269,15 @@ impl LiveTranscriptionPage {
             })
             .dropdown_caret(true)
             .dropdown_menu(move |mut menu, _, _| {
-                menu = menu
-                    .scrollable(devices.len() > 12)
-                    .item(
-                        PopupMenuItem::new(getnotic_i18n::tr("System default"))
-                            .checked(selected.is_empty())
-                            .on_click(|_, _, cx| {
-                                AppData::global(cx).update(cx, |data, cx| {
-                                    data.update_settings(|s| s.microphone_device.clear(), cx)
-                                })
-                            }),
-                    );
+                menu = menu.scrollable(devices.len() > 12).item(
+                    PopupMenuItem::new(getnotic_i18n::tr("System default"))
+                        .checked(selected.is_empty())
+                        .on_click(|_, _, cx| {
+                            AppData::global(cx).update(cx, |data, cx| {
+                                data.update_settings(|s| s.microphone_device.clear(), cx)
+                            })
+                        }),
+                );
                 for device in &devices {
                     let value = device.to_string();
                     menu = menu.item(
@@ -287,7 +285,10 @@ impl LiveTranscriptionPage {
                             .checked(value == selected)
                             .on_click(move |_, _, cx| {
                                 AppData::global(cx).update(cx, |data, cx| {
-                                    data.update_settings(|s| s.microphone_device = value.clone(), cx)
+                                    data.update_settings(
+                                        |s| s.microphone_device = value.clone(),
+                                        cx,
+                                    )
                                 })
                             }),
                     );
@@ -297,7 +298,10 @@ impl LiveTranscriptionPage {
                         .checked(microphone_is_user)
                         .on_click(move |_, _, cx| {
                             AppData::global(cx).update(cx, |data, cx| {
-                                data.update_settings(|s| s.microphone_is_user = !microphone_is_user, cx)
+                                data.update_settings(
+                                    |s| s.microphone_is_user = !microphone_is_user,
+                                    cx,
+                                )
                             })
                         }),
                 )
@@ -697,16 +701,24 @@ impl Render for LiveTranscriptionPage {
                                     }),
                             ),
                     )
-                    .when(self.data.read(cx).recording_audio_source != AudioSource::System, |this| {
-                        this.child(
-                            h_flex()
-                                .mt(px(8.))
-                                .items_center()
-                                .gap(px(8.))
-                                .child(div().text_size(px(13.)).text_color(e.secondary).child(getnotic_i18n::tr("Microphone")))
-                                .child(self.microphone_menu(cx)),
-                        )
-                    })
+                    .when(
+                        self.data.read(cx).recording_audio_source != AudioSource::System,
+                        |this| {
+                            this.child(
+                                h_flex()
+                                    .mt(px(8.))
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .text_color(e.secondary)
+                                            .child(getnotic_i18n::tr("Microphone")),
+                                    )
+                                    .child(self.microphone_menu(cx)),
+                            )
+                        },
+                    )
                 })
                 .when_some(notice.filter(|_| recording), |this, notice| {
                     this.child(div().text_size(px(12.)).text_color(e.muted).child(notice))

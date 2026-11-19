@@ -2399,6 +2399,7 @@ mod tests {
         assert!(!LlamaBackend::Cpu.is_gpu());
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn fixture_record(
         installer: &Installer,
         backend: LlamaBackend,
@@ -2428,6 +2429,7 @@ mod tests {
         folder
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn set_cuda_unverified(folder: &Path, unverified: bool) {
         let path = folder.join("install.json");
         let mut record: InstallRecord =

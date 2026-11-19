@@ -527,17 +527,31 @@ impl Recorder {
 }
 
 fn merge_tracks_to_single(mic: &Path, system: &Path) -> Result<()> {
-    let mut mic_reader = crate::WavReader::open(mic)?;
-    let mut system_reader = crate::WavReader::open(system)?;
     let temp = mic.with_extension("mixed.wav");
-    let mut writer = crate::WavWriter::create(&temp)?;
+    mix_recording_tracks(mic, system, &temp)?;
+    std::fs::copy(&temp, mic)?;
+    std::fs::remove_file(temp)?;
+    std::fs::remove_file(system)?;
+    Ok(())
+}
+
+/// Mix simultaneous 16 kHz tracks to a separate mono WAV without changing the inputs.
+pub fn mix_recording_tracks(mic: &Path, system: &Path, output: &Path) -> Result<()> {
+    let mut mic_reader = crate::TrackReader::open(mic)?;
+    let mut system_reader = crate::TrackReader::open(system)?;
+    anyhow::ensure!(
+        mic_reader.sample_rate() == crate::SAMPLE_RATE
+            && system_reader.sample_rate() == crate::SAMPLE_RATE,
+        "Recording tracks must be 16 kHz before mixing"
+    );
+    let mut writer = crate::WavWriter::create(output)?;
     let mut mic_samples = Vec::with_capacity(16_000);
     let mut system_samples = Vec::with_capacity(16_000);
     loop {
         mic_samples.clear();
         system_samples.clear();
-        let mic_read = mic_reader.read_mono(16_000, &mut mic_samples)?;
-        let system_read = system_reader.read_mono(16_000, &mut system_samples)?;
+        mic_reader.read_mono(16_000, &mut mic_samples)?;
+        system_reader.read_mono(16_000, &mut system_samples)?;
         let len = mic_samples.len().max(system_samples.len());
         if len == 0 {
             break;
@@ -548,14 +562,8 @@ fn merge_tracks_to_single(mic: &Path, system: &Path) -> Result<()> {
             *mic_sample = ((*mic_sample + *system_sample) * 0.5).clamp(-1.0, 1.0);
         }
         writer.write_samples(&mic_samples)?;
-        if mic_read == 0 && system_read == 0 {
-            break;
-        }
     }
     writer.finish()?;
-    std::fs::copy(&temp, mic)?;
-    std::fs::remove_file(temp)?;
-    std::fs::remove_file(system)?;
     Ok(())
 }
 

@@ -16,7 +16,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render,
-    Styled as _, Window, div, px,
+    Styled as _, Subscription, Window, div, px,
 };
 use std::sync::{
     Arc,
@@ -47,6 +47,7 @@ enum Update {
 
 struct LinkDownload {
     data: Entity<AppData>,
+    _subscription: Subscription,
     input: Entity<InputState>,
     cancel: Arc<AtomicBool>,
     busy: bool,
@@ -64,8 +65,10 @@ struct LinkDownload {
 
 impl LinkDownload {
     fn new(data: Entity<AppData>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let subscription = cx.observe(&data, |_, _, cx| cx.notify());
         Self {
             data,
+            _subscription: subscription,
             input: cx.new(|cx| InputState::new(window, cx).placeholder("https://…")),
             cancel: Arc::new(AtomicBool::new(false)),
             busy: false,
@@ -288,6 +291,26 @@ impl Render for LinkDownload {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lb = cx.lb().clone();
         let needs_auth = self.failure == Some(Failure::Authentication) && self.cookie.is_none();
+        let data = self.data.read(cx);
+        let missing: Vec<_> = if self.failure == Some(Failure::MissingModel) {
+            download::transcription_models(&data.settings)
+                .into_iter()
+                .filter(|id| !data.models.installed.contains(id))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let models_missing = !missing.is_empty();
+        let downloading = missing.iter().any(|id| {
+            data.downloads
+                .get(id)
+                .is_some_and(|job| job.error.is_none())
+        });
+        let download_failed = missing.iter().any(|id| {
+            data.downloads
+                .get(id)
+                .is_some_and(|job| job.error.is_some())
+        });
         v_flex().gap(px(16.)).w_full().max_h((window.viewport_size().height - px(160.)).max(px(240.))).overflow_y_scrollbar()
             .child(div().text_color(lb.text_secondary).child(getnotic_i18n::tr("Subtitles first. If unavailable, download audio and transcribe on this device.")))
             .child(div().child(getnotic_i18n::tr("Video link")))
@@ -301,19 +324,25 @@ impl Render for LinkDownload {
             ))
             .when(!self.status.is_empty(), |view| view.child(div().text_color(lb.text_secondary).child(self.status.clone())))
             .when_some(self.error.clone(), |view, error| view.child(div().text_color(lb.attention_text).child(error)))
+            .when(download_failed, |view| view.child(div().text_color(lb.attention_text).child(getnotic_i18n::tr("Download failed"))))
             .when(needs_auth, |view| view.child(div().text_color(lb.text_secondary).child(getnotic_i18n::tr("Cookies stay on this device and are used only to access this website. Permission applies to this link in this dialog."))))
-            .when(self.failure == Some(Failure::MissingModel), |view| view.child(
-                Button::new("link-model-settings").outline().label(getnotic_i18n::tr("Open model settings")).on_click(cx.listener(|this, _, window, cx| {
-                    this.data.update(cx, |data, cx| { data.section = crate::state::Section::Settings; data.settings_category = crate::state::SettingsCategory::Models; cx.notify(); });
-                    window.close_dialog(cx);
-                }))
+            .when(models_missing, |view| view.child(
+                Button::new("link-install-models").outline().disabled(downloading)
+                    .label(getnotic_i18n::tr(if downloading { "Downloading…" } else { "Download local transcription models" }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.data.update(cx, |data, cx| {
+                            for id in &missing {
+                                data.request(AppEvent::DownloadModel(id.clone()), cx);
+                            }
+                        });
+                    }))
             ))
             .child(h_flex().gap(px(8.)).justify_end()
                 .child(Button::new("link-cancel").outline().label(getnotic_i18n::tr(if self.busy { "Cancel" } else { "Close" })).on_click(cx.listener(|this, _, window, cx| {
                     this.cancel.store(true, Ordering::Relaxed);
                     if this.busy { this.status = getnotic_i18n::tr("Cancelling…").into(); cx.notify(); } else { window.close_dialog(cx); }
                 })))
-                .when(!self.complete, |row| row.child(Button::new("link-download").primary().disabled(self.busy)
+                .when(!self.complete, |row| row.child(Button::new("link-download").primary().disabled(self.busy || models_missing)
                     .label(getnotic_i18n::tr(if needs_auth { "Allow and retry" } else if self.saved.is_some() { "Retry local transcription" } else { "Download" }))
                     .on_click(cx.listener(move |this, _, _, cx| this.start(needs_auth, cx)))))
                 .when(self.complete, |row| row

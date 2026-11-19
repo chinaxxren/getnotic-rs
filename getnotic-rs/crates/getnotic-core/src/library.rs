@@ -812,8 +812,7 @@ impl Library {
     pub fn upsert_external_ask_message(
         &self,
         session_id: Uuid,
-        source_type: &str,
-        source_id: &str,
+        (source_type, source_id): (&str, &str),
         external_id: &str,
         role: &str,
         content: &str,
@@ -1220,6 +1219,10 @@ impl Library {
     /// Takes meetings out of search, meaning search and the processing queue,
     /// with a tombstone, as deleting or folding them into a merge does.
     pub fn tombstone_meetings(&self, meetings: &[Meeting]) -> Result<()> {
+        self.withdraw_meetings(meetings, false)
+    }
+
+    fn withdraw_meetings(&self, meetings: &[Meeting], delete_transcripts: bool) -> Result<()> {
         self.with_db(|db| {
             let tx = db.unchecked_transaction()?;
             for meeting in meetings {
@@ -1233,8 +1236,10 @@ impl Library {
                 tx.execute("DELETE FROM embeddings WHERE meeting_id = ?1", [&id])?;
                 tx.execute("DELETE FROM embedded_meetings WHERE meeting_id = ?1", [&id])?;
                 tx.execute("DELETE FROM pipeline_jobs WHERE meeting_id = ?1", [&id])?;
-                tx.execute("DELETE FROM meeting_transcripts WHERE meeting_id = ?1", [&id])?;
-                tx.execute("DELETE FROM official_transcripts WHERE meeting_id = ?1", [&id])?;
+                if delete_transcripts {
+                    tx.execute("DELETE FROM meeting_transcripts WHERE meeting_id = ?1", [&id])?;
+                    tx.execute("DELETE FROM official_transcripts WHERE meeting_id = ?1", [&id])?;
+                }
                 let source_id = meeting.id.to_string();
                 let key = format!("audio:{source_id}");
                 tx.execute("DELETE FROM knowledge_fts WHERE source_type = 'audio' AND source_id = ?1 COLLATE NOCASE", [&source_id])?;
@@ -1249,7 +1254,7 @@ impl Library {
 
     /// Tombstones one meeting in the indexes, then removes its folder.
     pub(crate) fn remove_meeting(&self, meeting: &Meeting) -> Result<()> {
-        self.tombstone_meetings(std::slice::from_ref(meeting))?;
+        self.withdraw_meetings(std::slice::from_ref(meeting), true)?;
         let dir = self.meeting_dir(meeting);
         if dir.starts_with(self.paths().meetings_dir()) && dir.is_dir() {
             fs::remove_dir_all(&dir).with_context(|| format!("removing {}", dir.display()))?;
@@ -1560,10 +1565,10 @@ fn meeting_meta_files(meetings_dir: &Path) -> Vec<PathBuf> {
 fn migrate_removed_storage(paths: &LibraryPaths) {
     for dir in ["people", "projects", "calendar"] {
         let path = paths.root().join(dir);
-        if path.is_dir() {
-            if let Err(err) = fs::remove_dir_all(&path) {
-                log::warn!("could not remove retired {dir} storage: {err}");
-            }
+        if path.is_dir()
+            && let Err(err) = fs::remove_dir_all(&path)
+        {
+            log::warn!("could not remove retired {dir} storage: {err}");
         }
     }
     for meta in meeting_meta_files(&paths.meetings_dir()) {

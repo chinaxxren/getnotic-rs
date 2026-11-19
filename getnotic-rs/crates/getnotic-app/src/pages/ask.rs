@@ -1753,12 +1753,10 @@ mod tests {
 
     #[test]
     fn remote_composer_includes_claude_code_default_model() {
-        use getnotic_core::settings::SubscriptionPlan;
-        let mut settings = Settings {
+        let settings = Settings {
             summarizer_backend: SummarizerBackend::ClaudePlan,
             ..Settings::default()
         };
-        SubscriptionPlan::Claude.set_approved(&mut settings, true);
 
         let choices = ask_model_choices(&settings, &[]);
         assert!(choices.iter().any(|(_, backend, model)| {

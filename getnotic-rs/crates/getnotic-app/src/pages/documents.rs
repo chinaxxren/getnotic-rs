@@ -1440,11 +1440,13 @@ impl DocumentsPage {
                     .ok()
                     .and_then(|timestamp| chrono::DateTime::from_timestamp(timestamp, 0))
                     .map(|date| {
-                        if getnotic_i18n::current().code == "zh-Hans" {
-                            format!("{}月{}日", date.month(), date.day())
-                        } else {
-                            format!("{}-{}", date.month(), date.day())
-                        }
+                        getnotic_i18n::format(
+                            "{month}-{day}",
+                            &[
+                                ("month", date.month().to_string()),
+                                ("day", date.day().to_string()),
+                            ],
+                        )
                     })
                     .unwrap_or_default();
                 let days_left = entry

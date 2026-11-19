@@ -124,7 +124,10 @@ fn one_pass_renders_notes_outcomes_and_header() {
         &meeting,
         &transcript,
         "",
-        &settings(),
+        &Settings {
+            note_template: getnotic_core::settings::NoteTemplate::Meeting,
+            ..settings()
+        },
         &options,
         &mut |s| steps.push(s.to_string()),
     )
@@ -212,8 +215,25 @@ fn a_page_with_more_continues_from_the_ledger() {
         }
     });
     let think = ThinkClient::llama_server(&server.url("/v1"), "token", "m");
-    let notes = generate_meeting_notes(&think, &meeting, &transcript, "", &settings(), &mut |_| {})
+    let settings = Settings {
+        summary_language: "fr".into(),
+        ..settings()
+    };
+    let notes =
+        generate_meeting_notes(&think, &meeting, &transcript, "", &settings, &mut |_| {}).unwrap();
+    let request = server
+        .requests()
+        .into_iter()
+        .find(|r| r.path == "/v1/chat/completions")
         .unwrap();
+    assert_eq!(
+        request.json()["messages"][0]["content"],
+        "a flexible note-taker who groups material by topic without forcing it into a fixed template.\n\
+Group claims into 3-6 topic sections suited to the material; do not invent a conclusion.\n\
+Extract factual notes AND concrete actions from this meeting part in one pass.\n\
+Return only JSON containing notes, actions, and has_more."
+    );
+    assert!(user_message(&request).contains("Write note and action text in French."));
     assert!(calls.load(Ordering::SeqCst) >= 2);
     assert!(
         notes
@@ -227,7 +247,7 @@ fn an_unfound_ownership_quote_is_repaired() {
     let (meeting, mut transcript) = northwind_meeting();
     transcript.segments[1].text = "SSO is on the Q3 roadmap.".into();
     let (server, _calls) = model(|prompt, _| {
-        if prompt.starts_with("This is a targeted repair.") {
+        if prompt.contains("This is a targeted repair.") {
             assert!(prompt.contains("ownership_quote_not_found"), "{prompt}");
             chat(json!({
                 "notes": [],
@@ -252,7 +272,7 @@ fn an_unfound_ownership_quote_is_repaired() {
             .requests()
             .iter()
             .any(|r| r.path == "/v1/chat/completions"
-                && user_message(r).starts_with("This is a targeted repair."))
+                && user_message(r).contains("This is a targeted repair."))
     );
     assert_eq!(notes.outcomes.action_items.len(), 1);
     let action = &notes.outcomes.action_items[0];

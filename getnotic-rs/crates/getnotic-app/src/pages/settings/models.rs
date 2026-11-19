@@ -457,6 +457,12 @@ impl ModelsState {
         window: &mut Window,
         cx: &mut Context<SettingsPage>,
     ) {
+        if old.summarizer_backend != new.summarizer_backend
+            && new.summarizer_backend != SummarizerBackend::BuiltIn
+        {
+            self.connection = new.summarizer_backend;
+            self.saved = None;
+        }
         for (input, before, after) in [
             (
                 &self.openai_url,
@@ -1384,7 +1390,6 @@ impl SettingsPage {
         let connection = self.models.connection;
         let is_ollama = connection == SummarizerBackend::Ollama;
         let plan = SubscriptionPlan::for_backend(connection);
-        let used_by_think = settings.summarizer_backend == connection;
         let (draft_url, _) = self.models.draft(cx);
         let has_changes = self.models.has_changes(&settings, cx);
 
@@ -1422,7 +1427,6 @@ impl SettingsPage {
             ));
 
         let tab_page = page.clone();
-        let tab_data = self.data.clone();
         const TABS: [SummarizerBackend; 4] = [
             SummarizerBackend::OpenAICompatible,
             SummarizerBackend::Ollama,
@@ -1440,56 +1444,14 @@ impl SettingsPage {
             TABS.iter().position(|tab| *tab == connection).unwrap_or(0),
             move |index, _, cx| {
                 tab_page.update(cx, |page, cx| {
-                    page.models.connection = TABS[index];
+                    let backend = TABS[index];
+                    page.models.connection = backend;
                     page.models.saved = None;
-                    cx.notify();
+                    page.update_settings(|s| s.summarizer_backend = backend, cx);
                 });
-                if matches!(
-                    TABS[index],
-                    SummarizerBackend::CodexConfig | SummarizerBackend::ClaudePlan
-                ) {
-                    tab_data.update(cx, |data, cx| {
-                        data.update_settings(|s| s.summarizer_backend = TABS[index], cx)
-                    });
-                }
             },
             cx,
         );
-        let use_data = self.data.clone();
-        let used_row = h_flex()
-            .gap(px(8.))
-            .items_center()
-            .child(ui::icon(
-                if used_by_think {
-                    Ico::CircleCheck
-                } else {
-                    Ico::Network
-                },
-                px(14.),
-                lb.text_secondary,
-            ))
-            .child(
-                div()
-                    .text_size(ty::BODY)
-                    .text_color(lb.text_secondary)
-                    .child(match used_by_think {
-                        true => getnotic_i18n::tr("Used by text model"),
-                        false => getnotic_i18n::tr("Available for text model"),
-                    }),
-            )
-            .when(!used_by_think, |this| {
-                this.child(
-                    Button::new("settings-use-connection")
-                        .outline()
-                        .xsmall()
-                        .label(getnotic_i18n::tr("Use for text model"))
-                        .on_click(move |_, _, cx| {
-                            use_data.update(cx, |data, cx| {
-                                data.update_settings(|s| s.summarizer_backend = connection, cx)
-                            })
-                        }),
-                )
-            });
 
         let field = |label: &'static str, input: &Entity<InputState>, cx: &App| {
             v_flex()
@@ -1503,7 +1465,6 @@ impl SettingsPage {
                 .child(Input::new(input))
         };
         let mut form = v_flex().w_full().gap(px(14.)).child(tabs);
-        form = form.child(used_row);
         let transcription_data = self.data.clone();
         let transcription_provider = match &settings.transcription_config.default {
             TranscriptionProviderConfig::Remote { provider, .. } => *provider,

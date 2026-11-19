@@ -1,9 +1,9 @@
 //! Settings (`SettingsView.swift`): categories with teal icons on the left,
 //! a title and grouped form on the right, and search across every category.
 
+mod audio_notes;
 pub mod catalog;
 mod general;
-mod audio_notes;
 pub mod models;
 mod plans;
 mod privacy;

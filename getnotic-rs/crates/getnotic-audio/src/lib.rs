@@ -30,7 +30,7 @@ pub use player::{MAX_SPEED, MIN_SPEED, Player};
 pub use realtime::{PcmChunker, REALTIME_CHUNK_FRAMES, REALTIME_CHUNK_MS, REALTIME_SAMPLE_RATE};
 pub use recorder::{
     Levels, MIC_FILE, Recorder, RecorderOptions, RecordingResult, SYSTEM_FILE, TrackHealth,
-    TrackStatus,
+    TrackStatus, mix_recording_tracks,
 };
 pub use resample::{Resampler, resample};
 pub use splice::{SplicePart, splice_tracks};

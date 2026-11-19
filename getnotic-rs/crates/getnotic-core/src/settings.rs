@@ -110,8 +110,6 @@ pub struct Settings {
     // Retained only to preserve the cleanup policy for legacy screen records.
     #[serde(rename = "keepOCRTextForever")]
     pub keep_ocr_text_forever: bool,
-    /// Subscription plan consent keys only; configured API endpoints do not use this list.
-    pub approved_remote_inference_origins: Vec<String>,
 
     // Models
     pub transcription_model: String,
@@ -199,7 +197,6 @@ impl Default for Settings {
 
             retention_days: 14,
             keep_ocr_text_forever: false,
-            approved_remote_inference_origins: Vec::new(),
 
             transcription_model: "qwen3-asr-0.6b".into(),
             transcription_language: "auto".into(),
@@ -256,8 +253,8 @@ impl Settings {
                         "keepRecordedAudio",
                         "multiSpeakerDiarization",
                     ]
-                        .iter()
-                        .any(|key| object.contains_key(*key))
+                    .iter()
+                    .any(|key| object.contains_key(*key))
                 })
             })
             .unwrap_or(false);
@@ -265,10 +262,8 @@ impl Settings {
             Ok(settings) => settings,
             Err(_) => Self::load_field_by_field(&bytes),
         };
-        if had_removed_settings {
-            if let Err(error) = settings.save(path) {
-                log::warn!("settings.json: could not remove obsolete settings: {error}");
-            }
+        if had_removed_settings && let Err(error) = settings.save(path) {
+            log::warn!("settings.json: could not remove obsolete settings: {error}");
         }
         settings
     }
@@ -456,10 +451,6 @@ impl SummarizerBackend {
 }
 
 /// Think backends that run on the user's subscription instead of an API key.
-///
-/// Selecting this backend for Think or Global Ask authorizes that feature to
-/// send its context to the plan provider. Configuring an API endpoint does not
-/// select a plan; these run under different provider terms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SubscriptionPlan {
     Claude,
@@ -505,13 +496,6 @@ impl SubscriptionPlan {
         }
     }
 
-    /// The approval entry, the same string the Mac stores.
-    pub fn consent_key(self) -> &'static str {
-        match self {
-            Self::Claude => "claude-plan://api.anthropic.com",
-        }
-    }
-
     /// The provider's own page for checking and capping plan usage.
     pub fn manage_usage_url(self) -> &'static str {
         match self {
@@ -519,39 +503,10 @@ impl SubscriptionPlan {
         }
     }
 
-    pub fn is_approved(self, settings: &Settings) -> bool {
-        settings.summarizer_backend == self.backend()
-            || settings
-                .approved_remote_inference_origins
-                .iter()
-                .any(|entry| entry.eq_ignore_ascii_case(self.consent_key()))
-    }
-
-    /// Approves or revokes this plan, leaving every other entry alone.
-    pub fn set_approved(self, settings: &mut Settings, approved: bool) {
-        settings
-            .approved_remote_inference_origins
-            .retain(|entry| !entry.eq_ignore_ascii_case(self.consent_key()));
-        if approved {
-            settings
-                .approved_remote_inference_origins
-                .push(self.consent_key().to_string());
-        }
-    }
-
     pub fn model(self, settings: &Settings) -> &str {
         match self {
             Self::Claude => settings.claude_plan_model.trim(),
         }
-    }
-
-    /// Why Think cannot use this plan yet (`SubscriptionPlanError`).
-    pub fn approval_required_message(self) -> String {
-        format!(
-            "Select the {} model under Settings → Models before Think can send context to {}.",
-            self.title(),
-            self.provider_name(),
-        )
     }
 }
 
@@ -668,7 +623,11 @@ mod tests {
         assert!(!settings.auto_transcribe);
         let stored: serde_json::Value =
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        for key in ["keepRecordedAudio", "multiSpeakerDiarization", "stopDebounceSeconds"] {
+        for key in [
+            "keepRecordedAudio",
+            "multiSpeakerDiarization",
+            "stopDebounceSeconds",
+        ] {
             assert!(stored.get(key).is_none(), "{key}");
         }
     }
@@ -708,7 +667,7 @@ mod tests {
         // As the Mac writes them, beside keys this port does not know.
         std::fs::write(
             &path,
-            r#"{"summarizerBackend":"Claude plan","claudePlanModel":"sonnet","openRouterDataPolicy":"accountPolicy","approvedRemoteInferenceOrigins":["claude-plan://api.anthropic.com"],"diarizationModel":"nemotron3"}"#,
+            r#"{"summarizerBackend":"Claude plan","claudePlanModel":"sonnet","openRouterDataPolicy":"accountPolicy","diarizationModel":"nemotron3"}"#,
         )
         .unwrap();
         let settings = Settings::load(&path);
@@ -720,7 +679,6 @@ mod tests {
         );
         assert_eq!(settings.think_plan(), Some(SubscriptionPlan::Claude));
         assert!(!settings.think_is_local());
-        assert!(SubscriptionPlan::Claude.is_approved(&settings));
         settings.save(&path).unwrap();
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -745,17 +703,10 @@ mod tests {
     }
 
     #[test]
-    fn plan_approval_is_its_own_entry() {
+    fn plan_backend_round_trips() {
         for plan in SubscriptionPlan::ALL {
             assert_eq!(SubscriptionPlan::for_backend(plan.backend()), Some(plan));
         }
-    }
-
-    #[test]
-    fn selecting_a_plan_model_authorizes_its_context_origin() {
-        let mut settings = Settings::default();
-        settings.summarizer_backend = SummarizerBackend::ClaudePlan;
-        assert!(SubscriptionPlan::Claude.is_approved(&settings));
     }
 
     #[test]

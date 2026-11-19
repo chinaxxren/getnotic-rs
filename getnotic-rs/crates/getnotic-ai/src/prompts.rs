@@ -1,5 +1,4 @@
-//! Every prompt the generators send, copied verbatim from the macOS app
-//! (`Services/PromptTemplates.swift` unless noted). Only "Mac" becomes "PC".
+//! Prompts the generators send, originally from `Services/PromptTemplates.swift`.
 
 use getnotic_core::settings::NoteTemplate;
 
@@ -18,7 +17,7 @@ fn persona(template: NoteTemplate) -> &'static str {
             "You are GetNotic, summarising a podcast / interview while preserving the speakers' voices and the most repeatable lines."
         }
         NoteTemplate::Freeform => {
-            "You are GetNotic, a flexible note-taker who groups material by topic without forcing it into a fixed template."
+            "a flexible note-taker who groups material by topic without forcing it into a fixed template."
         }
     }
 }
@@ -52,10 +51,16 @@ pub fn meeting_notes_system(
     language: Option<&str>,
     sections: &[&str],
 ) -> String {
-    let language_rule = match language {
-        Some(name) => format!("Write note and action text in {name}."),
-        None => "Write note and action text in the transcript's language.".to_string(),
-    };
+    let persona = persona(template);
+    let rule = rule(template);
+    if template == NoteTemplate::Freeform {
+        return format!(
+            "{persona}\n{rule}\n\
+Extract factual notes AND concrete actions from this meeting part in one pass.
+Return only JSON containing notes, actions, and has_more."
+        );
+    }
+    let language_rule = notes_language_rule(language);
     format!(
         "{persona}\n{rule}\n\
 Extract factual notes AND concrete actions from this meeting part in one pass.
@@ -113,11 +118,16 @@ Empty arrays are valid for non-substantive material. Finish with has_more=false 
 the main facts and all user actions in THESE rows are covered. Other parts
 of the meeting do not count. Set has_more=true only if a completely full array prevents
 including a required user action; never silently omit those actions.",
-        persona = persona(template),
-        rule = rule(template),
         sections = sections.join(", "),
         semantics = MEETING_OUTCOME_SEMANTICS_RULE,
     )
+}
+
+pub(super) fn notes_language_rule(language: Option<&str>) -> String {
+    match language {
+        Some(name) => format!("Write note and action text in {name}."),
+        None => "Write note and action text in the transcript's language.".into(),
+    }
 }
 
 /// `meetingNotesRepairSystem(language:)`.

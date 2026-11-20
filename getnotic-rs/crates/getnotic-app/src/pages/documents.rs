@@ -23,7 +23,7 @@ use gpui_kit::{
 };
 
 use super::Page;
-use crate::state::AppData;
+use crate::state::{AppData, Section};
 use crate::theme::{LbThemeExt as _, metric, ty};
 use crate::ui::{self, Ico};
 
@@ -59,9 +59,16 @@ pub(crate) enum DocumentFilter {
 
 impl DocumentsPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_store(Store::open(), window, cx)
+    }
+
+    fn with_store(
+        store: anyhow::Result<Store>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let data = AppData::global(cx);
-        let (store, error): (Option<Rc<RefCell<Store>>>, Option<SharedString>) = match Store::open()
-        {
+        let (store, error): (Option<Rc<RefCell<Store>>>, Option<SharedString>) = match store {
             Ok(store) => {
                 let warning = store.warnings.first().map(|warning| {
                     getnotic_i18n::format("Document library notice: {0}", &[("0", warning.clone())])
@@ -954,6 +961,34 @@ impl DocumentsPage {
         self.show_trash
     }
 
+    fn return_from_detail(page: &Entity<Self>, cx: &mut App) {
+        let data = page.read(cx).data.clone();
+        let return_to_ask = data.read(cx).return_to_ask;
+        if !page.update(cx, |page, cx| {
+            if !page.save_before_window_close(cx) {
+                return false;
+            }
+            if !return_to_ask {
+                page.editing = false;
+                page.show_trash = false;
+                cx.notify();
+            }
+            true
+        }) {
+            return;
+        }
+        data.update(cx, |data, cx| {
+            data.return_to_ask = false;
+            data.document_focus = None;
+            let target = if return_to_ask {
+                Section::Ask
+            } else {
+                Section::Documents
+            };
+            data.navigate(target, cx);
+        });
+    }
+
     pub(crate) fn show_list(&mut self, cx: &mut Context<Self>) {
         if !self.editing {
             if self.show_trash {
@@ -1662,28 +1697,13 @@ impl Page for DocumentsPage {
             return None;
         }
         let page = cx.entity();
-        let data = self.data.clone();
-        let return_to_ask = data.read(cx).return_to_ask;
         Some(
             Button::new("document-back")
                 .outline()
                 .icon(ui::icon(Ico::ArrowLeft, px(16.), cx.lb().text))
                 .tooltip(getnotic_i18n::tr("Back"))
                 .label(getnotic_i18n::tr("Back"))
-                .on_click(move |_, _, cx| {
-                    if page.update(cx, |page, cx| page.save_before_window_close(cx)) {
-                        data.update(cx, |data, cx| {
-                            data.return_to_ask = false;
-                            data.document_focus = None;
-                            if return_to_ask {
-                                data.navigate(crate::state::Section::Ask, cx);
-                            } else {
-                                page.update(cx, |page, cx| page.show_list(cx));
-                                data.navigate(crate::state::Section::Documents, cx);
-                            }
-                        });
-                    }
-                })
+                .on_click(move |_, _, cx| Self::return_from_detail(&page, cx))
                 .into_any_element(),
         )
     }
@@ -1792,6 +1812,52 @@ impl Page for DocumentsPage {
             })
         });
         Some(toolbar.into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::AppHandle;
+    use getnotic_core::{Library, LibraryPaths, Settings};
+
+    #[gpui::test]
+    fn returning_from_document_detail_saves_and_shows_list(cx: &mut gpui_kit::TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let library = Library::open(LibraryPaths::new(root.path().join("meetings"))).unwrap();
+        let mut store = Store::open_at(root.path().join("documents")).unwrap();
+        let (id, _) = store.create().unwrap();
+        let data = cx.update(|cx| {
+            gpui_kit::init(cx);
+            let data = cx.new(|_| AppData::new(library, Settings::default()));
+            cx.set_global(AppHandle(data.clone()));
+            data.update(cx, |data, cx| {
+                data.document_focus = Some(id.clone());
+                data.navigate(Section::Documents, cx);
+            });
+            data
+        });
+        let window = cx.add_window(|_, _| gpui_kit::Empty);
+        window
+            .update(cx, |_, window, cx| {
+                let page = cx.new(|cx| DocumentsPage::with_store(Ok(store), window, cx));
+                page.update(cx, |page, cx| page.open(id.clone(), window, cx));
+                assert!(page.read(cx).editing);
+                let editor = page.read(cx).editor.clone().unwrap();
+                editor.update(cx, |editor, cx| editor.set_title("Edited note", cx));
+
+                DocumentsPage::return_from_detail(&page, cx);
+
+                assert!(!page.read(cx).editing);
+                assert_eq!(data.read(cx).section, Section::Documents);
+                assert!(data.read(cx).document_focus.is_none());
+                let store = page.read(cx).store.as_ref().unwrap().borrow();
+                assert_eq!(
+                    store.load_for_edit(&id, false).unwrap().title.text,
+                    "Edited note"
+                );
+            })
+            .unwrap();
     }
 }
 

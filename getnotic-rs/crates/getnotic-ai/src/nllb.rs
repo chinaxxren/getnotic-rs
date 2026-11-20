@@ -63,8 +63,9 @@ impl Translator {
         tokens.push("</s>".into());
         let options = sys::TranslationOptions {
             beam_size: 1,
+            no_repeat_ngram_size: 3,
             max_input_length: 0,
-            max_decoding_length: 512,
+            max_decoding_length: decoding_limit(tokens.len()),
             return_end_token: true,
             ..Default::default()
         };
@@ -98,6 +99,10 @@ impl Translator {
         );
         Ok(translated.trim().to_string())
     }
+}
+
+fn decoding_limit(input_tokens: usize) -> usize {
+    input_tokens.saturating_mul(4).clamp(64, 512)
 }
 
 fn completed_tokens<'a>(tokens: &'a [String], target: &str) -> Result<&'a [String]> {
@@ -267,5 +272,12 @@ mod tests {
         );
         assert!(completed_tokens(&tokens(&["eng_Latn", "▁Hello"]), "eng_Latn").is_err());
         assert!(completed_tokens(&[], "eng_Latn").is_err());
+    }
+
+    #[test]
+    fn decoding_limit_scales_with_input_and_stays_bounded() {
+        assert_eq!(decoding_limit(5), 64);
+        assert_eq!(decoding_limit(40), 160);
+        assert_eq!(decoding_limit(usize::MAX), 512);
     }
 }

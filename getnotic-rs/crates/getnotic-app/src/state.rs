@@ -149,6 +149,7 @@ pub struct AppData {
     /// Set by the sidebar's 会议记录: Meetings returns to its list.
     pub meeting_list_requested: bool,
     pub recording: RecordingState,
+    pub(crate) leave_live_after_stop: Option<Section>,
     pub recording_audio_source: getnotic_engine::AudioSource,
     pub processing: HashMap<Uuid, ProcessingStage>,
     /// Completed Ask AI requests for the open meeting panel.
@@ -302,6 +303,7 @@ impl AppData {
             auto_summary_expected_meeting: None,
             meeting_list_requested: false,
             recording: RecordingState::Idle,
+            leave_live_after_stop: None,
             recording_audio_source: getnotic_engine::AudioSource::Microphone,
             processing: HashMap::new(),
             ask_ai_results: Vec::new(),
@@ -332,6 +334,15 @@ impl AppData {
     // ------------------------------------------------------------ navigation
 
     pub fn navigate(&mut self, section: Section, cx: &mut Context<Self>) {
+        if self.section == Section::LiveTranscription
+            && section != Section::LiveTranscription
+            && self.recording.is_active()
+        {
+            if self.leave_live_after_stop.is_none() {
+                cx.emit(AppEvent::ConfirmLeaveLiveTranscription(section));
+            }
+            return;
+        }
         self.section = section;
         cx.notify();
     }
@@ -878,6 +889,8 @@ impl AppData {
 /// `digest_running`, …) followed by `revision` bumps when files changed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AppEvent {
+    /// Navigation away from the live transcription page while recording.
+    ConfirmLeaveLiveTranscription(Section),
     ShowLogin,
     StartRecording(getnotic_engine::AudioSource),
     StopRecording,

@@ -96,7 +96,7 @@ pub fn apply(segments: &mut Vec<LiveSegment>, message: &LiveMessage) -> bool {
             segment.translation_language = message.language.clone();
         }
         if !text.is_empty() {
-            segment.translation = append(&segment.translation, text, &message.language);
+            segment.translation = merge_translation(&segment.translation, text, &message.language);
         }
         segment.translation_pending = temp.to_string();
         return true;
@@ -297,7 +297,10 @@ fn dense(language: &str) -> bool {
 
 /// Strong sentence ends (`getSentencePunctuationPolicy`); not `;`.
 fn is_ending(c: char) -> bool {
-    matches!(c, '。' | '！' | '？' | '.' | '!' | '?' | '؟' | '।' | '॥')
+    matches!(
+        c,
+        '。' | '！' | '？' | '，' | '.' | ',' | '!' | '?' | '؟' | '।' | '॥'
+    )
 }
 
 /// Joins two pieces; languages without word spaces join directly.
@@ -316,6 +319,19 @@ fn append(left: &str, right: &str, language: &str) -> String {
     } else {
         format!("{left} {right}")
     }
+}
+
+/// Translation updates may repeat a settled snapshot; don't append it twice.
+fn merge_translation(previous: &str, next: &str, language: &str) -> String {
+    let previous = previous.trim();
+    let next = next.trim();
+    if previous.is_empty() || next.starts_with(previous) {
+        return next.to_string();
+    }
+    if previous.starts_with(next) {
+        return previous.to_string();
+    }
+    append(previous, next, language)
 }
 
 fn with_ending(text: &str, language: &str) -> String {
@@ -436,6 +452,32 @@ mod tests {
     }
 
     #[test]
+    fn repeated_and_cumulative_translation_updates_are_idempotent() {
+        let mut segments = Vec::new();
+        let mut original = message("1", "你好", "");
+        original.utterance_id = Some("u1".into());
+        apply(&mut segments, &original);
+
+        let mut translated = message("1", "Hello", "");
+        translated.translation_status = "translation".into();
+        translated.utterance_id = Some("u1".into());
+        apply(&mut segments, &translated);
+        apply(&mut segments, &translated);
+        assert_eq!(segments[0].display_translation(), "Hello");
+
+        translated.text = "Hello there".into();
+        apply(&mut segments, &translated);
+        assert_eq!(segments[0].display_translation(), "Hello there");
+
+        translated.text = "How are you?".into();
+        apply(&mut segments, &translated);
+        assert_eq!(
+            segments[0].display_translation(),
+            "Hello there How are you?"
+        );
+    }
+
+    #[test]
     fn temp_text_is_replaced_and_settled_text_appended() {
         let mut segments = Vec::new();
         apply(&mut segments, &message("1", "", "今天"));
@@ -484,6 +526,21 @@ mod tests {
         assert!(segments[0].completed);
         assert!(segments[0].settled.ends_with('。'));
         assert_eq!(segments[1].settled, "剩下的话");
+    }
+
+    #[test]
+    fn long_turns_split_at_chinese_and_english_commas() {
+        let chinese = format!("{}，后续内容", "中".repeat(50));
+        assert_eq!(
+            split_point(&chinese, "zh"),
+            Some("中".repeat(50).len() + '，'.len_utf8())
+        );
+
+        let english = format!("{}{}, tail", "word ".repeat(50), ',');
+        assert_eq!(
+            split_point(&english, "en"),
+            Some("word ".repeat(50).len() + 1)
+        );
     }
 
     #[test]

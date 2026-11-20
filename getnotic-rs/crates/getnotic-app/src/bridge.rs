@@ -196,7 +196,10 @@ fn apply(data: &mut AppData, event: EngineEvent, cx: &mut Context<AppData>) {
                     data.show_error(first.clone(), cx);
                 }
                 crate::desktop::show_main_window(cx);
-                if session_uuid_received || !data.settings.model_source.is_official() {
+                if let Some(target) = data.leave_live_after_stop.take() {
+                    data.navigate(target, cx);
+                    data.reload(cx);
+                } else if session_uuid_received || !data.settings.model_source.is_official() {
                     data.reload_and_open_meeting(meeting_id, cx);
                 } else {
                     data.reload(cx);
@@ -207,6 +210,7 @@ fn apply(data: &mut AppData, event: EngineEvent, cx: &mut Context<AppData>) {
             }
             RecordingUpdate::Failed { message } => {
                 data.recording = RecordingState::Idle;
+                data.leave_live_after_stop = None;
                 data.show_error(message, cx);
             }
         },

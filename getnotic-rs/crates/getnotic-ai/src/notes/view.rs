@@ -162,6 +162,9 @@ impl<'a> View<'a> {
                     Some(alias) => alias.clone(),
                     None if identity == SpeakerIdentity::User => "Me".into(),
                     None if key == "me" => "Local speaker".into(),
+                    None if key == "unknown" => {
+                        getnotic_i18n::format("Speaker {n}", &[("n", "1".into())])
+                    }
                     None => default_speaker_name(&key),
                 };
                 (
@@ -319,6 +322,19 @@ mod tests {
         let unclear = View::new(&transcript, false);
         assert_eq!(unclear.roster["me"].identity, SpeakerIdentity::Unresolved);
         assert_eq!(unclear.roster["me"].name, "Local speaker");
+    }
+
+    #[test]
+    fn unknown_speakers_use_localized_speaker_one_label() {
+        let transcript = Transcript {
+            segments: vec![segment("unknown", "你好", None)],
+            ..Default::default()
+        };
+        let view = View::new(&transcript, false);
+        assert_eq!(
+            view.roster["unknown"].name,
+            getnotic_i18n::format("Speaker {n}", &[("n", "1".into())])
+        );
     }
 
     #[test]

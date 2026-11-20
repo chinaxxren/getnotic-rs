@@ -4,7 +4,7 @@
 use crate::i18n::h_flex;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
-use gpui_kit::component::{TitleBar, v_flex};
+use gpui_kit::component::{TitleBar, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, FontWeight, Hsla,
@@ -25,6 +25,51 @@ use crate::state::{AppData, BackgroundKind, RecordingState, Section};
 use crate::theme::{LbThemeExt as _, metric, ty};
 use crate::ui::{self, Ico, echo};
 
+fn confirm_leave_live_transcription(
+    data: Entity<AppData>,
+    target: Section,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    window.open_dialog(cx, move |dialog, _, _| {
+        dialog
+            .title(getnotic_i18n::tr("Leave live transcription?"))
+            .child(div().child(getnotic_i18n::tr(
+                "Leaving will stop the current transcription.",
+            )))
+            .footer(
+                h_flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(
+                        Button::new("leave-live-cancel")
+                            .outline()
+                            .label(getnotic_i18n::tr("Cancel"))
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("leave-live-confirm")
+                            .danger()
+                            .label(getnotic_i18n::tr("Leave"))
+                            .on_click({
+                                let data = data.clone();
+                                move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    data.update(cx, |data, cx| {
+                                        if !data.recording.is_active() {
+                                            data.navigate(target, cx);
+                                        } else if data.leave_live_after_stop.is_none() {
+                                            data.leave_live_after_stop = Some(target);
+                                            data.stop_recording(cx);
+                                        }
+                                    });
+                                }
+                            }),
+                    ),
+            )
+    });
+}
+
 pub struct Workspace {
     data: Entity<AppData>,
     meetings: Entity<MeetingsPage>,
@@ -44,6 +89,12 @@ impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let data = AppData::global(cx);
         let documents = cx.new(|cx| DocumentsPage::new(window, cx));
+        let leave_live_subscription =
+            cx.subscribe_in(&data, window, |this, _, event, window, cx| {
+                if let crate::state::AppEvent::ConfirmLeaveLiveTranscription(target) = event {
+                    confirm_leave_live_transcription(this.data.clone(), *target, window, cx);
+                }
+            });
         let login_subscription = cx.subscribe(&data, |this, _, event, cx| {
             if matches!(event, crate::state::AppEvent::ShowLogin) {
                 this.login_open = true;
@@ -52,6 +103,7 @@ impl Workspace {
             }
         });
         let subscriptions = vec![
+            leave_live_subscription,
             cx.observe_in(&data, window, |this, _, window, cx| {
                 if this.data.read(cx).auth_state == crate::state::AuthState::LoggedIn {
                     this.login_open = false;

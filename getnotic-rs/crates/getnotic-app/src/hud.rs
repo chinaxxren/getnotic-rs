@@ -1,5 +1,6 @@
 //! Non-focusing recording HUD shared by Linux and Windows.
 
+use crate::pages::live_transcription::live_speaker;
 use crate::state::AppData;
 use crate::theme::LbThemeExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -290,15 +291,13 @@ impl Render for Hud {
                                                             line.time,
                                                         )),
                                                 )
-                                                .when(!line.speaker.is_empty(), |this| {
-                                                    this.child(
-                                                        div()
-                                                            .text_size(px(10.))
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(lb.supporting)
-                                                            .child(line.speaker.clone()),
-                                                    )
-                                                })
+                                                .child(
+                                                    div()
+                                                        .text_size(px(10.))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(lb.supporting)
+                                                        .child(live_speaker(line).0),
+                                                )
                                                 .when(line.live, |this| {
                                                     this.child(
                                                         div()

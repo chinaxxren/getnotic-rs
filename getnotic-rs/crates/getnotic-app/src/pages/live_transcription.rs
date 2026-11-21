@@ -938,7 +938,7 @@ fn pause_glyph(color: Hsla) -> Div {
 /// The pulsing green bar after the line being transcribed.
 /// "说话人 N" in EchoMind's colors when the server separates speakers;
 /// the local preview only tells the microphone from system audio.
-pub(super) fn live_speaker(line: &getnotic_engine::LiveLine) -> (String, Hsla) {
+pub(crate) fn live_speaker(line: &getnotic_engine::LiveLine) -> (String, Hsla) {
     let label = line.speaker.trim();
     let digits: String = label.chars().filter(|c| c.is_ascii_digit()).collect();
     match digits.parse::<usize>() {

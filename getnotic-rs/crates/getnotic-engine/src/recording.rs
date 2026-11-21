@@ -33,6 +33,7 @@ struct Active {
     ticker: Option<JoinHandle<()>>,
     realtime: Option<RealtimeTranscriber>,
     local_server: Option<crate::local_realtime::LocalServer>,
+    remote_live: bool,
     realtime_segments: Arc<Mutex<Vec<getnotic_ai::getnotic_realtime::Transcription>>>,
     realtime_turns: Arc<Mutex<Vec<crate::live_segments::LiveSegment>>>,
     realtime_server_meeting: Arc<Mutex<Option<String>>>,
@@ -102,7 +103,12 @@ impl Recording {
         let login = (settings.model_source.is_official() && online)
             .then(|| crate::secrets::getnotic_token().zip(crate::secrets::getnotic_user_id()))
             .flatten();
-        let local_server = if crate::uses_local_realtime(&settings) {
+        let remote_live = !settings.model_source.is_official()
+            && matches!(
+                settings.transcription_config.default,
+                TranscriptionProviderConfig::Remote { .. }
+            );
+        let local_server = if crate::uses_local_realtime(&settings) || remote_live {
             match crate::local_realtime::LocalServer::start(
                 self.shared.clone(),
                 &settings,
@@ -247,7 +253,6 @@ impl Recording {
                             .skip(turns.len().saturating_sub(400))
                             .map(|turn| LiveLine {
                                 time: turn.time,
-                                mine: true,
                                 text: turn.display_text(),
                                 speaker: turn.speaker.clone(),
                                 translation: turn.display_translation(),
@@ -320,6 +325,7 @@ impl Recording {
             ticker: Some(ticker),
             realtime,
             local_server,
+            remote_live,
             realtime_segments,
             realtime_turns,
             realtime_server_meeting,
@@ -469,6 +475,9 @@ impl Recording {
         // replace it; only unfinished translation and summary work is queued.
         let mut realtime_saved = false;
         let local_session = active.local_server.is_some();
+        let remote_has_text = local_transcript
+            .as_ref()
+            .is_some_and(|t| !t.segments.is_empty());
         let mut pending_translation = false;
         if let Some(transcript) = local_transcript {
             pending_translation = transcript
@@ -478,7 +487,7 @@ impl Recording {
             match library.checkpoint_transcript(&meeting, &transcript) {
                 Ok(()) => {
                     realtime_saved = local_complete;
-                    if local_complete {
+                    if local_complete || (active.remote_live && remote_has_text) {
                         let _ = library.mark_transcription_completed(meeting.id);
                     }
                     let _ = library.reindex_meeting(&meeting);
@@ -557,14 +566,14 @@ impl Recording {
                 settings.transcription_config.default,
                 TranscriptionProviderConfig::Local { .. }
             );
-        let transcribe = (settings.auto_transcribe || local_realtime) && !realtime_saved;
-        if transcribe || settings.auto_summarize || pending_translation {
+        let transcribe =
+            !active.remote_live && (settings.auto_transcribe || local_realtime) && !realtime_saved;
+        let summarize = settings.auto_summarize && (!active.remote_live || remote_has_text);
+        if transcribe || summarize || pending_translation {
             if process_now {
                 self.pipeline
-                    .enqueue(meeting.id, transcribe, settings.auto_summarize, false);
-            } else if let Err(err) =
-                library.enqueue_job(meeting.id, transcribe, settings.auto_summarize, false)
-            {
+                    .enqueue(meeting.id, transcribe, summarize, false);
+            } else if let Err(err) = library.enqueue_job(meeting.id, transcribe, summarize, false) {
                 log::warn!("could not queue the recording for the next launch: {err:#}");
             }
         } else if local_session {
@@ -645,19 +654,26 @@ pub fn recover_unfinished_recordings(library: &Library, settings: &Settings) -> 
             "closed recording {} that an earlier run left open ({longest:.1} s of audio)",
             meeting.id
         );
-        let local_checkpoint = library
-            .transcript(&meeting)
-            .ok()
-            .flatten()
-            .is_some_and(|t| t.local_asr_model.is_some());
-        if longest > 0.0
-            && (settings.auto_transcribe || local_checkpoint || settings.auto_summarize)
-            && let Err(err) = library.enqueue_job(
-                meeting.id,
-                settings.auto_transcribe || local_checkpoint,
-                settings.auto_summarize,
-                false,
+        let checkpoint = library.transcript(&meeting).ok().flatten();
+        let remote_live = checkpoint.as_ref().is_some_and(|t| {
+            matches!(
+                t.engine.as_str(),
+                crate::deepgram::ENGINE | crate::groq::ENGINE
             )
+        });
+        let local_checkpoint = checkpoint
+            .as_ref()
+            .is_some_and(|t| t.local_asr_model.is_some());
+        let pending = remote_live
+            && checkpoint
+                .as_ref()
+                .and_then(|t| t.local_translation.as_ref())
+                .is_some_and(|translation| !translation.pending.is_empty());
+        let transcribe = !remote_live && (settings.auto_transcribe || local_checkpoint);
+        if longest > 0.0
+            && (transcribe || settings.auto_summarize || pending)
+            && let Err(err) =
+                library.enqueue_job(meeting.id, transcribe, settings.auto_summarize, false)
         {
             log::warn!("could not queue the recovered recording: {err:#}");
         }
@@ -780,6 +796,29 @@ mod tests {
             vec![meeting.id]
         );
         assert!(library.pending_jobs().unwrap()[0].transcribe);
+    }
+
+    #[test]
+    fn crash_recovery_preserves_deepgram_transcript_without_retranscribing() {
+        let (_dir, library) = library();
+        let meeting = crashed_recording(&library, 1.0, false);
+        let transcript = Transcript {
+            engine: crate::deepgram::ENGINE.into(),
+            ..Default::default()
+        };
+        library.save_transcript(&meeting, &transcript).unwrap();
+        let settings = Settings {
+            auto_transcribe: true,
+            auto_summarize: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            recover_unfinished_recordings(&library, &settings),
+            vec![meeting.id]
+        );
+        let jobs = library.pending_jobs().unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert!(!jobs[0].transcribe && jobs[0].summarize);
     }
 
     #[test]

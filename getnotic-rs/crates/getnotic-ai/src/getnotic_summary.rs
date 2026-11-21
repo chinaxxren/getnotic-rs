@@ -129,34 +129,6 @@ impl SummaryJob {
             _ => JobStatus::Idle,
         }
     }
-
-    /// `normalizeAutoSummaryJobError`: a short transcript reads as such.
-    pub fn error_message(&self) -> Option<String> {
-        let raw = [&self.error_code, &self.code, &self.error]
-            .into_iter()
-            .flatten()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join(" ");
-        let lower = raw.to_lowercase();
-        if [
-            "transcription_too_short",
-            "transcript_too_short",
-            "too short",
-            "brief session",
-            "longer meeting",
-            "太短",
-        ]
-        .iter()
-        .any(|needle| lower.contains(needle))
-        {
-            return Some("会议内容太短，无法生成总结".into());
-        }
-        self.error
-            .clone()
-            .map(|e| e.trim().to_string())
-            .filter(|e| !e.is_empty())
-    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -293,7 +265,21 @@ pub enum SummaryState {
     /// The server has no summary and is not writing one.
     None,
     Ready(String),
+    QuotaExhausted,
+    TranscriptTooShort,
     Failed(String),
+}
+
+fn summary_failure(code: Option<&str>, message: String) -> SummaryState {
+    match code {
+        Some(code) if code.eq_ignore_ascii_case("summary_quota_exhausted") => {
+            SummaryState::QuotaExhausted
+        }
+        Some(code) if code.eq_ignore_ascii_case("transcription_too_short") => {
+            SummaryState::TranscriptTooShort
+        }
+        _ => SummaryState::Failed(message),
+    }
 }
 
 /// An HTTP error with its status, so callers can tell "not yet" from failure.
@@ -567,28 +553,43 @@ impl SummaryClient {
         Ok(list.templates)
     }
 
-    /// Asks the server to write a summary with `template_id`
-    /// (`POST /api2/summary/submit`); `regenerate` replaces an existing one.
+    /// Submits the requested template and waits for the job before downloading.
     pub fn submit(
         &self,
         meeting_id: &str,
         template_id: i64,
         language: &str,
         regenerate: bool,
-    ) -> Result<(), ApiError> {
+    ) -> SummaryState {
+        match self.submit_job(meeting_id, template_id, language, regenerate) {
+            Ok(job) => self.finish_job(meeting_id, job, false),
+            Err(state) => state,
+        }
+    }
+
+    fn submit_job(
+        &self,
+        meeting_id: &str,
+        template_id: i64,
+        language: &str,
+        regenerate: bool,
+    ) -> Result<SummaryJob, SummaryState> {
         let language = if language.trim().is_empty() {
             SUMMARY_LANGUAGE
         } else {
             language.trim()
         };
-        let meeting: i64 = check_id(meeting_id)?.parse().map_err(|_| ApiError {
-            status: None,
-            message: "invalid GetNotic meeting id".into(),
-        })?;
+        let meeting: i64 = check_id(meeting_id)
+            .map_err(|err| SummaryState::Failed(err.message))?
+            .parse()
+            .map_err(|_| SummaryState::Failed("invalid GetNotic meeting id".into()))?;
         let response = self
             .agent
             .post(&self.url("/api2/summary/submit"))
             .header("Authorization", format!("Bearer {}", self.token))
+            .config()
+            .http_status_as_error(false)
+            .build()
             .send_json(serde_json::json!({
                 "meetingId": meeting,
                 "templateId": template_id,
@@ -596,15 +597,13 @@ impl SummaryClient {
                 "summaryType": SUMMARY_TYPE,
                 "regenerate": regenerate,
             }))
-            .map_err(http_error)?;
+            .map_err(|err| SummaryState::Failed(http_error(err).message))?;
+        let status = response.status();
         let text = response
             .into_body()
             .read_to_string()
-            .map_err(|e| ApiError {
-                status: None,
-                message: e.to_string(),
-            })?;
-        envelope_data::<serde_json::Value>(&text).map(|_| ())
+            .map_err(|err| SummaryState::Failed(http_error(err).message))?;
+        submitted_job(status.as_u16(), &text)
     }
 
     fn get_json<T: serde::de::DeserializeOwned + Default>(
@@ -627,13 +626,7 @@ impl SummaryClient {
             request = request.header("Accept-Language", accept_language.trim());
         }
         let response = request.call().map_err(http_error)?;
-        let text = response
-            .into_body()
-            .read_to_string()
-            .map_err(|e| ApiError {
-                status: None,
-                message: e.to_string(),
-            })?;
+        let text = response.into_body().read_to_string().map_err(http_error)?;
         envelope_data(&text)
     }
 
@@ -693,10 +686,7 @@ impl SummaryClient {
                     .with_config()
                     .limit(16 * 1024 * 1024)
                     .read_to_string()
-                    .map_err(|e| ApiError {
-                        status: None,
-                        message: e.to_string(),
-                    })?;
+                    .map_err(http_error)?;
                 Ok(Some(text.trim().to_string()).filter(|t| !t.is_empty()))
             }
             Err(ureq::Error::StatusCode(404)) => Ok(None),
@@ -720,25 +710,36 @@ impl SummaryClient {
                 Err(err) => return SummaryState::Failed(err.message),
             }
         };
-        let job = match job.state() {
-            JobStatus::Pending => {
-                on_pending();
-                match job.job_id.as_deref().filter(|id| !id.trim().is_empty()) {
-                    Some(id) => match self.poll(id) {
-                        Ok(job) => job,
-                        Err(err) => return SummaryState::Failed(err.message),
-                    },
-                    None => job,
-                }
-            }
-            _ => job,
-        };
+        if job.state() == JobStatus::Pending {
+            on_pending();
+        }
+        self.finish_job(meeting_id, job, true)
+    }
+
+    fn finish_job(&self, meeting_id: &str, mut job: SummaryJob, automatic: bool) -> SummaryState {
+        if job.state() == JobStatus::Pending || (!automatic && job.state() == JobStatus::Idle) {
+            let Some(id) = job.job_id.as_deref().filter(|id| !id.trim().is_empty()) else {
+                return SummaryState::Failed(getnotic_i18n::tr("Summary job ID is missing").into());
+            };
+            job = match self.poll(id) {
+                Ok(job) => job,
+                Err(err) => return SummaryState::Failed(err.message),
+            };
+        }
         match job.state() {
-            JobStatus::Failed | JobStatus::Cancelled => {
-                SummaryState::Failed(job.error_message().unwrap_or_else(|| "总结生成失败".into()))
-            }
+            JobStatus::Failed => summary_failure(
+                job.error_code.as_deref().or(job.code.as_deref()),
+                job.error
+                    .filter(|message| !message.trim().is_empty())
+                    .unwrap_or_else(|| getnotic_i18n::tr("Summary generation failed").into()),
+            ),
             JobStatus::Pending => SummaryState::Failed("总结生成超时，请稍后再打开".into()),
-            _ => self.downloaded(meeting_id),
+            JobStatus::Success => self.downloaded(meeting_id),
+            JobStatus::Idle if automatic => self.downloaded(meeting_id),
+            _ => SummaryState::Failed(
+                job.error
+                    .unwrap_or_else(|| getnotic_i18n::tr("Summary generation failed").into()),
+            ),
         }
     }
 
@@ -1024,11 +1025,42 @@ fn http_error(err: ureq::Error) -> ApiError {
             status: Some(code),
             message: format!("请求失败（HTTP {code}）"),
         },
+        ureq::Error::Io(_)
+        | ureq::Error::Timeout(_)
+        | ureq::Error::ConnectionFailed
+        | ureq::Error::HostNotFound
+        | ureq::Error::Tls(_) => ApiError {
+            status: None,
+            message: getnotic_i18n::tr("Network unavailable").into(),
+        },
         other => ApiError {
             status: None,
             message: other.to_string(),
         },
     }
+}
+
+fn submitted_job(status: u16, text: &str) -> Result<SummaryJob, SummaryState> {
+    if (200..300).contains(&status) {
+        if let Ok(job) = envelope_data::<SummaryJob>(text) {
+            return Ok(job);
+        }
+    }
+    let json: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+    let fallback = || {
+        if (200..300).contains(&status) {
+            getnotic_i18n::tr("Summary generation failed").into()
+        } else {
+            http_error(ureq::Error::StatusCode(status)).message
+        }
+    };
+    Err(summary_failure(
+        json.get("error_key").and_then(serde_json::Value::as_str),
+        json.get("message")
+            .and_then(serde_json::Value::as_str)
+            .filter(|message| !message.trim().is_empty())
+            .map_or_else(fallback, str::to_owned),
+    ))
 }
 
 /// `asSuccessData`: `data` of a successful envelope, else its message.
@@ -1216,13 +1248,95 @@ mod tests {
         assert_eq!(job("SUCCESS").state(), JobStatus::Success);
         assert_eq!(job("failed").state(), JobStatus::Failed);
         assert_eq!(job("").state(), JobStatus::Idle);
-        let short = SummaryJob {
-            error_code: Some("TRANSCRIPTION_TOO_SHORT".into()),
-            ..Default::default()
+        let network = http_error(ureq::Error::ConnectionFailed);
+        assert_eq!(network.status, None);
+        assert_eq!(network.message, getnotic_i18n::tr("Network unavailable"));
+    }
+
+    #[test]
+    fn summary_submit_and_poll_follow_the_job_contract() {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        use std::net::TcpListener;
+
+        let run = |responses: Vec<(&'static str, u16, &'static str)>| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let client = SummaryClient::new(
+                &format!("http://{}", listener.local_addr().unwrap()),
+                "test",
+            );
+            let server = std::thread::spawn(move || {
+                for (expected, status, body) in responses {
+                    let (socket, _) = listener.accept().unwrap();
+                    let mut input = BufReader::new(socket);
+                    let mut line = String::new();
+                    input.read_line(&mut line).unwrap();
+                    assert!(line.starts_with(expected), "{line}");
+                    let mut content_length = 0;
+                    loop {
+                        line.clear();
+                        assert_ne!(input.read_line(&mut line).unwrap(), 0);
+                        if line == "\r\n" {
+                            break;
+                        }
+                        if let Some(length) =
+                            line.to_ascii_lowercase().strip_prefix("content-length:")
+                        {
+                            content_length = length.trim().parse().unwrap();
+                        }
+                    }
+                    input.read_exact(&mut vec![0; content_length]).unwrap();
+                    write!(input.get_mut(), "HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+                }
+            });
+            let state = client.submit("1", 2, "en", false);
+            server.join().unwrap();
+            state
         };
+        let submit = "POST /api2/summary/submit ";
+        let poll = "GET /api2/summaries/summary/jobs/j1 ";
+        let pending = r#"{"success":true,"data":{"job_id":"j1","status":"PENDING"}}"#;
         assert_eq!(
-            short.error_message().as_deref(),
-            Some("会议内容太短，无法生成总结")
+            run(vec![(
+                submit,
+                429,
+                r#"{"success":false,"error_key":"summary_quota_exhausted","message":"limit"}"#
+            )]),
+            SummaryState::QuotaExhausted
+        );
+        assert_eq!(
+            run(vec![(
+                submit,
+                200,
+                r#"{"success":true,"data":{"job_id":"j1","status":"FAILED","error_code":"transcription_too_short"}}"#
+            )]),
+            SummaryState::TranscriptTooShort
+        );
+        assert_eq!(
+            run(vec![
+                (submit, 200, pending),
+                (
+                    poll,
+                    200,
+                    r#"{"success":true,"data":{"status":"FAILED","error_code":"summary_quota_exhausted"}}"#
+                )
+            ]),
+            SummaryState::QuotaExhausted
+        );
+        assert!(
+            matches!(run(vec![(submit, 200, pending), (poll, 404, "")]), SummaryState::Failed(message) if message.contains("404"))
+        );
+        assert_eq!(
+            run(vec![
+                (submit, 200, pending),
+                (
+                    poll,
+                    200,
+                    r#"{"success":true,"data":{"status":"RETRY_PENDING"}}"#
+                ),
+                (poll, 200, r#"{"success":true,"data":{"status":"SUCCESS"}}"#),
+                ("GET /api2/summaries/summary/download/1 ", 200, "# Summary"),
+            ]),
+            SummaryState::Ready("# Summary".into())
         );
     }
 

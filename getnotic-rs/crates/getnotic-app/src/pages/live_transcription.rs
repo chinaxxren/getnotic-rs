@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use crate::i18n::{self, h_flex};
 use crate::pages::Page;
-use crate::state::{AppData, AppEvent, RecordingState};
+use crate::state::{AppData, AppEvent, RecordingState, Section};
 use crate::theme::{metric, ty};
 use crate::ui::echo;
 use crate::ui::{self, Ico};
@@ -222,16 +222,14 @@ impl LiveTranscriptionPage {
             .items_center()
             .gap(px(14.))
             .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(e.secondary)
-                    .child(getnotic_i18n::tr(
-                        if self.data.read(cx).settings.model_source.is_official() {
-                            "Official notes"
-                        } else {
-                            "Local notes"
-                        },
-                    )),
+                Button::new("live-back")
+                    .outline()
+                    .icon(ui::icon(Ico::ArrowLeft, px(16.), e.control_text))
+                    .label(getnotic_i18n::tr("Back"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.data
+                            .update(cx, |data, cx| data.navigate(Section::Meetings, cx));
+                    })),
             )
             .child(primary)
             .child(stop)
@@ -255,7 +253,6 @@ impl LiveTranscriptionPage {
     fn microphone_menu(&self, cx: &App) -> impl IntoElement {
         let data = self.data.read(cx);
         let selected = data.settings.microphone_device.clone();
-        let microphone_is_user = data.settings.microphone_is_user;
         let mut devices = data.audio_inputs.clone();
         if !selected.is_empty() && !devices.iter().any(|device| device.as_ref() == selected) {
             devices.push(selected.clone().into());
@@ -293,18 +290,7 @@ impl LiveTranscriptionPage {
                             }),
                     );
                 }
-                menu.separator().item(
-                    PopupMenuItem::new(getnotic_i18n::tr("Attribute microphone speech to me"))
-                        .checked(microphone_is_user)
-                        .on_click(move |_, _, cx| {
-                            AppData::global(cx).update(cx, |data, cx| {
-                                data.update_settings(
-                                    |s| s.microphone_is_user = !microphone_is_user,
-                                    cx,
-                                )
-                            })
-                        }),
-                )
+                menu
             })
     }
 
@@ -952,25 +938,41 @@ fn pause_glyph(color: Hsla) -> Div {
 /// The pulsing green bar after the line being transcribed.
 /// "说话人 N" in EchoMind's colors when the server separates speakers;
 /// the local preview only tells the microphone from system audio.
-fn live_speaker(line: &getnotic_engine::LiveLine) -> (String, Hsla) {
+pub(super) fn live_speaker(line: &getnotic_engine::LiveLine) -> (String, Hsla) {
     let label = line.speaker.trim();
-    if label.is_empty() {
-        return if line.mine {
-            (getnotic_i18n::tr("Me").into(), echo::speaker(0))
-        } else {
-            (getnotic_i18n::tr("Other speaker").into(), echo::speaker(1))
-        };
-    }
     let digits: String = label.chars().filter(|c| c.is_ascii_digit()).collect();
     match digits.parse::<usize>() {
         Ok(n) if n > 0 => (
             getnotic_i18n::format("Speaker {n}", &[("n", n.to_string())]),
             echo::speaker(n - 1),
         ),
-        _ if label.eq_ignore_ascii_case("unknown") => (
+        _ if label.is_empty() || label.eq_ignore_ascii_case("unknown") => (
             getnotic_i18n::format("Speaker {n}", &[("n", "1".into())]),
             echo::speaker(0),
         ),
         _ => (label.to_string(), echo::speaker(0)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_speaker_uses_neutral_label_without_a_cluster() {
+        let mut line = getnotic_engine::LiveLine {
+            time: 0.0,
+            text: String::new(),
+            speaker: String::new(),
+            translation: String::new(),
+            live: true,
+        };
+        for (label, number) in [("", "1"), ("unknown", "1"), ("2", "2")] {
+            line.speaker = label.into();
+            assert_eq!(
+                live_speaker(&line).0,
+                getnotic_i18n::format("Speaker {n}", &[("n", number.into())])
+            );
+        }
     }
 }

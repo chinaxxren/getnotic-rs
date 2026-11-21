@@ -668,7 +668,10 @@ mod tests {
         let transcript = library.transcript(merged).unwrap().unwrap();
         assert_eq!(transcript.engine, "merged");
         assert!(transcript.segments[2].start >= 1_800.0);
-        assert_eq!(transcript.speaker_aliases["source1:me"], "Me · source 1");
+        assert_eq!(
+            transcript.speaker_aliases["source1:me"],
+            "Local speaker · source 1"
+        );
         assert_eq!(transcript.speaker_aliases["source2:them"], "Ana · source 2");
         let summary = library.summary(merged).unwrap().unwrap();
         assert!(summary.contains("## Design review") && summary.contains("## Launch check"));

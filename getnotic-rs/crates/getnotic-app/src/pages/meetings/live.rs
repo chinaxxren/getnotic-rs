@@ -320,11 +320,7 @@ impl MeetingsPage {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(lb.text_secondary)
                             .pt(px(1.))
-                            .child(if line.mine {
-                                getnotic_i18n::tr("Me")
-                            } else {
-                                getnotic_i18n::tr("Remote speaker")
-                            }),
+                            .child(crate::pages::live_transcription::live_speaker(line).0),
                     )
                     .child(
                         div()

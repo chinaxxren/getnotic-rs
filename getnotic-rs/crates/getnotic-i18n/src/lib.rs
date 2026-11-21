@@ -423,7 +423,7 @@ mod tests {
     fn document_workspace_strings_are_translated() {
         for key in [
             "Documents",
-            "New document",
+            "New note",
             "Search documents…",
             "Import document",
             "Export Markdown",

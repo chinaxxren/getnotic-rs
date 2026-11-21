@@ -84,7 +84,6 @@ fn main() -> Result<()> {
     let options = TranscribeOptions {
         language: None,
         diarize,
-        microphone_is_user: true,
         vocabulary_prompt: prompt.then(|| scenario.vocabulary.clone()),
     };
     let mic = fixture.join(&mic_name);

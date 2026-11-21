@@ -865,11 +865,23 @@ impl Store {
 
     pub fn save(&mut self, id: &str, doc: &Document) -> Result<Meta> {
         let _lock = self.begin_write()?;
-        self.save_now(id, doc)
+        self.save_now(id, doc, None)
+    }
+
+    pub fn save_draft(&mut self, id: &str, doc: &Document, mut meta: Meta) -> Result<Meta> {
+        let _lock = self.begin_write()?;
+        if meta
+            .folder_id
+            .as_ref()
+            .is_some_and(|id| !self.folders.contains_key(id))
+        {
+            meta.folder_id = None;
+        }
+        self.save_now(id, doc, Some(meta))
     }
 
     /// `save` for callers that already hold the write lock.
-    fn save_now(&mut self, id: &str, doc: &Document) -> Result<Meta> {
+    fn save_now(&mut self, id: &str, doc: &Document, initial_meta: Option<Meta>) -> Result<Meta> {
         // Keep an empty document representable after a save/reload cycle.
         let mut normalized = doc.clone();
         if normalized.blocks.is_empty() {
@@ -887,10 +899,11 @@ impl Store {
                 "文档已被另一个实例修改，未覆盖磁盘内容。请另存副本或重新载入磁盘版本"
             );
         }
-        let meta = self.index.entry(id.to_string()).or_insert(Meta {
-            created: now(),
-            modified: now(),
-            ..Default::default()
+        let meta = self.index.entry(id.to_string()).or_insert_with(|| {
+            initial_meta.unwrap_or_else(|| Meta {
+                created: now(),
+                ..Default::default()
+            })
         });
         meta.modified = now();
         self.db.execute(
@@ -914,7 +927,7 @@ impl Store {
     pub fn create_from(&mut self, doc: &Document) -> Result<String> {
         let id = uuid::Uuid::new_v4().to_string();
         let _lock = self.begin_write()?;
-        self.save_now(&id, doc)?;
+        self.save_now(&id, doc, None)?;
         Ok(id)
     }
 
@@ -1153,7 +1166,7 @@ impl Store {
         let _lock = self.begin_write()?;
         let mut doc = self.load(id)?;
         doc.title = crate::model::RichText::plain(title);
-        self.save_now(id, &doc)
+        self.save_now(id, &doc, None)
     }
 
     /// Note that `id` was just opened.

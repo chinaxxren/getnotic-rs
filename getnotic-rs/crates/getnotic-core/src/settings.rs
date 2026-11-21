@@ -10,8 +10,11 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RemoteTranscriptionProvider {
+    // Legacy saved configurations did not authorize live streaming.
     Deepgram,
-    Groq,
+    DeepgramLive,
+    GroqLive,
+    #[serde(alias = "Groq")]
     Generic,
 }
 
@@ -89,7 +92,6 @@ pub struct Settings {
     pub note_template: NoteTemplate,
     /// `match`, a language code, or `custom:<name>`.
     pub summary_language: String,
-    pub microphone_is_user: bool,
     pub suggest_action_completion: bool,
     pub generation_budget_preset: GenerationBudget,
     pub meeting_note_export_enabled: bool,
@@ -180,7 +182,6 @@ impl Default for Settings {
             auto_summarize: true,
             note_template: NoteTemplate::Freeform,
             summary_language: "match".into(),
-            microphone_is_user: true,
             suggest_action_completion: true,
             generation_budget_preset: GenerationBudget::Standard,
             meeting_note_export_enabled: false,
@@ -252,6 +253,7 @@ impl Settings {
                         "stopDebounceSeconds",
                         "keepRecordedAudio",
                         "multiSpeakerDiarization",
+                        "microphoneIsUser",
                     ]
                     .iter()
                     .any(|key| object.contains_key(*key))
@@ -615,7 +617,7 @@ mod tests {
         let path = dir.path().join("settings.json");
         std::fs::write(
             &path,
-            r#"{"keepRecordedAudio":false,"multiSpeakerDiarization":false,"stopDebounceSeconds":60,"noteTemplate":"meeting","autoTranscribe":false}"#,
+            r#"{"keepRecordedAudio":false,"multiSpeakerDiarization":false,"microphoneIsUser":true,"stopDebounceSeconds":60,"noteTemplate":"meeting","autoTranscribe":false}"#,
         )
         .unwrap();
         let settings = Settings::load(&path);
@@ -626,10 +628,24 @@ mod tests {
         for key in [
             "keepRecordedAudio",
             "multiSpeakerDiarization",
+            "microphoneIsUser",
             "stopDebounceSeconds",
         ] {
             assert!(stored.get(key).is_none(), "{key}");
         }
+    }
+
+    #[test]
+    fn old_groq_settings_do_not_enable_deepgram_live() {
+        let settings: Settings = serde_json::from_str(r#"{"modelSource":"remote","autoSummarize":false,"transcriptionConfig":{"default":{"provider":"remote","service":"Groq","model":"whisper-large-v3","base_url":"https://api.groq.com/openai/v1"}}}"#).unwrap();
+        assert!(!settings.auto_summarize);
+        assert!(matches!(
+            settings.transcription_config.default,
+            TranscriptionProviderConfig::Remote {
+                provider: RemoteTranscriptionProvider::Generic,
+                ..
+            }
+        ));
     }
 
     #[test]

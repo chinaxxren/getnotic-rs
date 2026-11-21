@@ -478,21 +478,47 @@ fn handle_event(data: &Entity<AppData>, event: &AppEvent, window: &mut Window, c
             })
             .detach();
         }
-        AppEvent::SaveProviderApiKey(provider, key) => {
+        AppEvent::SaveLiveTranscriptionConfig {
+            provider,
+            model,
+            base_url,
+            key,
+        } => {
+            use getnotic_core::settings::TranscriptionProviderConfig;
             let provider = *provider;
+            let origin = base_url.clone();
+            let config = TranscriptionProviderConfig::Remote {
+                provider,
+                model: model.clone(),
+                base_url: base_url.clone(),
+            };
             let key = key.clone();
             let data = data.clone();
             cx.spawn(async move |cx| {
                 let result = cx
                     .background_spawn(async move {
-                        getnotic_engine::secrets::save_provider_secret(provider, &key)
+                        getnotic_engine::secrets::save_live_provider_key(provider, &origin, &key)
                     })
                     .await;
                 data.update(cx, |data, cx| match result {
-                    Ok(()) => data.show_message(
-                        getnotic_i18n::tr("API key saved to the system credential store."),
-                        cx,
-                    ),
+                    Ok(()) => {
+                        data.update_settings(
+                            |settings| {
+                                if matches!(
+                                    settings.transcription_config.default,
+                                    TranscriptionProviderConfig::Remote { .. }
+                                ) {
+                                    settings.transcription_config.default = config.clone();
+                                }
+                                settings.remote_transcription_config = Some(config);
+                            },
+                            cx,
+                        );
+                        data.show_message(
+                            getnotic_i18n::tr("API key saved to the system credential store."),
+                            cx,
+                        );
+                    }
                     Err(err) => data.show_error(
                         getnotic_i18n::format(
                             "The API key could not be saved: {0}",

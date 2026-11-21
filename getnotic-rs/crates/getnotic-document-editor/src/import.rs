@@ -1,5 +1,6 @@
 use crate::model::{Block, BlockKind, Document, RichText};
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 /// Parse a local Markdown/TXT file with Quiet.md's paste rules and bring its
@@ -7,6 +8,36 @@ use std::path::{Path, PathBuf};
 pub fn markdown(path: &Path) -> Result<Document> {
     let bytes = std::fs::read(path)?;
     let text = String::from_utf8_lossy(&bytes);
+    parse_markdown(path, &text, true)
+}
+
+pub fn can_convert(path: &Path) -> bool {
+    anydoc::Format::from_path(path).is_some()
+}
+
+/// Convert supported files locally, without resolving image paths.
+pub fn converted(path: &Path) -> Result<Document> {
+    let format = anydoc::Format::from_path(path).context("Unsupported document format")?;
+    const MAX_BYTES: u64 = 64 * 1024 * 1024;
+    let meta = std::fs::metadata(path)?;
+    if !meta.is_file() {
+        bail!("Not a regular file");
+    }
+    if meta.len() > MAX_BYTES {
+        bail!("Document exceeds the 64 MiB import limit");
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        bail!("Document exceeds the 64 MiB import limit");
+    }
+    let text = anydoc::to_markdown_bytes(&bytes, format)?;
+    parse_markdown(path, &text, false)
+}
+
+fn parse_markdown(path: &Path, text: &str, import_images: bool) -> Result<Document> {
     let text = text.trim_start_matches('\u{feff}');
     let title = path
         .file_stem()
@@ -19,7 +50,7 @@ pub fn markdown(path: &Path) -> Result<Document> {
     let mut blocks = crate::paste::markdown_to_blocks(
         text,
         crate::paste::Off {
-            file: true,
+            file: import_images,
             ..Default::default()
         },
     );
@@ -28,10 +59,12 @@ pub fn markdown(path: &Path) -> Result<Document> {
     }) {
         blocks.remove(0);
     }
-    if let Some(base) = path.parent() {
-        resolve_images(&mut blocks, base);
+    if import_images {
+        if let Some(base) = path.parent() {
+            resolve_images(&mut blocks, base);
+        }
+        crate::editor::image::localize_pasted_images(&mut blocks);
     }
-    crate::editor::image::localize_pasted_images(&mut blocks);
     if blocks.is_empty() {
         blocks.push(Block::text(""));
     }
@@ -67,8 +100,90 @@ fn resolve_images(blocks: &mut [Block], base: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::markdown;
+    use super::{can_convert, converted, markdown, parse_markdown};
     use std::fs;
+    use std::path::{Path, PathBuf};
+
+    fn fixture(filename: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/import")
+            .join(filename)
+    }
+
+    #[test]
+    fn conversion_accepts_every_supported_extension() {
+        for ext in [
+            "doc", "docx", "docm", "ppt", "pps", "pot", "pptx", "pptm", "ppsx", "ppsm", "xls",
+            "xlsx", "xlsm", "xlsb", "odt", "ods", "odp", "rtf", "epub", "csv", "pdf",
+        ] {
+            for ext in [ext.to_string(), ext.to_ascii_uppercase()] {
+                assert!(
+                    can_convert(&Path::new("file").with_extension(&ext)),
+                    "{ext}"
+                );
+            }
+        }
+        for name in ["notes.md", "notes.txt", "notes.xml", "page.html", "noext"] {
+            assert!(!can_convert(Path::new(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn imports_csv_table_and_rtf_text() {
+        let csv = converted(&fixture("table.CSV")).unwrap();
+        assert!(
+            csv.blocks
+                .iter()
+                .any(|block| matches!(block.kind, super::BlockKind::Table(_)))
+        );
+        let rtf = converted(&fixture("notes.rtf")).unwrap();
+        assert!(
+            rtf.blocks
+                .iter()
+                .any(|block| block.text.text == "Quarterly review")
+        );
+    }
+
+    #[test]
+    fn imports_word_and_text_pdf_as_editable_notes() {
+        for (name, text) in [
+            (
+                "word.docx",
+                "Quarterly review \u{4e2d}\u{6587}\u{7b14}\u{8bb0}",
+            ),
+            ("text.pdf", "Quarterly review"),
+        ] {
+            let path = fixture(name);
+            let doc = converted(&path).unwrap();
+            assert_eq!(doc.title.text, path.file_stem().unwrap().to_str().unwrap());
+            assert!(doc.blocks.iter().any(|block| block.text.text == text));
+        }
+    }
+
+    #[test]
+    fn rejects_scan_without_ocr() {
+        let err = converted(&fixture("scan.pdf")).unwrap_err();
+        assert!(matches!(
+            err.downcast_ref::<anydoc::ConvertError>(),
+            Some(anydoc::ConvertError::NeedsOcr { .. })
+        ));
+    }
+
+    #[test]
+    fn converted_markdown_does_not_create_image_blocks() {
+        let doc = parse_markdown(
+            Path::new("import.pdf"),
+            "![local](/tmp/picture.png)\n![remote](https://example.com/picture.png)",
+            false,
+        )
+        .unwrap();
+        assert_eq!(doc.blocks.len(), 2);
+        assert!(
+            doc.blocks
+                .iter()
+                .all(|block| !matches!(block.kind, super::BlockKind::Image { .. }))
+        );
+    }
 
     #[test]
     fn empty_markdown_is_rejected() {

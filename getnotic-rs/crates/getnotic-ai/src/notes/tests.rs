@@ -3,10 +3,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::json;
 
-use getnotic_core::model::Segment;
+use getnotic_core::model::{AttributionMethod, Segment, SpeakerAttribution};
 
 use super::*;
 use crate::http::testing::{Reply, StubRequest, StubServer};
+
+pub(super) fn confirmed_user() -> SpeakerAttribution {
+    SpeakerAttribution {
+        method: AttributionMethod::Confirmation,
+        ..SpeakerAttribution::microphone_user()
+    }
+}
 
 pub(crate) fn northwind_meeting() -> (Meeting, Transcript) {
     let meeting: Meeting = serde_json::from_value(json!({
@@ -43,7 +50,7 @@ pub(crate) fn northwind_meeting() -> (Meeting, Transcript) {
                 text: text.to_string(),
                 confidence: None,
                 timing_precision: None,
-                attribution: None,
+                attribution: (*speaker == "me").then(confirmed_user),
             })
             .collect(),
         engine: "on-device fixture".into(),
@@ -373,7 +380,7 @@ fn chunks_split_long_transcripts_with_overlap() {
         .collect();
     let (server, _) = model(|_, _| chat(json!({"notes": [], "actions": [], "has_more": false})));
     let think = ThinkClient::llama_server(&server.url("/v1"), "token", "m");
-    let evidence = Evidence::new(View::new(&transcript, true), meeting.id, true);
+    let evidence = Evidence::new(View::new(&transcript), meeting.id, true);
     let system = prompts::meeting_notes_system(
         NoteTemplate::Meeting,
         None,

@@ -294,40 +294,20 @@ impl MeetingsPage {
         self.official.mindmap_graph = None;
         self.update_find_matches();
         let task = cx.spawn(async move |this, cx| {
-            let summary = {
+            let summary: Load<String> = {
                 let (client, id) = (client.clone(), id.clone());
                 cx.background_executor()
-                    .spawn(async move {
-                        client.submit(&id, template, &language, regenerate)?;
-                        let result = client.download(&id);
-                        log::info!(
-                            "manual summary download: meeting={} language={} result={}",
-                            id,
-                            language,
-                            result
-                                .as_ref()
-                                .map(|summary| summary.is_some())
-                                .unwrap_or(false)
-                        );
-                        result
-                    })
+                    .spawn(async move { client.submit(&id, template, &language, regenerate) })
                     .await
+                    .into()
             };
-            let ready = matches!(&summary, Ok(Some(m)) if !m.trim().is_empty());
+            let ready = matches!(&summary, Load::Ready(_));
             let _ = this.update(cx, |this, cx| {
                 if this.official.meeting != local {
                     return;
                 }
                 this.manual.submitting = false;
-                match summary {
-                    Ok(Some(markdown)) if !markdown.trim().is_empty() => {
-                        this.official.summary = Load::Ready(markdown)
-                    }
-                    Ok(_) => this.official.summary = Load::Empty,
-                    Err(err) => {
-                        this.official.summary = Load::Failed(err.message);
-                    }
-                }
+                this.official.summary = summary;
                 if !ready {
                     this.official.mindmap = Load::Empty;
                 }

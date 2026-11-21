@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context as _, Result, anyhow};
 use parking_lot::Mutex;
 
-use getnotic_core::settings::SummarizerBackend;
+use getnotic_core::settings::{SummarizerBackend, TranscriptionProviderConfig};
 
 use crate::{BackgroundItem, BackgroundKind, DownloadUpdate, EngineEvent, ModelStatus, Shared};
 
@@ -62,9 +62,20 @@ fn apple_asset(id: &str, download: bool) -> Result<bool> {
     }
 }
 
-/// Models used by translation on the local socket; remote sockets return their own translations.
+/// Models used for on-device translation behind the live socket.
 pub fn local_translation_requirements(settings: &getnotic_core::Settings) -> Vec<String> {
-    if crate::uses_local_realtime(settings) && crate::local_translation::options(settings).is_some()
+    if (crate::uses_local_realtime(settings)
+        || (!settings.model_source.is_official()
+            && matches!(
+                settings.transcription_config.default,
+                TranscriptionProviderConfig::Remote {
+                    provider: getnotic_core::settings::RemoteTranscriptionProvider::DeepgramLive
+                        | getnotic_core::settings::RemoteTranscriptionProvider::GroqLive,
+                    ..
+                }
+            )))
+        && crate::local_translation::options(settings).is_some()
+        && !crate::groq::translates_live(settings)
     {
         translation_model_requirements(
             &settings.translation_model_id,
@@ -528,7 +539,7 @@ mod tests {
     }
 
     #[test]
-    fn only_local_socket_translation_requires_local_text_models() {
+    fn local_and_deepgram_live_translation_require_local_text_models() {
         let mut settings = Settings {
             model_source: ModelSource::Local,
             summarizer_backend: SummarizerBackend::OpenAICompatible,
@@ -558,5 +569,16 @@ mod tests {
             base_url: "https://api.deepgram.com".into(),
         };
         assert!(local_translation_requirements(&settings).is_empty());
+        settings.model_source = ModelSource::Remote;
+        let TranscriptionProviderConfig::Remote { provider, .. } =
+            &mut settings.transcription_config.default
+        else {
+            unreachable!();
+        };
+        *provider = RemoteTranscriptionProvider::DeepgramLive;
+        assert_eq!(
+            local_translation_requirements(&settings),
+            [settings.translation_model_id.clone(), RUNTIME_ID.into()]
+        );
     }
 }

@@ -164,7 +164,7 @@ pub fn generate_meeting_notes_with(
     let template = settings.note_template;
     let language = language::prompt_language(&settings.summary_language, transcript);
     let evidence = Evidence::new(
-        View::new(transcript, settings.microphone_is_user),
+        View::new(transcript),
         meeting.id,
         language::is_mostly_english(transcript),
     );

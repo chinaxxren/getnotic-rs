@@ -11,8 +11,6 @@ const OPENAI_COMPATIBLE: &str = "openai-compatible-api-key";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProviderSecret {
     OpenAi,
-    Deepgram,
-    Groq,
     GetNotic,
 }
 
@@ -20,8 +18,6 @@ impl ProviderSecret {
     fn account(self) -> &'static str {
         match self {
             Self::OpenAi => OPENAI_COMPATIBLE,
-            Self::Deepgram => "deepgram-api-key",
-            Self::Groq => "groq-api-key",
             Self::GetNotic => "getnotic-transcription-token",
         }
     }
@@ -47,6 +43,38 @@ pub fn save_provider_secret(provider: ProviderSecret, value: &str) -> Result<()>
             .set_password(value.trim())
             .context("saving provider secret")
     }
+}
+
+use getnotic_core::settings::RemoteTranscriptionProvider;
+
+fn live_account(provider: RemoteTranscriptionProvider, base: &str) -> Result<String> {
+    match provider {
+        RemoteTranscriptionProvider::DeepgramLive => crate::deepgram::credential_account(base),
+        RemoteTranscriptionProvider::GroqLive => crate::groq::credential_account(base),
+        _ => anyhow::bail!("Save a live transcription provider first"),
+    }
+}
+
+pub fn save_live_provider_key(
+    provider: RemoteTranscriptionProvider,
+    base: &str,
+    key: &str,
+) -> Result<()> {
+    anyhow::ensure!(!key.trim().is_empty(), "Enter your API key");
+    entry(&live_account(provider, base)?)?
+        .set_password(key.trim())
+        .context("saving live transcription API key")
+}
+
+pub(crate) fn live_provider_key(
+    provider: RemoteTranscriptionProvider,
+    base: &str,
+) -> Option<String> {
+    entry(&live_account(provider, base).ok()?)
+        .ok()?
+        .get_password()
+        .ok()
+        .filter(|key| !key.trim().is_empty())
 }
 
 fn getnotic_token_file() -> std::path::PathBuf {

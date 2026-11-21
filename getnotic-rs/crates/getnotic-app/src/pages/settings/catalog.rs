@@ -4,7 +4,7 @@
 use getnotic_core::Settings;
 use getnotic_core::settings::AppTheme;
 
-use crate::state::SettingsCategory::{self, General, Models, Privacy};
+use crate::state::SettingsCategory::{self, General, Models, Privacy, Storage};
 
 pub struct Entry {
     pub id: &'static str,
@@ -88,7 +88,7 @@ pub const ENTRIES: &[Entry] = &[
         id: "settings.transcriptionSource",
         title: "Live transcription model",
         category: Models,
-        aliases: "transcribe transcription local remote Deepgram Groq provider speech",
+        aliases: "transcribe transcription local remote Deepgram provider speech",
         value: |s| match &s.transcription_config.default {
             getnotic_core::settings::TranscriptionProviderConfig::Local { .. } => "Local".into(),
             getnotic_core::settings::TranscriptionProviderConfig::Remote { base_url, .. } => {
@@ -100,7 +100,7 @@ pub const ENTRIES: &[Entry] = &[
         id: "settings.transcriptionModel",
         title: "Transcription model",
         category: Models,
-        aliases: "transcribe transcription model whisper Deepgram Groq speech",
+        aliases: "transcribe transcription model whisper Deepgram speech",
         value: |s| match &s.transcription_config.default {
             getnotic_core::settings::TranscriptionProviderConfig::Local { model, .. }
             | getnotic_core::settings::TranscriptionProviderConfig::Remote { model, .. } => {
@@ -163,7 +163,7 @@ pub const ENTRIES: &[Entry] = &[
     Entry {
         id: "settings.modelStorage",
         title: "Model Storage",
-        category: Models,
+        category: Storage,
         aliases: "disk space remove delete unused downloaded models folder",
         value: details,
     },
@@ -219,6 +219,7 @@ fn category_key(category: SettingsCategory) -> &'static str {
     match category {
         General => "General",
         Models => "Models",
+        Storage => "Storage",
         Privacy => "Privacy & Data",
     }
 }
@@ -226,6 +227,21 @@ fn category_key(category: SettingsCategory) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_storage_search_opens_the_storage_category() {
+        for (query, locale) in [("model storage", "en"), ("模型存储空间", "zh-Hans")] {
+            assert!(
+                search_in(query, locale).iter().any(|entry| {
+                    entry.id == "settings.modelStorage" && entry.category == Storage
+                })
+            );
+        }
+        assert_eq!(
+            getnotic_i18n::translate("zh-Hans", category_key(Storage)),
+            "存储"
+        );
+    }
 
     #[test]
     fn native_names_and_localized_titles_are_searchable() {

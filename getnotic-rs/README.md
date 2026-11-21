@@ -29,6 +29,23 @@ Text notes, folders, recycle-bin entries and their UI metadata are stored in
 model; DocxXML is an internal serialization in the database, not one file per
 note. Images and crash-recovery copies remain in the library's file folders.
 
+Text notes import Markdown (`.md`, `.markdown`, `.mark`), plain text (`.txt`),
+and DocxXML (`.xml`) directly. The following formats are converted locally to
+editable notes, with a 64 MiB limit per source file:
+
+| Format | Extensions |
+| --- | --- |
+| Word | `.doc`, `.docx`, `.docm` |
+| PowerPoint | `.ppt`, `.pps`, `.pot`, `.pptx`, `.pptm`, `.ppsx`, `.ppsm` |
+| Excel | `.xls`, `.xlsx`, `.xlsm`, `.xlsb` |
+| OpenDocument | `.odt`, `.ods`, `.odp` |
+| Rich Text, EPUB, CSV | `.rtf`, `.epub`, `.csv` |
+| PDF with a text layer | `.pdf` |
+
+Conversion does not preserve the original layout or embedded images. PDFs
+with scanned pages that need OCR are rejected rather than uploaded or
+partially imported.
+
 <p>
   <img src="docs/screenshots/linux-desktop-meetings.png" width="49%" alt="GetNotic Meetings on Linux">
   <img src="docs/screenshots/windows-desktop-today.png" width="49%" alt="GetNotic on Windows">
@@ -291,12 +308,24 @@ pause/resume and stop path. The common capture mixer combines microphone and sys
 sound before streaming; the local recognizer currently labels the mixed stream as one
 unknown speaker, rather than inferring microphone/system identity from separate WAVs.
 
+The remote live option uses Deepgram Nova-3 over a secure WebSocket. In Settings
+→ Models → Live transcription model → Remote, save a Deepgram API key before
+recording. Groq is also available under Remote. It sends roughly four-second
+WAV clips during recording and publishes the results on the same local WebSocket.
+For a non-English source and English target, Groq translates the same clip into
+English; other targets use the on-device translation model. Deepgram always uses
+on-device translation. Older batch settings must be saved again. Neither service
+receives stored audio for batch transcription or retry.
+When the local batch transcriber runs, it can group voices within each track
+using the installed speaker model. Microphone input alone never identifies a voice as yours.
+
 Choose and install a local transcription model before recording. The ASR worker loads
 and pins it at session start, including pauses; it prepares language-specific recognizers
 before the first chunk. Native streaming models (currently Nemotron Streaming) keep one
 decoder stream, publish provisional `temp` updates, and commit `text` at an endpoint or
 pause/stop. Provisional and final messages keep the same utterance ID. Offline models
-(including Qwen3-ASR and Whisper) retain VAD-based 4–12 second quiet cuts; they do not
+(including Qwen3-ASR and Whisper) start checking for quiet cuts after 2 seconds and
+start decoding by 6 seconds of buffered audio; they do not
 re-decode the entire recording on every frame. The pinned sherpa runtime still uses CPU;
 this change does not enable or claim a validated GPU ASR speedup.
 
@@ -324,8 +353,8 @@ model load and the encoder cannot be interrupted mid-call. Each session holds it
 NLLB model until its worker exits, so concurrent sessions add memory use.
 
 Existing settings gain `translationModelId` without changing
-the summary provider or its model. Switching to remote WebSocket transcription adds
-no local translation dependency; its server returns the translations.
+the summary provider or its model. GetNotic's official WebSocket returns its own
+translations; the Deepgram connection uses the local translation model.
 
 On macOS 26 or later, Settings → Models offers **Apple Speech** for local real-time
 transcription on supported Macs and **Apple Translation** as a separate local

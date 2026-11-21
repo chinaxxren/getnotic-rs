@@ -32,59 +32,24 @@ pub fn prefix(source: AttributionSource) -> &'static str {
     }
 }
 
-/// `SpeakerAttribution.applyingMicrophoneDefault`: microphone track,
-/// diarization and legacy speech follow "My microphone is me".
-pub fn apply_microphone_default(
-    attribution: SpeakerAttribution,
-    microphone_is_user: bool,
-) -> SpeakerAttribution {
-    let follows = attribution.source == AttributionSource::Microphone
-        && matches!(
-            attribution.method,
-            AttributionMethod::Track | AttributionMethod::Diarization | AttributionMethod::Legacy
-        );
-    if !follows {
-        return attribution;
-    }
-    SpeakerAttribution {
-        identity: if microphone_is_user {
-            SpeakerIdentity::User
-        } else {
-            SpeakerIdentity::Unresolved
-        },
-        ..attribution
-    }
-}
-
 /// Attribution of undiarized speech on a track.
-pub fn track_attribution(
-    source: AttributionSource,
-    microphone_is_user: bool,
-) -> SpeakerAttribution {
+pub fn track_attribution(source: AttributionSource) -> SpeakerAttribution {
     let identity = if source == AttributionSource::System {
         SpeakerIdentity::Other
     } else {
         SpeakerIdentity::Unresolved
     };
-    apply_microphone_default(
-        SpeakerAttribution {
-            source,
-            identity,
-            method: AttributionMethod::Track,
-        },
-        microphone_is_user,
-    )
+    SpeakerAttribution {
+        source,
+        identity,
+        method: AttributionMethod::Track,
+    }
 }
 
 /// The timeline of a track cut at every turn boundary: one active speaker
 /// gives `prefix N` (numbered by first appearance), overlap gives
 /// `prefix unclear`, no turn keeps the track label. Equal neighbours merge.
-pub fn regions(
-    duration: f64,
-    turns: &[Turn],
-    source: AttributionSource,
-    microphone_is_user: bool,
-) -> Vec<Region> {
+pub fn regions(duration: f64, turns: &[Turn], source: AttributionSource) -> Vec<Region> {
     if !duration.is_finite() || duration <= 0.0 {
         return Vec::new();
     }
@@ -147,14 +112,11 @@ pub fn regions(
         } else {
             SpeakerIdentity::Unresolved
         };
-        let attribution = apply_microphone_default(
-            SpeakerAttribution {
-                source,
-                identity,
-                method,
-            },
-            microphone_is_user,
-        );
+        let attribution = SpeakerAttribution {
+            source,
+            identity,
+            method,
+        };
         match out.last_mut() {
             Some(last)
                 if last.speaker == speaker
@@ -223,7 +185,7 @@ mod tests {
     #[test]
     fn labels_follow_first_appearance_and_overlap_is_unclear() {
         let turns = [turn(1.0, 4.0, 7), turn(3.5, 6.0, 2), turn(6.5, 8.0, 7)];
-        let r = regions(10.0, &turns, AttributionSource::System, true);
+        let r = regions(10.0, &turns, AttributionSource::System);
         let labels: Vec<(&str, f64, f64)> = r
             .iter()
             .map(|r| (r.speaker.as_str(), r.start, r.end))
@@ -276,29 +238,28 @@ mod tests {
     }
 
     #[test]
-    fn microphone_default_applies_to_mic_turns() {
+    fn microphone_voices_get_separate_labels_without_user_identity() {
         let r = regions(
             5.0,
-            &[turn(0.0, 5.0, 0)],
+            &[turn(0.0, 2.0, 0), turn(2.0, 4.0, 1), turn(4.0, 5.0, 0)],
             AttributionSource::Microphone,
-            true,
-        );
-        assert_eq!(r.len(), 1);
-        assert_eq!(r[0].speaker, "local 1");
-        assert_eq!(r[0].attribution.identity, SpeakerIdentity::User);
-        let r = regions(
-            5.0,
-            &[turn(0.0, 5.0, 0)],
-            AttributionSource::Microphone,
-            false,
-        );
-        assert_eq!(r[0].attribution.identity, SpeakerIdentity::Unresolved);
-        assert_eq!(
-            track_attribution(AttributionSource::Microphone, true),
-            SpeakerAttribution::microphone_user()
         );
         assert_eq!(
-            track_attribution(AttributionSource::System, true),
+            r.iter()
+                .map(|region| region.speaker.as_str())
+                .collect::<Vec<_>>(),
+            ["local 1", "local 2", "local 1"]
+        );
+        assert!(
+            r.iter()
+                .all(|r| r.attribution.identity == SpeakerIdentity::Unresolved)
+        );
+        assert_eq!(
+            track_attribution(AttributionSource::Microphone).identity,
+            SpeakerIdentity::Unresolved
+        );
+        assert_eq!(
+            track_attribution(AttributionSource::System),
             SpeakerAttribution::system_other()
         );
     }

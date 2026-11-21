@@ -327,6 +327,16 @@ impl Inner {
                     use_gpu: false,
                 };
         }
+        if matches!(
+            settings.transcription_config.default,
+            getnotic_core::settings::TranscriptionProviderConfig::Remote { .. }
+        ) {
+            settings.transcription_config.default =
+                getnotic_core::settings::TranscriptionProviderConfig::Local {
+                    model: settings.transcription_model.clone(),
+                    use_gpu: true,
+                };
+        }
         let has_transcript = previous_transcript.is_some();
         let transcription_completed = library
             .job(meeting.id)?
@@ -339,87 +349,7 @@ impl Inner {
         if (job.transcribe && !transcription_completed && (has_audio || !has_transcript))
             || !has_transcript
         {
-            let remote_selected = matches!(
-                settings.transcription_config.default,
-                getnotic_core::settings::TranscriptionProviderConfig::Remote { .. }
-            );
-            let cloud_adapter =
-                crate::cloud_transcription::from_config(&settings.transcription_config);
-            let cloud_configured = cloud_adapter.is_some();
-            if remote_selected && !cloud_configured {
-                anyhow::bail!(
-                    "Remote transcription provider is configured but its API key or provider is unavailable."
-                );
-            }
-            if let Some(adapter) = cloud_adapter {
-                library.mark_job_started(meeting.id)?;
-                attempt_started = true;
-                let (path, _mixed) = remote_audio(library.audio(&meeting))?;
-                self.stage(
-                    &meeting,
-                    Stage::Transcribing,
-                    "Transcribing with cloud provider",
-                    None,
-                );
-                let result = adapter.transcribe(
-                    &path,
-                    Some(settings.transcription_language.as_str())
-                        .filter(|language| *language != "auto"),
-                )?;
-                let transcript = Transcript {
-                    engine: "cloud".into(),
-                    segments: result
-                        .segments
-                        .iter()
-                        .map(|segment| Segment {
-                            start: segment.start_ms as f64 / 1000.0,
-                            end: segment.end_ms as f64 / 1000.0,
-                            speaker: "unknown".into(),
-                            text: segment.text.clone(),
-                            confidence: segment
-                                .confidence_millis
-                                .map(|value| value as f64 / 1000.0),
-                            timing_precision: None,
-                            attribution: None,
-                        })
-                        .collect(),
-                    chunks: result
-                        .segments
-                        .iter()
-                        .enumerate()
-                        .map(|(index, segment)| ChunkMetadata {
-                            id: format!("cloud-{index}"),
-                            source: AttributionSource::Unknown,
-                            start_ms: segment.start_ms,
-                            end_ms: segment.end_ms,
-                            provider: "cloud".into(),
-                            model: match &settings.transcription_config.default {
-                                getnotic_core::settings::TranscriptionProviderConfig::Local {
-                                    model,
-                                    ..
-                                }
-                                | getnotic_core::settings::TranscriptionProviderConfig::Remote {
-                                    model,
-                                    ..
-                                } => model.clone(),
-                            },
-                            detected_language: result.detected_language.clone(),
-                            attempts: 1,
-                            last_error: None,
-                        })
-                        .collect(),
-                    ..Default::default()
-                };
-                library.save_transcript(&meeting, &transcript)?;
-                library.mark_transcription_completed(meeting.id)?;
-                library.reindex_meeting(&meeting)?;
-                self.shared.emit(EngineEvent::LibraryChanged);
-                if transcript.segments.is_empty() {
-                    return Ok(Outcome::Done);
-                }
-            }
-            let remote_config = if cloud_configured
-                || !settings.model_source.is_official()
+            let remote_config = if !settings.model_source.is_official()
                 || meeting.app_name == crate::link_download::APP_NAME
             {
                 None
@@ -512,7 +442,7 @@ impl Inner {
                 if transcript.segments.is_empty() {
                     return Ok(Outcome::Done);
                 }
-            } else if !remote_selected {
+            } else {
                 let requirements = self.models.meeting_requirements_for(&settings, false);
                 if !self.models.ensure(&requirements, job.user_initiated)? {
                     return Ok(Outcome::WaitingForModels);
@@ -533,7 +463,6 @@ impl Inner {
                     language: Some(settings.transcription_language.clone())
                         .filter(|l| l != "auto" && !l.is_empty()),
                     diarize: true,
-                    microphone_is_user: settings.microphone_is_user,
                     vocabulary_prompt: Some(settings.transcription_prompt.clone())
                         .filter(|p| !p.trim().is_empty()),
                 };

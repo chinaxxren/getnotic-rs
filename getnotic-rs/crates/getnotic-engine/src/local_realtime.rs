@@ -14,6 +14,7 @@ use anyhow::{Result, bail, ensure};
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use getnotic_core::model::{
     AttributionSource, ChunkMetadata, LocalTranslation, PendingTranslation, Segment,
+    TurnTranslation,
 };
 use getnotic_core::{Meeting, Settings, Transcript};
 use getnotic_speech::{RawSegment, StreamingUpdate};
@@ -33,6 +34,19 @@ const POLL: Duration = Duration::from_millis(20);
 type Recognize = Box<dyn FnMut(&[f32]) -> Result<Vec<RawSegment>> + Send>;
 type PrepareRecognition = Box<dyn FnOnce() -> Result<Recognizer> + Send>;
 enum Recognizer {
+    Groq {
+        client: crate::groq::Client,
+        english: bool,
+    },
+    Deepgram {
+        base: String,
+        model: String,
+        key: String,
+        stream: Option<crate::deepgram::Stream>,
+        offset: usize,
+        speaker_base: u64,
+        next_speaker_base: u64,
+    },
     Batch(Recognize),
     Streaming(Box<dyn FnMut(&[f32], bool) -> Result<Option<StreamingUpdate>> + Send>),
     #[cfg(target_os = "macos")]
@@ -131,6 +145,78 @@ pub(super) struct LocalServer {
 
 impl LocalServer {
     pub fn start(shared: Arc<Shared>, settings: &Settings, meeting: &Meeting) -> Result<Self> {
+        use getnotic_core::settings::{RemoteTranscriptionProvider, TranscriptionProviderConfig};
+        if let TranscriptionProviderConfig::Remote {
+            provider,
+            model,
+            base_url,
+        } = &settings.transcription_config.default
+        {
+            let groq = *provider == RemoteTranscriptionProvider::GroqLive;
+            if groq {
+                crate::groq::validate_settings(base_url, model)?;
+            } else {
+                ensure!(
+                    *provider == RemoteTranscriptionProvider::DeepgramLive,
+                    "Save live transcription settings to enable streaming"
+                );
+                crate::deepgram::validate_settings(base_url, model)?;
+            }
+            let key = crate::secrets::live_provider_key(*provider, base_url).ok_or_else(|| {
+                anyhow::anyhow!("Enter your live transcription API key in Settings → Models")
+            })?;
+            let english = crate::groq::translates_live(settings);
+            let options = if english {
+                None
+            } else {
+                local_translation::options(settings)
+            };
+            let translate = options.as_ref().map(|options| {
+                local_translation::prepare(shared.clone(), settings.clone(), options)
+            });
+            let meeting = meeting.clone();
+            let journal = Arc::new(Journal::new(
+                model,
+                options,
+                Some(Box::new(move |transcript| {
+                    shared.library.checkpoint_transcript(&meeting, transcript)
+                })),
+            ));
+            journal.transcript.lock().local_asr_model = None;
+            journal.transcript.lock().engine = if groq {
+                crate::groq::ENGINE
+            } else {
+                crate::deepgram::ENGINE
+            }
+            .into();
+            let base = base_url.clone();
+            let speech_model = model.clone();
+            return Self::start_prepared(
+                Box::new(move || {
+                    if groq {
+                        return Ok(Recognizer::Groq {
+                            client: crate::groq::Client::new(&base, &speech_model, key)?,
+                            english,
+                        });
+                    }
+                    Ok(Recognizer::Deepgram {
+                        base,
+                        model: speech_model,
+                        key,
+                        stream: None,
+                        offset: 0,
+                        speaker_base: 0,
+                        next_speaker_base: 0,
+                    })
+                }),
+                translate,
+                model.clone(),
+                settings.live_source_language.clone(),
+                settings.live_target_language.clone(),
+                Arc::new(AtomicBool::new(false)),
+                journal,
+            );
+        }
         let models = Models::new(shared.clone());
         ensure!(
             models
@@ -646,7 +732,7 @@ fn publish(
         start: segment.start,
         end: segment.end,
         text: segment.text.clone(),
-        speaker: "unknown".into(),
+        speaker: event["speaker"].as_str().unwrap_or("unknown").into(),
         confidence: None,
         timing_precision: None,
         attribution: None,
@@ -656,7 +742,7 @@ fn publish(
         start_ms: (segment.start * 1000.0) as u64,
         end_ms: (segment.end * 1000.0) as u64,
         source: AttributionSource::Unknown,
-        provider: "local".into(),
+        provider: event["provider"].as_str().unwrap_or("local").into(),
         model: event["model"].as_str().unwrap_or_default().into(),
         attempts: 1,
         ..Default::default()
@@ -667,7 +753,7 @@ fn publish(
             start: segment.start,
             end: segment.end,
             text: segment.text.clone(),
-            speaker: "unknown".into(),
+            speaker: event["speaker"].as_str().unwrap_or("unknown").into(),
         });
         let mut metrics = metrics.lock();
         metrics.peak_pending_translation =
@@ -698,13 +784,7 @@ fn translation_worker(
             journal.update(|transcript| {
                 local_translation::complete(transcript, &task, text.clone())
             })?;
-            emit(
-                &output,
-                json!({"type":"transcription", "text":text, "is_final":true,
-                "start_time":task.start, "end_time":task.end, "speaker":task.speaker,
-                "utterance_id":task.id, "translation_status":"translation", "language":target}),
-                &cancel,
-            )?;
+            emit_translation(&output, &task, &text, &target, &cancel)?;
         } else {
             match wake.recv_timeout(POLL) {
                 Ok(()) | Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
@@ -713,6 +793,22 @@ fn translation_worker(
         }
     }
     Ok(())
+}
+
+fn emit_translation(
+    output: &Sender<Value>,
+    task: &PendingTranslation,
+    text: &str,
+    target: &str,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    emit(
+        output,
+        json!({"type":"transcription", "text":text, "is_final":true,
+        "start_time":task.start, "end_time":task.end, "speaker":task.speaker,
+        "utterance_id":task.id, "translation_status":"translation", "language":target}),
+        cancel,
+    )
 }
 
 fn process(
@@ -752,36 +848,118 @@ fn process(
         Ok::<_, anyhow::Error>((tx, finished))
     }).transpose()?;
     let mut recognize = prepare()?;
+    let provider = match recognize {
+        Recognizer::Deepgram { .. } => "deepgram",
+        Recognizer::Groq { .. } => "groq",
+        _ => "local",
+    };
     let mut samples = Vec::new();
+    let mut groq_buffer = Vec::new();
     let mut frames = 0usize;
     let mut sequence = 1u64;
     while !cancel.load(Ordering::Relaxed) {
         let input = match audio.recv_timeout(POLL) {
             Ok(input) => Some(input),
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
-                #[cfg(target_os = "macos")]
-                if matches!(recognize, Recognizer::Apple(_)) {
+                if provider == "deepgram" {
                     None
                 } else {
+                    #[cfg(target_os = "macos")]
+                    if matches!(recognize, Recognizer::Apple(_)) {
+                        None
+                    } else {
+                        continue;
+                    }
+                    #[cfg(not(target_os = "macos"))]
                     continue;
                 }
-                #[cfg(not(target_os = "macos"))]
-                continue;
             }
             Err(_) => break,
         };
         let flush = matches!(input, Some(Input::Flush | Input::Stop));
         let stop = matches!(input, Some(Input::Stop));
-        if let Some(Input::Audio(bytes)) = input {
+        let bytes = if let Some(Input::Audio(bytes)) = input {
             metrics.lock().queued_frames -= bytes.len() / 2;
-            samples.extend(
-                bytes
-                    .chunks_exact(2)
-                    .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0),
-            );
-        }
+            if provider == "local" {
+                samples.extend(
+                    bytes
+                        .chunks_exact(2)
+                        .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0),
+                );
+            }
+            bytes
+        } else {
+            Vec::new()
+        };
         let mut updates = Vec::new();
+        let mut remote_updates = Vec::new();
+        let mut exchange = Ok(());
+        let mut groq_clip = None;
         match &mut recognize {
+            Recognizer::Groq { client, .. } => {
+                groq_buffer.extend(bytes);
+                // shortcut: fixed clips can split words; use pause-aware cuts if this affects accuracy.
+                if !groq_buffer.is_empty()
+                    && (flush || groq_buffer.len() >= 2 * crate::groq::CLIP_FRAMES)
+                {
+                    let clip = std::mem::take(&mut groq_buffer);
+                    let start = frames as f64 / RATE as f64;
+                    frames += clip.len() / 2;
+                    if clip.iter().any(|byte| *byte != 0) && !cancel.load(Ordering::Relaxed) {
+                        let started = Instant::now();
+                        let text = client.request(&clip, language, false)?;
+                        metrics.lock().decoded(started.elapsed());
+                        updates.push(StreamingUpdate {
+                            segment: RawSegment {
+                                start,
+                                end: frames as f64 / RATE as f64,
+                                text,
+                            },
+                            is_final: true,
+                        });
+                        groq_clip = Some(clip);
+                    }
+                }
+            }
+            Recognizer::Deepgram {
+                base,
+                model,
+                key,
+                stream,
+                offset,
+                speaker_base,
+                next_speaker_base,
+            } => {
+                if stream.is_none() && !bytes.is_empty() {
+                    *stream = Some(crate::deepgram::Stream::connect(
+                        base, model, language, key,
+                    )?);
+                }
+                if let Some(socket) = stream {
+                    frames += bytes.len() / 2;
+                    exchange = socket.exchange(bytes, flush, &cancel, |value| {
+                        remote_updates.extend(
+                            crate::deepgram::updates(value, *offset as f64 / RATE as f64)
+                                .into_iter()
+                                .map(|(update, speaker)| {
+                                    let speaker = speaker.map(|speaker| {
+                                        speaker.saturating_add(*speaker_base).saturating_add(1)
+                                    });
+                                    if let Some(speaker) = speaker {
+                                        *next_speaker_base = (*next_speaker_base).max(speaker);
+                                    }
+                                    (update, speaker)
+                                }),
+                        );
+                        Ok(())
+                    });
+                    if flush {
+                        *stream = None;
+                        *offset = frames;
+                        *speaker_base = *next_speaker_base;
+                    }
+                }
+            }
             #[cfg(target_os = "macos")]
             Recognizer::Apple(recognize) => {
                 let started = Instant::now();
@@ -818,21 +996,65 @@ fn process(
                 }
             }
         }
-        for StreamingUpdate {
-            mut segment,
-            is_final,
-        } in updates
+        for (
+            StreamingUpdate {
+                mut segment,
+                is_final,
+            },
+            speaker,
+        ) in updates
+            .into_iter()
+            .map(|update| (update, None))
+            .chain(remote_updates)
         {
             segment.text = getnotic_core::Transcript::display_text(&segment.text);
             if segment.text.is_empty() {
                 continue;
             }
+            let id = format!("{session}:{sequence}");
+            let speaker = speaker.map_or_else(|| "unknown".into(), |n| n.to_string());
             let event = json!({"type":"transcription", "text":if is_final { &segment.text } else { "" }, "temp":if is_final { "" } else { &segment.text }, "is_final":is_final,
-                "start_time":segment.start, "end_time":segment.end, "speaker":"unknown", "source":"mixed", "provider":"local", "model":model,
-                "language":language, "utterance_id":format!("{session}:{sequence}")});
+                "start_time":segment.start, "end_time":segment.end, "speaker":speaker, "source":"mixed", "provider":provider, "model":model,
+                "language":language, "utterance_id":id});
             publish(
                 output, &journal, &metrics, event, &segment, is_final, &cancel,
             )?;
+            if let (
+                Recognizer::Groq {
+                    client,
+                    english: true,
+                },
+                Some(clip),
+            ) = (&recognize, groq_clip.take())
+                && !cancel.load(Ordering::Relaxed)
+            {
+                let task = PendingTranslation {
+                    id,
+                    start: segment.start,
+                    end: segment.end,
+                    speaker,
+                    text: segment.text,
+                };
+                match client.request(&clip, language, true) {
+                    Ok(text) if !text.trim().is_empty() && !cancel.load(Ordering::Relaxed) => {
+                        journal.update(|transcript| {
+                            transcript.translations.push(TurnTranslation {
+                                start: task.start,
+                                speaker: task.speaker.clone(),
+                                text: text.clone(),
+                                language: "en".into(),
+                            })
+                        })?;
+                        emit_translation(output, &task, &text, "en", &cancel)?;
+                    }
+                    Err(error) => emit(
+                        output,
+                        json!({"type":"error", "error":error.to_string(), "data":{"recoverable":true}}),
+                        &cancel,
+                    )?,
+                    _ => {}
+                }
+            }
             if is_final {
                 sequence += 1;
                 if let Some((wake, _)) = &translation {
@@ -840,6 +1062,7 @@ fn process(
                 }
             }
         }
+        exchange?;
         if stop {
             if let Some((wake, finished)) = translation {
                 drop(wake);
@@ -910,23 +1133,25 @@ impl AppleRecognizer {
 }
 
 fn chunk_len(samples: &[f32], flush: bool) -> Option<usize> {
+    const MIN_FRAMES: usize = 2 * RATE;
+    const MAX_FRAMES: usize = 6 * RATE;
     if samples.is_empty() {
         return None;
     }
     if flush {
-        return Some(samples.len().min(12 * RATE));
+        return Some(samples.len().min(MAX_FRAMES));
     }
-    if samples.len() < 4 * RATE {
+    if samples.len() < MIN_FRAMES {
         return None;
     }
-    let tail = &samples[samples.len().saturating_sub(6400)..];
+    let end = samples.len().min(MAX_FRAMES);
+    let tail = &samples[end - 6400..end];
     let rms =
         |values: &[f32]| (values.iter().map(|s| s * s).sum::<f32>() / values.len() as f32).sqrt();
-    if samples.len() < 12 * RATE && rms(tail) >= (rms(samples) * 0.2).max(0.003) {
+    if samples.len() < MAX_FRAMES && rms(tail) >= (rms(&samples[..end]) * 0.2).max(0.003) {
         return None;
     }
-    let end = samples.len().min(12 * RATE);
-    let start = end.saturating_sub(24_000);
+    let start = end.saturating_sub(24_000).max(MIN_FRAMES - 3200);
     let cut = (start..=end.saturating_sub(3200))
         .step_by(800)
         .min_by(|&a, &b| rms(&samples[a..a + 3200]).total_cmp(&rms(&samples[b..b + 3200])))
@@ -989,6 +1214,183 @@ mod tests {
                 return event;
             }
         }
+    }
+
+    #[test]
+    fn groq_clips_use_the_shared_websocket_for_original_and_translation() {
+        use std::io::{BufRead, BufReader};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let fixture = std::thread::spawn(move || {
+            for (route, text) in [("transcriptions", "Hola"), ("translations", "Hello")] {
+                let (stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert!(line.starts_with(&format!("POST /openai/v1/audio/{route} ")));
+                let mut length = 0;
+                let mut authorized = false;
+                loop {
+                    line.clear();
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    let lower = line.trim().to_ascii_lowercase();
+                    if let Some(value) = lower.strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    authorized |= lower == "authorization: bearer fixture-key";
+                }
+                assert!(authorized);
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                assert!(body.windows(4).any(|bytes| bytes == b"RIFF"));
+                assert_eq!(
+                    body.windows(15).any(|bytes| bytes == b"name=\"language\""),
+                    route == "transcriptions"
+                );
+                let reply = json!({"text": text}).to_string();
+                write!(reader.get_mut(), "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+            }
+        });
+        let journal = Arc::new(Journal::new("whisper-large-v3", None, None));
+        let server = LocalServer::start_prepared(
+            Box::new(move || {
+                Ok(Recognizer::Groq {
+                    client: crate::groq::Client::fixture(address),
+                    english: true,
+                })
+            }),
+            None,
+            "whisper-large-v3".into(),
+            "es".into(),
+            "en".into(),
+            Arc::new(false.into()),
+            journal,
+        )
+        .unwrap();
+        let (tx, rx) = unbounded();
+        let client = RealtimeTranscriber::start(config(&server), 1, move |event| {
+            tx.send(event).unwrap();
+        })
+        .unwrap();
+        wait_for(&rx, |e| matches!(e, RealtimeEvent::SessionUuidReceived));
+        let frame = getnotic_audio::REALTIME_CHUNK_FRAMES;
+        let frames = crate::groq::CLIP_FRAMES.div_ceil(frame) * frame;
+        client
+            .sender()
+            .send((vec![0.1; frames], RATE as u32))
+            .unwrap();
+        let RealtimeEvent::Final(original) = wait_for(
+            &rx,
+            |e| matches!(e, RealtimeEvent::Final(data) if data.text == "Hola"),
+        ) else {
+            unreachable!()
+        };
+        let RealtimeEvent::Final(translation) = wait_for(
+            &rx,
+            |e| matches!(e, RealtimeEvent::Final(data) if data.text == "Hello"),
+        ) else {
+            unreachable!()
+        };
+        assert_eq!(translation.utterance_id, original.utterance_id);
+        assert_eq!(translation.translation_status, "translation");
+        assert!(client.stop().unwrap());
+        fixture.join().unwrap();
+        let transcript = server.finish();
+        assert_eq!(transcript.segments[0].text, "Hola");
+        assert_eq!(transcript.translations[0].text, "Hello");
+    }
+
+    #[test]
+    fn deepgram_stream_delivers_interim_final_and_local_translation() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let provider = std::thread::spawn(move || {
+            let (tcp, _) = listener.accept().unwrap();
+            tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut socket = tungstenite::accept(tcp).unwrap();
+            assert!(matches!(socket.read().unwrap(), Message::Binary(bytes) if !bytes.is_empty()));
+            let result = |is_final| {
+                json!({"type":"Results", "is_final":is_final, "start":0.0, "duration":0.12,
+                "channel":{"alternatives":[{"transcript":"你好", "words":[{"word":"你好","speaker":1}]}]}})
+            };
+            socket
+                .send(Message::Text(result(false).to_string()))
+                .unwrap();
+            loop {
+                match socket.read().unwrap() {
+                    Message::Text(text) if text.contains("CloseStream") => break,
+                    Message::Binary(_) => {}
+                    other => panic!("Unexpected provider message: {other:?}"),
+                }
+            }
+            socket
+                .send(Message::Text(result(true).to_string()))
+                .unwrap();
+            socket
+                .send(Message::Text(r#"{"type":"Metadata"}"#.into()))
+                .unwrap();
+        });
+        let journal = Arc::new(Journal::new(
+            "nova-3",
+            Some(LocalTranslation {
+                source_language: "zh".into(),
+                target_language: "en".into(),
+                vocabulary: String::new(),
+                pending: Vec::new(),
+            }),
+            None,
+        ));
+        let server = LocalServer::start_prepared(
+            Box::new(move || {
+                Ok(Recognizer::Deepgram {
+                    base: String::new(),
+                    model: "nova-3".into(),
+                    key: String::new(),
+                    stream: Some(crate::deepgram::Stream::fixture(TcpStream::connect(
+                        address,
+                    )?)),
+                    offset: 0,
+                    speaker_base: 0,
+                    next_speaker_base: 0,
+                })
+            }),
+            Some(Box::new(|_| Ok(Box::new(|_| Ok("Hello".into()))))),
+            "nova-3".into(),
+            "zh".into(),
+            "en".into(),
+            Arc::new(false.into()),
+            journal,
+        )
+        .unwrap();
+        let (tx, rx) = unbounded();
+        let client = RealtimeTranscriber::start(config(&server), 1, move |event| {
+            tx.send(event).unwrap();
+        })
+        .unwrap();
+        wait_for(&rx, |e| matches!(e, RealtimeEvent::SessionUuidReceived));
+        client
+            .sender()
+            .send((vec![0.1; 1920], RATE as u32))
+            .unwrap();
+        wait_for(
+            &rx,
+            |e| matches!(e, RealtimeEvent::Interim(data) if data.speaker == "2"),
+        );
+        assert!(client.stop().unwrap());
+        provider.join().unwrap();
+        let transcript = server.finish();
+        assert_eq!(transcript.segments[0].text, "你好");
+        assert_eq!(transcript.segments[0].speaker, "2");
+        assert_eq!(transcript.chunks[0].provider, "deepgram");
+        assert_eq!(transcript.translations[0].text, "Hello");
+        assert_eq!(transcript.translations[0].speaker, "2");
     }
 
     #[test]
@@ -1249,14 +1651,49 @@ mod tests {
     }
 
     #[test]
+    fn offline_live_pause_delivers_original_and_translation_before_stop() {
+        let server = server(Some(Box::new(|_| Ok("Hello".into()))));
+        let (tx, rx) = unbounded();
+        let client = RealtimeTranscriber::start(config(&server), 1, move |event| {
+            let _ = tx.send(event);
+        })
+        .unwrap();
+        wait_for(&rx, |event| {
+            matches!(event, RealtimeEvent::SessionUuidReceived)
+        });
+        let frame = getnotic_audio::REALTIME_CHUNK_FRAMES;
+        let mut samples = vec![0.1; 15 * frame];
+        samples.resize(20 * frame, 0.0);
+        client.sender().send((samples, RATE as u32)).unwrap();
+        let RealtimeEvent::Final(original) = wait_for(
+            &rx,
+            |event| matches!(event, RealtimeEvent::Final(result) if result.text == "你好"),
+        ) else {
+            unreachable!()
+        };
+        let RealtimeEvent::Final(translated) = wait_for(
+            &rx,
+            |event| matches!(event, RealtimeEvent::Final(result) if result.translation_status == "translation"),
+        ) else {
+            unreachable!()
+        };
+        assert_eq!(translated.text, "Hello");
+        assert_eq!(translated.utterance_id, original.utterance_id);
+        assert!(client.stop().unwrap());
+    }
+
+    #[test]
     fn chunking_waits_for_pause_caps_backlog_and_flushes_tail() {
         assert_eq!(chunk_len(&vec![0.1; RATE], false), None);
         assert_eq!(chunk_len(&vec![0.1; RATE], true), Some(RATE));
-        assert_eq!(chunk_len(&vec![0.1; 6 * RATE], false), None);
-        let mut samples = vec![0.1; 5 * RATE];
-        samples.extend(vec![0.0; RATE]);
-        assert!(chunk_len(&samples, false).is_some());
-        assert!(chunk_len(&vec![0.1; 16 * RATE], false).unwrap() <= 12 * RATE);
+        assert_eq!(chunk_len(&vec![0.1; 6 * RATE - 1], false), None);
+        let mut samples = vec![0.1; 9 * RATE / 5];
+        samples.resize(12 * RATE / 5, 0.0);
+        assert!(chunk_len(&samples, false).unwrap() >= 9 * RATE / 5);
+        let forced = chunk_len(&vec![0.1; 6 * RATE], false).unwrap();
+        assert!((9 * RATE / 2..=6 * RATE).contains(&forced));
+        assert!(chunk_len(&vec![0.1; 16 * RATE], false).unwrap() <= 6 * RATE);
+        assert_eq!(chunk_len(&vec![0.1; 7 * RATE], true), Some(6 * RATE));
         assert_eq!(chunk_len(&[], true), None);
     }
 

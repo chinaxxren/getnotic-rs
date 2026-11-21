@@ -443,7 +443,6 @@ mod tests {
         let lines = (0..240)
             .map(|index| LiveLine {
                 time: index as f64,
-                mine: true,
                 text: index.to_string(),
                 speaker: String::new(),
                 translation: String::new(),
@@ -460,7 +459,6 @@ mod tests {
     fn floating_window_height_tracks_transcript_content_with_bounds() {
         let line = LiveLine {
             time: 1.,
-            mine: true,
             text: "hello".into(),
             speaker: String::new(),
             translation: String::new(),
@@ -480,7 +478,6 @@ mod tests {
     fn floating_transcript_refreshes_older_lines_when_translation_arrives() {
         let mut previous = LiveLine {
             time: 1.,
-            mine: false,
             text: "Hello".into(),
             speaker: "1".into(),
             translation: String::new(),

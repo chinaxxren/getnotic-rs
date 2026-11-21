@@ -125,6 +125,31 @@ mod markdown_tests {
     use super::*;
 
     #[test]
+    fn automatic_microphone_attribution_does_not_identify_the_user() {
+        let mut segment = Segment {
+            start: 0.0,
+            end: 1.0,
+            speaker: "local 1".into(),
+            text: "Hello".into(),
+            confidence: None,
+            timing_precision: None,
+            attribution: Some(SpeakerAttribution::microphone_user()),
+        };
+        for method in [AttributionMethod::Track, AttributionMethod::Diarization] {
+            segment.attribution.as_mut().unwrap().method = method;
+            assert_eq!(
+                Transcript::resolved_attribution(&segment).identity,
+                SpeakerIdentity::Unresolved
+            );
+        }
+        segment.attribution.as_mut().unwrap().method = AttributionMethod::Confirmation;
+        assert_eq!(
+            Transcript::resolved_attribution(&segment).identity,
+            SpeakerIdentity::User
+        );
+    }
+
+    #[test]
     fn markdown_round_trips_display_turns_and_translation() {
         let transcript = Transcript {
             segments: vec![Segment {
@@ -134,7 +159,10 @@ mod markdown_tests {
                 text: "你好，世界。".into(),
                 confidence: None,
                 timing_precision: None,
-                attribution: Some(SpeakerAttribution::microphone_user()),
+                attribution: Some(SpeakerAttribution {
+                    method: AttributionMethod::Confirmation,
+                    ..SpeakerAttribution::microphone_user()
+                }),
             }],
             translations: vec![TurnTranslation {
                 start: 61.125,
@@ -289,8 +317,7 @@ impl Transcript {
         }
     }
 
-    /// A segment's attribution, or the legacy one implied by its label, with
-    /// the "my microphone is me" default applied (`resolvedAttribution`).
+    /// A segment's attribution without treating its audio source as identity.
     pub fn resolved_attribution(segment: &Segment) -> SpeakerAttribution {
         let mut attribution = segment.attribution.unwrap_or_else(|| {
             let is_me = Self::canonical_speaker_key(&segment.speaker) == "me";
@@ -309,6 +336,7 @@ impl Transcript {
             }
         });
         if attribution.source == AttributionSource::Microphone
+            && attribution.identity == SpeakerIdentity::User
             && matches!(
                 attribution.method,
                 AttributionMethod::Track
@@ -316,7 +344,7 @@ impl Transcript {
                     | AttributionMethod::Legacy
             )
         {
-            attribution.identity = SpeakerIdentity::User;
+            attribution.identity = SpeakerIdentity::Unresolved;
         }
         attribution
     }

@@ -415,7 +415,7 @@ mod tests {
         let t = transcript(&[("me", &long), ("them", &long), ("me", "short")]);
         let chunks = embedding_chunks(&t, None, "");
         assert_eq!(chunks.len(), 2);
-        assert!(chunks[0].1.starts_with("Me: word"));
+        assert!(chunks[0].1.starts_with("Local speaker: word"));
         assert_eq!(chunks[1].0, 20.0);
         assert!(
             chunks

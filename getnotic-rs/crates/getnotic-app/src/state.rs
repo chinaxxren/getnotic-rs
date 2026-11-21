@@ -45,6 +45,7 @@ pub enum SettingsCategory {
     #[default]
     General,
     Models,
+    Storage,
     Privacy,
 }
 
@@ -931,7 +932,12 @@ pub enum AppEvent {
     /// Store the API key for the OpenAI-compatible server in the system
     /// credential store (never in settings.json).
     SaveApiKey(String),
-    SaveProviderApiKey(getnotic_engine::secrets::ProviderSecret, String),
+    SaveLiveTranscriptionConfig {
+        provider: getnotic_core::settings::RemoteTranscriptionProvider,
+        model: String,
+        base_url: String,
+        key: String,
+    },
 }
 
 impl gpui_kit::EventEmitter<AppEvent> for AppData {}

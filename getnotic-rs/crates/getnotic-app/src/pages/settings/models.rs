@@ -127,32 +127,6 @@ pub(crate) fn set_local_speech_model(settings: &mut Settings, model: &str) {
     settings.model_source = ModelSource::Local;
 }
 
-fn set_remote_speech_provider(settings: &mut Settings, provider: RemoteTranscriptionProvider) {
-    let defaults = match provider {
-        RemoteTranscriptionProvider::Deepgram => ("https://api.deepgram.com", "nova-3"),
-        RemoteTranscriptionProvider::Groq => ("https://api.groq.com/openai/v1", "whisper-large-v3"),
-        RemoteTranscriptionProvider::Generic => ("", ""),
-    };
-    let config = match settings.remote_transcription_config.as_ref() {
-        Some(TranscriptionProviderConfig::Remote {
-            provider: current,
-            model,
-            base_url,
-        }) if *current == provider => TranscriptionProviderConfig::Remote {
-            provider,
-            model: model.clone(),
-            base_url: base_url.clone(),
-        },
-        _ => TranscriptionProviderConfig::Remote {
-            provider,
-            model: defaults.1.into(),
-            base_url: defaults.0.into(),
-        },
-    };
-    settings.remote_transcription_config = Some(config.clone());
-    settings.transcription_config.default = config;
-}
-
 fn is_remote_speech(settings: &Settings) -> bool {
     matches!(
         settings.transcription_config.default,
@@ -161,16 +135,24 @@ fn is_remote_speech(settings: &Settings) -> bool {
 }
 
 fn remote_speech_config(settings: &Settings) -> TranscriptionProviderConfig {
+    let supported = |config: &TranscriptionProviderConfig| {
+        matches!(
+            config,
+            TranscriptionProviderConfig::Remote {
+                provider: RemoteTranscriptionProvider::Deepgram
+                    | RemoteTranscriptionProvider::DeepgramLive
+                    | RemoteTranscriptionProvider::GroqLive,
+                ..
+            }
+        )
+    };
     settings
         .remote_transcription_config
         .clone()
-        .filter(|config| matches!(config, TranscriptionProviderConfig::Remote { .. }))
+        .filter(supported)
         .or_else(|| {
-            matches!(
-                settings.transcription_config.default,
-                TranscriptionProviderConfig::Remote { .. }
-            )
-            .then(|| settings.transcription_config.default.clone())
+            supported(&settings.transcription_config.default)
+                .then(|| settings.transcription_config.default.clone())
         })
         .unwrap_or_else(|| TranscriptionProviderConfig::Remote {
             provider: RemoteTranscriptionProvider::Deepgram,
@@ -179,17 +161,41 @@ fn remote_speech_config(settings: &Settings) -> TranscriptionProviderConfig {
         })
 }
 
+fn is_groq(config: &TranscriptionProviderConfig) -> bool {
+    matches!(
+        config,
+        TranscriptionProviderConfig::Remote {
+            provider: RemoteTranscriptionProvider::GroqLive,
+            ..
+        }
+    )
+}
+
 fn transcription_config_url(config: &TranscriptionProviderConfig) -> &str {
     match config {
-        TranscriptionProviderConfig::Remote { base_url, .. } => base_url,
-        TranscriptionProviderConfig::Local { .. } => "https://api.deepgram.com",
+        TranscriptionProviderConfig::Remote {
+            provider:
+                RemoteTranscriptionProvider::Deepgram
+                | RemoteTranscriptionProvider::DeepgramLive
+                | RemoteTranscriptionProvider::GroqLive,
+            base_url,
+            ..
+        } => base_url,
+        _ => "https://api.deepgram.com",
     }
 }
 
 fn transcription_config_model(config: &TranscriptionProviderConfig) -> &str {
     match config {
-        TranscriptionProviderConfig::Remote { model, .. } => model,
-        TranscriptionProviderConfig::Local { .. } => "nova-3",
+        TranscriptionProviderConfig::Remote {
+            provider:
+                RemoteTranscriptionProvider::Deepgram
+                | RemoteTranscriptionProvider::DeepgramLive
+                | RemoteTranscriptionProvider::GroqLive,
+            model,
+            ..
+        } => model,
+        _ => "nova-3",
     }
 }
 
@@ -343,7 +349,6 @@ const BUDGETS: [GenerationBudget; 4] = [
 
 /// The Models subpage and the connection form drafts.
 pub struct ModelsState {
-    local_other_collapsed: bool,
     /// The connection form shown: OpenAI-compatible, Ollama, or a plan.
     pub(super) connection: SummarizerBackend,
     /// ChatGPT and Claude plan accounts, loaded when their form shows.
@@ -355,6 +360,8 @@ pub struct ModelsState {
     ollama_model: Entity<InputState>,
     transcription_url: Entity<InputState>,
     transcription_model: Entity<InputState>,
+    transcription_key: Entity<InputState>,
+    transcription_groq: bool,
     saved: Option<SharedString>,
 }
 
@@ -371,15 +378,10 @@ impl ModelsState {
                     .default_value(value)
             })
         };
-        let (transcription_url, transcription_model) = match &settings.transcription_config.default
-        {
-            TranscriptionProviderConfig::Remote {
-                base_url, model, ..
-            } => (base_url.as_str(), model.as_str()),
-            TranscriptionProviderConfig::Local { .. } => ("https://api.deepgram.com", "nova-3"),
-        };
+        let config = remote_speech_config(settings);
+        let transcription_url = transcription_config_url(&config);
+        let transcription_model = transcription_config_model(&config);
         Self {
-            local_other_collapsed: true,
             connection: if settings.summarizer_backend != SummarizerBackend::BuiltIn {
                 settings.summarizer_backend
             } else {
@@ -422,6 +424,12 @@ impl ModelsState {
                 window,
                 cx,
             ),
+            transcription_key: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(crate::i18n::placeholder("API key", window, cx))
+                    .masked(true)
+            }),
+            transcription_groq: is_groq(&config),
             saved: None,
         }
     }
@@ -457,6 +465,11 @@ impl ModelsState {
         window: &mut Window,
         cx: &mut Context<SettingsPage>,
     ) {
+        let old_speech = remote_speech_config(old);
+        let new_speech = remote_speech_config(new);
+        if old_speech != new_speech {
+            self.transcription_groq = is_groq(&new_speech);
+        }
         if old.summarizer_backend != new.summarizer_backend
             && new.summarizer_backend != SummarizerBackend::BuiltIn
         {
@@ -486,13 +499,13 @@ impl ModelsState {
             ),
             (
                 &self.transcription_url,
-                transcription_config_url(&old.transcription_config.default).to_string(),
-                transcription_config_url(&new.transcription_config.default).to_string(),
+                transcription_config_url(&old_speech).to_string(),
+                transcription_config_url(&new_speech).to_string(),
             ),
             (
                 &self.transcription_model,
-                transcription_config_model(&old.transcription_config.default).to_string(),
-                transcription_config_model(&new.transcription_config.default).to_string(),
+                transcription_config_model(&old_speech).to_string(),
+                transcription_config_model(&new_speech).to_string(),
             ),
         ] {
             if before != after {
@@ -568,13 +581,12 @@ impl SettingsPage {
     }
 
     fn active_models(&mut self, cx: &mut Context<Self>) -> [Section; 4] {
-        let (settings, status, downloads, root) = {
+        let (settings, status, downloads) = {
             let data = self.data.read(cx);
             (
                 data.settings.clone(),
                 data.models.clone(),
                 data.downloads.clone(),
-                data.library.paths().clone(),
             )
         };
         let lb = cx.lb().clone();
@@ -786,165 +798,6 @@ impl SettingsPage {
                 ),
             );
         }
-        // Remote servers.
-        // Storage: what is downloaded, and the models the settings don't use.
-        let models_dir = root.models_dir();
-        let open_dir = models_dir.clone();
-        let library_root = root.root().to_path_buf();
-        let stored = status
-            .installed
-            .iter()
-            .filter(|id| id.as_str() != RUNTIME_ID)
-            .count();
-        let unused = unused_models(&settings, &status.installed);
-        let mut storage = Section::new(getnotic_i18n::tr("Model Storage")).row(
-            "settings.modelStorage",
-            settings_row::content_row(
-                "settings.modelStorage",
-                h_flex()
-                    .gap(px(12.))
-                    .items_center()
-                    .child(ui::icon(Ico::HardDrive, px(20.), lb.text_secondary))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(3.))
-                            .child(div().text_size(ty::BODY).text_color(lb.text).child(
-                                match stored {
-                                    0 => getnotic_i18n::tr("No models downloaded yet").to_string(),
-                                    1 => getnotic_i18n::tr("1 model on this PC").to_string(),
-                                    n => getnotic_i18n::format(
-                                        "{n} models on this PC",
-                                        &[("n", format!("{}", n))],
-                                    ),
-                                },
-                            ))
-                            .child(
-                                div()
-                                    .text_size(ty::SECONDARY)
-                                    .text_color(lb.text_secondary)
-                                    .truncate()
-                                    .child(models_dir.display().to_string()),
-                            ),
-                    )
-                    .child(
-                        Button::new("settings-open-models")
-                            .outline()
-                            .small()
-                            .label(getnotic_i18n::tr("Show in Folder"))
-                            .on_click(move |_, _, cx| {
-                                let target = if open_dir.is_dir() {
-                                    open_dir.clone()
-                                } else {
-                                    library_root.clone()
-                                };
-                                cx.open_with_system(&target);
-                            }),
-                    ),
-                self.is_focused("settings.modelStorage"),
-                cx,
-            ),
-        );
-        for runtime in &status.runtime_storage {
-            let path = runtime.path.clone();
-            let id = SharedString::from(format!("settings-runtime-storage-{}", runtime.name));
-            storage = storage.row(
-                "settings.modelStorage",
-                settings_row::content_row(
-                    id.clone(),
-                    h_flex()
-                        .gap(px(12.))
-                        .items_center()
-                        .child(div().flex_1().child(settings_row::help(
-                            format!(
-                                "llama.cpp · {} · {}",
-                                getnotic_i18n::tr(&runtime.name),
-                                size_label(runtime.bytes)
-                            ),
-                            cx,
-                        )))
-                        .child(
-                            Button::new(id)
-                                .outline()
-                                .small()
-                                .label(getnotic_i18n::tr("Show in Folder"))
-                                .on_click(move |_, _, cx| cx.open_with_system(&path)),
-                        ),
-                    false,
-                    cx,
-                ),
-            );
-        }
-        if !unused.is_empty() {
-            let total: u64 = unused.iter().map(|id| model_bytes(id, &settings)).sum();
-            let rows = unused.iter().map(|id| {
-                let data = self.data.clone();
-                let remove = id.clone();
-                h_flex()
-                    .gap(px(12.))
-                    .items_center()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .text_size(ty::BODY)
-                                    .text_color(lb.text)
-                                    .truncate()
-                                    .child(model_name(id)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(ty::SECONDARY)
-                                    .text_color(lb.text_secondary)
-                                    .child(format!(
-                                        "{} · {}",
-                                        model_purpose(id),
-                                        size_label(model_bytes(id, &settings))
-                                    )),
-                            ),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("settings-remove-{id}")))
-                            .outline()
-                            .small()
-                            .label(getnotic_i18n::tr("Remove…"))
-                            .on_click(move |_, window, cx| {
-                                confirm_remove(data.clone(), remove.clone(), window, cx)
-                            }),
-                    )
-            });
-            storage = storage.row(
-                "settings.unusedModels",
-                settings_row::content_row(
-                    "settings.unusedModels",
-                    v_flex()
-                        .gap(px(10.))
-                        .child(
-                            v_flex()
-                                .gap(px(2.))
-                                .child(
-                                    div()
-                                        .text_size(ty::BODY)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(lb.text)
-                                        .child(crate::ui::text::paragraph(getnotic_i18n::tr("Not used by your current settings"))),
-                                )
-                                .child(settings_row::help(
-                                    getnotic_i18n::format("Removing all of them frees about {0}. You can download any of them again later.", &[("0", size_label(total).to_string())]),
-                                    cx,
-                                )),
-                        )
-                        .children(rows),
-                    false,
-                    cx,
-                ),
-            );
-        }
-
         // Processing budget.
         let budget_data = self.data.clone();
         let budget_index = BUDGETS
@@ -1120,41 +973,180 @@ impl SettingsPage {
                 cx,
             )
         };
-        let page = cx.entity();
-        let collapsed = self.models.local_other_collapsed;
-        let toggle = Button::new("settings-local-model-settings-toggle")
-            .ghost()
-            .small()
-            .icon(ui::violet_icon(if collapsed {
-                Ico::ChevronRight
-            } else {
-                Ico::ChevronDown
-            }))
-            .label(getnotic_i18n::tr(if collapsed { "Expand" } else { "Hide" }))
-            .on_click(move |_, _, cx| {
-                page.update(cx, |page, cx| {
-                    page.models.local_other_collapsed = !page.models.local_other_collapsed;
-                    cx.notify();
-                })
-            });
         let mut local_settings = Section::new(getnotic_i18n::tr("Local model settings")).row(
-            "settings.local-model-settings",
-            settings_row::content_row("settings.local-model-settings", toggle, false, cx),
+            "settings.llamaBackend",
+            heading("settings-llama-backend-heading", "llama.cpp", cx),
         );
-        if !collapsed {
-            local_settings = local_settings.row(
-                "settings.llamaBackend",
-                heading("settings-llama-backend-heading", "llama.cpp", cx),
-            );
-            Self::merge_section(&mut local_settings, runtime);
-            local_settings = local_settings.row(
-                "settings.modelStorage",
-                heading("settings-model-storage-heading", "Model Storage", cx),
-            );
-            Self::merge_section(&mut local_settings, storage);
-            Self::merge_section(&mut local_settings, budget);
-        }
+        Self::merge_section(&mut local_settings, runtime);
+        Self::merge_section(&mut local_settings, budget);
         [roles, translation_role, text_role, local_settings]
+    }
+
+    pub(super) fn storage_sections(&self, cx: &mut Context<Self>) -> Vec<Section> {
+        let data = self.data.read(cx);
+        let settings = &data.settings;
+        let status = &data.models;
+        let root = data.library.paths();
+        let lb = cx.lb();
+        // Storage: what is downloaded, and the models the settings don't use.
+        let models_dir = root.models_dir();
+        let open_dir = models_dir.clone();
+        let library_root = root.root().to_path_buf();
+        let stored = status
+            .installed
+            .iter()
+            .filter(|id| id.as_str() != RUNTIME_ID)
+            .count();
+        let unused = unused_models(settings, &status.installed);
+        let mut storage = Section::new(getnotic_i18n::tr("Model Storage")).row(
+            "settings.modelStorage",
+            settings_row::content_row(
+                "settings.modelStorage",
+                h_flex()
+                    .gap(px(12.))
+                    .items_center()
+                    .child(ui::icon(Ico::HardDrive, px(20.), lb.text_secondary))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(3.))
+                            .child(div().text_size(ty::BODY).text_color(lb.text).child(
+                                match stored {
+                                    0 => getnotic_i18n::tr("No models downloaded yet").to_string(),
+                                    1 => getnotic_i18n::tr("1 model on this PC").to_string(),
+                                    n => getnotic_i18n::format(
+                                        "{n} models on this PC",
+                                        &[("n", format!("{}", n))],
+                                    ),
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .text_size(ty::SECONDARY)
+                                    .text_color(lb.text_secondary)
+                                    .truncate()
+                                    .child(models_dir.display().to_string()),
+                            ),
+                    )
+                    .child(
+                        Button::new("settings-open-models")
+                            .outline()
+                            .small()
+                            .label(getnotic_i18n::tr("Show in Folder"))
+                            .on_click(move |_, _, cx| {
+                                let target = if open_dir.is_dir() {
+                                    open_dir.clone()
+                                } else {
+                                    library_root.clone()
+                                };
+                                cx.open_with_system(&target);
+                            }),
+                    ),
+                self.is_focused("settings.modelStorage"),
+                cx,
+            ),
+        );
+        for runtime in &status.runtime_storage {
+            let path = runtime.path.clone();
+            let id = SharedString::from(format!("settings-runtime-storage-{}", runtime.name));
+            storage = storage.row(
+                "settings.modelStorage",
+                settings_row::content_row(
+                    id.clone(),
+                    h_flex()
+                        .gap(px(12.))
+                        .items_center()
+                        .child(div().flex_1().child(settings_row::help(
+                            format!(
+                                "llama.cpp · {} · {}",
+                                getnotic_i18n::tr(&runtime.name),
+                                size_label(runtime.bytes)
+                            ),
+                            cx,
+                        )))
+                        .child(
+                            Button::new(id)
+                                .outline()
+                                .small()
+                                .label(getnotic_i18n::tr("Show in Folder"))
+                                .on_click(move |_, _, cx| cx.open_with_system(&path)),
+                        ),
+                    false,
+                    cx,
+                ),
+            );
+        }
+        if !unused.is_empty() {
+            let total: u64 = unused.iter().map(|id| model_bytes(id, settings)).sum();
+            let rows = unused.iter().map(|id| {
+                let data = self.data.clone();
+                let remove = id.clone();
+                h_flex()
+                    .gap(px(12.))
+                    .items_center()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(ty::BODY)
+                                    .text_color(lb.text)
+                                    .truncate()
+                                    .child(model_name(id)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(ty::SECONDARY)
+                                    .text_color(lb.text_secondary)
+                                    .child(format!(
+                                        "{} · {}",
+                                        model_purpose(id),
+                                        size_label(model_bytes(id, settings))
+                                    )),
+                            ),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("settings-remove-{id}")))
+                            .outline()
+                            .small()
+                            .label(getnotic_i18n::tr("Remove…"))
+                            .on_click(move |_, window, cx| {
+                                confirm_remove(data.clone(), remove.clone(), window, cx)
+                            }),
+                    )
+            });
+            storage = storage.row(
+                "settings.unusedModels",
+                settings_row::content_row(
+                    "settings.unusedModels",
+                    v_flex()
+                        .gap(px(10.))
+                        .child(
+                            v_flex()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_size(ty::BODY)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(lb.text)
+                                        .child(crate::ui::text::paragraph(getnotic_i18n::tr("Not used by your current settings"))),
+                                )
+                                .child(settings_row::help(
+                                    getnotic_i18n::format("Removing all of them frees about {0}. You can download any of them again later.", &[("0", size_label(total).to_string())]),
+                                    cx,
+                                )),
+                        )
+                        .children(rows),
+                    false,
+                    cx,
+                ),
+            );
+        }
+
+        vec![storage]
     }
 
     fn role_row(&self, row: RoleRow, choices: RoleChoices, cx: &mut Context<Self>) -> AnyElement {
@@ -1465,11 +1457,8 @@ impl SettingsPage {
                 .child(Input::new(input))
         };
         let mut form = v_flex().w_full().gap(px(14.)).child(tabs);
-        let transcription_data = self.data.clone();
-        let transcription_provider = match &settings.transcription_config.default {
-            TranscriptionProviderConfig::Remote { provider, .. } => *provider,
-            _ => RemoteTranscriptionProvider::Generic,
-        };
+        let speech_page = page.clone();
+        let groq = self.models.transcription_groq;
         let transcription = Section::new(getnotic_i18n::tr("Live transcription model")).row(
             "settings.remoteTranscription",
             settings_row::content_row(
@@ -1477,26 +1466,40 @@ impl SettingsPage {
                 v_flex()
                     .gap(px(8.))
                     .child(settings_row::segmented(
-                        "settings-remote-transcription-provider",
+                        "settings-live-provider",
                         &["Deepgram", "Groq"],
-                        match transcription_provider {
-                            RemoteTranscriptionProvider::Deepgram => 0,
-                            RemoteTranscriptionProvider::Groq => 1,
-                            RemoteTranscriptionProvider::Generic => 0,
-                        },
-                        move |index, _, cx| {
-                            let provider = if index == 0 {
-                                RemoteTranscriptionProvider::Deepgram
-                            } else {
-                                RemoteTranscriptionProvider::Groq
-                            };
-                            transcription_data.update(cx, |data, cx| {
-                                data.update_settings(
-                                    |s| {
-                                        set_remote_speech_provider(s, provider);
-                                    },
-                                    cx,
-                                )
+                        usize::from(groq),
+                        move |index, window, cx| {
+                            speech_page.update(cx, |page, cx| {
+                                let groq = index == 1;
+                                if page.models.transcription_groq == groq {
+                                    return;
+                                }
+                                page.models.transcription_groq = groq;
+                                let config = remote_speech_config(&page.data.read(cx).settings);
+                                let (url, model) = if is_groq(&config) == groq {
+                                    (
+                                        transcription_config_url(&config),
+                                        transcription_config_model(&config),
+                                    )
+                                } else if groq {
+                                    (
+                                        getnotic_engine::groq::BASE_URL,
+                                        getnotic_engine::groq::MODEL,
+                                    )
+                                } else {
+                                    ("https://api.deepgram.com", "nova-3")
+                                };
+                                page.models
+                                    .transcription_url
+                                    .update(cx, |input, cx| input.set_value(url, window, cx));
+                                page.models
+                                    .transcription_model
+                                    .update(cx, |input, cx| input.set_value(model, window, cx));
+                                page.models
+                                    .transcription_key
+                                    .update(cx, |input, cx| input.set_value("", window, cx));
+                                cx.notify();
                             });
                         },
                         cx,
@@ -1519,13 +1522,13 @@ impl SettingsPage {
                         h_flex()
                             .gap(px(8.))
                             .child(
-                                div()
-                                    .flex_1()
-                                    .child(Input::new(&self.models.api_key).mask_toggle()),
+                                div().flex_1().child(
+                                    Input::new(&self.models.transcription_key).mask_toggle(),
+                                ),
                             )
                             .child({
                                 let key_data = self.data.clone();
-                                let key_input = self.models.api_key.clone();
+                                let key_input = self.models.transcription_key.clone();
                                 let transcription_url = self.models.transcription_url.clone();
                                 let transcription_model = self.models.transcription_model.clone();
                                 Button::new("settings-save-transcription")
@@ -1535,37 +1538,47 @@ impl SettingsPage {
                                     .on_click(move |_, window, cx| {
                                         let key = key_input.read(cx).value().trim().to_string();
                                         if key.is_empty() {
+                                            key_data.update(cx, |data, cx| {
+                                                data.show_error(
+                                                    getnotic_i18n::tr("Enter your API key."),
+                                                    cx,
+                                                )
+                                            });
                                             return;
                                         }
-                                        let provider = match transcription_provider {
-                                            RemoteTranscriptionProvider::Deepgram => {
-                                                getnotic_engine::secrets::ProviderSecret::Deepgram
-                                            }
-                                            RemoteTranscriptionProvider::Groq => {
-                                                getnotic_engine::secrets::ProviderSecret::Groq
-                                            }
-                                            RemoteTranscriptionProvider::Generic => return,
-                                        };
                                         let base_url =
                                             transcription_url.read(cx).value().trim().to_string();
                                         let model =
                                             transcription_model.read(cx).value().trim().to_string();
+                                        let (provider, validation) = if groq {
+                                            (
+                                                RemoteTranscriptionProvider::GroqLive,
+                                                getnotic_engine::groq::validate_settings(
+                                                    &base_url, &model,
+                                                ),
+                                            )
+                                        } else {
+                                            (
+                                                RemoteTranscriptionProvider::DeepgramLive,
+                                                getnotic_engine::deepgram::validate_settings(
+                                                    &base_url, &model,
+                                                ),
+                                            )
+                                        };
+                                        if let Err(error) = validation {
+                                            key_data.update(cx, |data, cx| {
+                                                data.show_error(error.to_string(), cx)
+                                            });
+                                            return;
+                                        }
                                         key_data.update(cx, |data, cx| {
-                                            data.update_settings(
-                                                |s| {
-                                                    let config =
-                                                        TranscriptionProviderConfig::Remote {
-                                                            provider: transcription_provider,
-                                                            model,
-                                                            base_url,
-                                                        };
-                                                    s.transcription_config.default = config.clone();
-                                                    s.remote_transcription_config = Some(config);
-                                                },
-                                                cx,
-                                            );
                                             data.request(
-                                                AppEvent::SaveProviderApiKey(provider, key),
+                                                AppEvent::SaveLiveTranscriptionConfig {
+                                                    provider,
+                                                    model,
+                                                    base_url,
+                                                    key,
+                                                },
                                                 cx,
                                             );
                                         });

@@ -27,9 +27,10 @@ use crate::state::{AppData, SettingsCategory};
 use crate::theme::{LbThemeExt as _, metric, ty};
 use crate::ui::{self, Ico, settings_row};
 
-pub const CATEGORIES: [SettingsCategory; 3] = [
+pub const CATEGORIES: [SettingsCategory; 4] = [
     SettingsCategory::General,
     SettingsCategory::Models,
+    SettingsCategory::Storage,
     SettingsCategory::Privacy,
 ];
 
@@ -37,6 +38,7 @@ fn category_icon(category: SettingsCategory) -> Ico {
     match category {
         SettingsCategory::General => Ico::Settings,
         SettingsCategory::Models => Ico::Package,
+        SettingsCategory::Storage => Ico::HardDrive,
         SettingsCategory::Privacy => Ico::Lock,
     }
 }
@@ -47,6 +49,7 @@ fn category_subtitle(category: SettingsCategory) -> &'static str {
         SettingsCategory::Models => {
             getnotic_i18n::tr("Choose models for transcription, thinking, and search.")
         }
+        SettingsCategory::Storage => "",
         SettingsCategory::Privacy => {
             getnotic_i18n::tr("Control retention, exclusions, and remote processing.")
         }
@@ -336,6 +339,7 @@ impl SettingsPage {
         match category {
             SettingsCategory::General => self.general_sections(cx),
             SettingsCategory::Models => self.models_sections(window, cx),
+            SettingsCategory::Storage => self.storage_sections(cx),
             SettingsCategory::Privacy => self.privacy_sections(cx),
         }
     }
@@ -639,12 +643,14 @@ impl Render for SettingsPage {
                                         .text_color(lb.text)
                                         .child(title),
                                 )
-                                .child(
-                                    div()
-                                        .text_size(ty::SECONDARY)
-                                        .text_color(lb.text_secondary)
-                                        .child(subtitle),
-                                ),
+                                .when(!subtitle.is_empty(), |header| {
+                                    header.child(
+                                        div()
+                                            .text_size(ty::SECONDARY)
+                                            .text_color(lb.text_secondary)
+                                            .child(subtitle),
+                                    )
+                                }),
                         ),
                     )
                     .child(div().flex_1().min_h_0().child(body)),

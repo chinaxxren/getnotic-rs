@@ -8,9 +8,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use getnotic_core::Transcript;
-use getnotic_core::model::{
-    AttributionMethod, AttributionSource, SpeakerAttribution, SpeakerIdentity,
-};
+use getnotic_core::model::{AttributionMethod, SpeakerAttribution, SpeakerIdentity};
 
 static CONTROL_TOKEN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"<\|[^>]*\|>").expect("valid regex"));
@@ -30,40 +28,6 @@ pub fn normalized_text(raw: &str) -> String {
 /// `Transcript.defaultSpeakerName(for:)`.
 pub fn default_speaker_name(speaker: &str) -> String {
     Transcript::default_speaker_name(speaker)
-}
-
-/// `SpeakerAttribution.legacy(speaker:).applyingMicrophoneDefault`.
-pub fn resolved_attribution(
-    segment: &getnotic_core::model::Segment,
-    microphone_is_user: bool,
-) -> SpeakerAttribution {
-    let key = Transcript::canonical_speaker_key(&segment.speaker);
-    let mut attribution = segment.attribution.unwrap_or(SpeakerAttribution {
-        source: if key == "me" {
-            AttributionSource::Microphone
-        } else {
-            AttributionSource::Unknown
-        },
-        identity: if key == "me" {
-            SpeakerIdentity::Unresolved
-        } else {
-            SpeakerIdentity::Other
-        },
-        method: AttributionMethod::Legacy,
-    });
-    if attribution.source == AttributionSource::Microphone
-        && matches!(
-            attribution.method,
-            AttributionMethod::Track | AttributionMethod::Diarization | AttributionMethod::Legacy
-        )
-    {
-        attribution.identity = if microphone_is_user {
-            SpeakerIdentity::User
-        } else {
-            SpeakerIdentity::Unresolved
-        };
-    }
-    attribution
 }
 
 pub fn identity_label(identity: SpeakerIdentity) -> &'static str {
@@ -109,7 +73,7 @@ pub struct View<'a> {
 }
 
 impl<'a> View<'a> {
-    pub fn new(transcript: &'a Transcript, microphone_is_user: bool) -> Self {
+    pub fn new(transcript: &'a Transcript) -> Self {
         let texts: Vec<String> = transcript
             .segments
             .iter()
@@ -118,7 +82,7 @@ impl<'a> View<'a> {
         let attributions: Vec<SpeakerAttribution> = transcript
             .segments
             .iter()
-            .map(|s| resolved_attribution(s, microphone_is_user))
+            .map(Transcript::resolved_attribution)
             .collect();
         let keys: Vec<String> = transcript
             .segments
@@ -271,7 +235,7 @@ pub fn evidence_revision(transcript: &Transcript) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use getnotic_core::model::Segment;
+    use getnotic_core::model::{AttributionSource, Segment};
 
     fn segment(speaker: &str, text: &str, attribution: Option<SpeakerAttribution>) -> Segment {
         Segment {
@@ -287,9 +251,13 @@ mod tests {
 
     #[test]
     fn legacy_rows_resolve_like_macos() {
-        let transcript = Transcript {
+        let mut transcript = Transcript {
             segments: vec![
-                segment("me", "Hello <|en|> there", None),
+                segment(
+                    "me",
+                    "Hello <|en|> there",
+                    Some(crate::notes::tests::confirmed_user()),
+                ),
                 segment("them", "...", None),
                 segment("them 2", "Sure", None),
                 segment(
@@ -304,7 +272,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let view = View::new(&transcript, true);
+        let view = View::new(&transcript);
         assert_eq!(view.texts[0], "Hello there");
         assert_eq!(view.texts[1], "");
         assert_eq!(view.roster["me"].name, "Me");
@@ -319,7 +287,8 @@ mod tests {
         assert_eq!(view.roster["me"].label(), "You");
         assert_eq!(view.index_of("s2"), Some(1));
         assert_eq!(view.index_of("s9"), None);
-        let unclear = View::new(&transcript, false);
+        transcript.segments[0].attribution = Some(SpeakerAttribution::microphone_user());
+        let unclear = View::new(&transcript);
         assert_eq!(unclear.roster["me"].identity, SpeakerIdentity::Unresolved);
         assert_eq!(unclear.roster["me"].name, "Local speaker");
     }
@@ -330,7 +299,7 @@ mod tests {
             segments: vec![segment("unknown", "你好", None)],
             ..Default::default()
         };
-        let view = View::new(&transcript, false);
+        let view = View::new(&transcript);
         assert_eq!(
             view.roster["unknown"].name,
             getnotic_i18n::format("Speaker {n}", &[("n", "1".into())])

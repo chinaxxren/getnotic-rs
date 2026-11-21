@@ -4,7 +4,8 @@
 //! reports back through [`EngineEvent`]s. Nothing here touches the UI.
 
 mod ask;
-pub mod cloud_transcription;
+pub mod deepgram;
+pub mod groq;
 pub mod events;
 mod indexing;
 pub mod library_ops;

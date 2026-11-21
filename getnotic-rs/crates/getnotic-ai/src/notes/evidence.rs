@@ -918,7 +918,7 @@ mod tests {
                     text: text.to_string(),
                     confidence: None,
                     timing_precision: None,
-                    attribution: None,
+                    attribution: (*speaker == "me").then(crate::notes::tests::confirmed_user),
                 })
                 .collect(),
             engine: "test".into(),
@@ -929,7 +929,7 @@ mod tests {
     #[test]
     fn units_roster_and_prompt_follow_macos() {
         let transcript = northwind();
-        let evidence = Evidence::new(View::new(&transcript, true), Uuid::nil(), true);
+        let evidence = Evidence::new(View::new(&transcript), Uuid::nil(), true);
         assert_eq!(
             evidence.roster_json,
             r#"[{"id":"p1","identity":"user","name":"Me","speaker_id":"me"},{"id":"p2","identity":"other","name":"Them","speaker_id":"them"}]"#
@@ -957,7 +957,7 @@ mod tests {
     #[test]
     fn validation_accepts_grounded_records_and_rejects_the_rest() {
         let transcript = northwind();
-        let evidence = Evidence::new(View::new(&transcript, true), Uuid::nil(), true);
+        let evidence = Evidence::new(View::new(&transcript), Uuid::nil(), true);
         let output = json!({
             "notes": [
                 {"section": "TL;DR", "text": "SSO is the blocker for a company-wide rollout.", "source": "s1"},

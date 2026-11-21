@@ -26,7 +26,7 @@ chrono.workspace = true
 uuid.workspace = true
 serde_json.workspace = true
 serde.workspace = true
-tungstenite = "0.24"
+tungstenite = { version = "0.24", features = ["native-tls"] }
 httparse = "1.10"
 ureq.workspace = true
 futures-executor = "0.3"

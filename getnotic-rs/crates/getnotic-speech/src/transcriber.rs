@@ -47,8 +47,6 @@ pub struct TranscribeOptions {
     pub language: Option<String>,
     /// Separate speakers within each track.
     pub diarize: bool,
-    /// "My microphone is me" (`microphoneIsUser`).
-    pub microphone_is_user: bool,
     /// Names and terms to spell correctly (prompt-capable models only).
     pub vocabulary_prompt: Option<String>,
 }
@@ -58,7 +56,6 @@ impl Default for TranscribeOptions {
         Self {
             language: None,
             diarize: false,
-            microphone_is_user: true,
             vocabulary_prompt: None,
         }
     }
@@ -433,12 +430,7 @@ impl Transcriber {
                         started.elapsed().as_secs_f64()
                     );
                     if !turns.is_empty() {
-                        track_regions = Some(regions(
-                            duration,
-                            &turns,
-                            source,
-                            options.microphone_is_user,
-                        ));
+                        track_regions = Some(regions(duration, &turns, source));
                     }
                 }
                 Err(error) => log::warn!(
@@ -472,7 +464,7 @@ impl Transcriber {
             plan.regions.as_deref(),
             max_span_seconds(self.asr.family()),
         );
-        let fallback = track_attribution(plan.source, options.microphone_is_user);
+        let fallback = track_attribution(plan.source);
         let label = crate::attribution::prefix(plan.source);
         let echo = if self.model.supports_prompt {
             PromptEcho::new(options.vocabulary_prompt.as_deref())

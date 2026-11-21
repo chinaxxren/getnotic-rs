@@ -31,6 +31,22 @@ pub(crate) enum Load<T> {
     Failed(String),
 }
 
+impl From<SummaryState> for Load<String> {
+    fn from(summary: SummaryState) -> Self {
+        match summary {
+            SummaryState::Ready(markdown) if !markdown.trim().is_empty() => Self::Ready(markdown),
+            SummaryState::Ready(_) | SummaryState::None => Self::Empty,
+            SummaryState::QuotaExhausted => {
+                Self::Failed(getnotic_i18n::tr("Summary quota exhausted.").into())
+            }
+            SummaryState::TranscriptTooShort => Self::Failed(
+                getnotic_i18n::tr("The transcript is too short to generate a summary.").into(),
+            ),
+            SummaryState::Failed(message) => Self::Failed(message),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Official {
     pub meeting: Option<Uuid>,
@@ -203,12 +219,7 @@ impl MeetingsPage {
                 if this.official.meeting != Some(local) {
                     return;
                 }
-                this.official.summary = match summary {
-                    SummaryState::Ready(markdown) if markdown.trim().is_empty() => Load::Empty,
-                    SummaryState::Ready(markdown) => Load::Ready(markdown),
-                    SummaryState::None => Load::Empty,
-                    SummaryState::Failed(message) => Load::Failed(message),
-                };
+                this.official.summary = summary.into();
                 if !has_summary {
                     this.official.mindmap = Load::Empty;
                 }

@@ -2046,7 +2046,7 @@ mod tests {
                     text: text.to_string(),
                     confidence: None,
                     timing_precision: None,
-                    attribution: None,
+                    attribution: (*speaker == "me").then(crate::notes::tests::confirmed_user),
                 })
                 .collect(),
             ..Default::default()
@@ -2065,7 +2065,7 @@ mod tests {
                 "SSO is on the Q3 roadmap. I'll send you the security overview this week.",
             ),
         ]);
-        let view = View::new(&transcript, true);
+        let view = View::new(&transcript);
         let texts = view.texts.clone();
         let ownership = Ownership {
             view: &view,
@@ -2107,7 +2107,7 @@ mod tests {
             "me",
             "I'll prepare the policy, and you will send the measurements.",
         )]);
-        let view = View::new(&transcript, true);
+        let view = View::new(&transcript);
         let texts = view.texts.clone();
         let ownership = Ownership {
             view: &view,
@@ -2145,7 +2145,7 @@ mod tests {
             ("them", "Could you send the draft by Friday?"),
             ("me", "Yeah, I can do that."),
         ]);
-        let view = View::new(&transcript, true);
+        let view = View::new(&transcript);
         let texts = view.texts.clone();
         let ownership = Ownership {
             view: &view,

@@ -363,7 +363,7 @@ fn stop_via_http(config: &GetNoticConfig) -> Result<()> {
     let (endpoint, session_uuid) = http_stop_request(config)?;
     log::info!("realtime transcriber: calling HTTP stop with session UUID");
     let mut builder =
-        ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(10)));
+        ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(15)));
     if getnotic_core::access::is_loopback_url(&endpoint) {
         builder = builder.proxy(None);
     }

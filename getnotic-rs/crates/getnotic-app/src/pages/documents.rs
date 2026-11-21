@@ -7,7 +7,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use chrono::Datelike as _;
-use getnotic_document_core::store::{Entry, Folder, Store, TRASH_DAYS, TrashEntry};
+use getnotic_document_core::model::{Align, BlockKind, Document};
+use getnotic_document_core::store::{Entry, Folder, Meta, Store, TRASH_DAYS, TrashEntry};
+use getnotic_document_core::time::now;
 use getnotic_document_editor::{Editor, EditorEvent};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -37,6 +39,7 @@ pub struct DocumentsPage {
     show_trash: bool,
     editing: bool,
     selected: Option<String>,
+    draft: Option<Meta>,
     editor: Option<Entity<Editor>>,
     editor_subscription: Option<Subscription>,
     rename: Option<(String, Entity<InputState>)>,
@@ -110,6 +113,7 @@ impl DocumentsPage {
             show_trash: false,
             editing: false,
             selected: None,
+            draft: None,
             editor: None,
             editor_subscription: None,
             rename: None,
@@ -184,6 +188,9 @@ impl DocumentsPage {
     }
 
     pub(crate) fn set_filter(&mut self, filter: DocumentFilter, cx: &mut Context<Self>) {
+        if self.draft.is_some() && !self.save_before_window_close(cx) {
+            return;
+        }
         self.filter = filter;
         self.reset_view(cx);
     }
@@ -195,10 +202,17 @@ impl DocumentsPage {
     fn reset_view(&mut self, cx: &mut Context<Self>) {
         self.show_trash = false;
         self.editing = false;
-        self.selected = None;
-        self.editor = None;
+        self.clear_editor();
         self.reload();
         cx.notify();
+    }
+
+    fn clear_editor(&mut self) {
+        self.save_generation = self.save_generation.wrapping_add(1);
+        self.selected = None;
+        self.editor = None;
+        self.editor_subscription = None;
+        self.draft = None;
     }
 
     pub(crate) fn create_folder_dialog(page: Entity<Self>, window: &mut Window, cx: &mut App) {
@@ -331,11 +345,11 @@ impl DocumentsPage {
         });
     }
 
-    fn update_meta(
-        &mut self,
-        update: impl FnOnce(&mut getnotic_document_core::store::Meta),
-        cx: &mut Context<Self>,
-    ) {
+    fn update_meta(&mut self, update: impl FnOnce(&mut Meta), cx: &mut Context<Self>) {
+        if let Some(draft) = &mut self.draft {
+            update(draft);
+            return;
+        }
         let (Some(id), Some(store)) = (self.selected.clone(), self.store.clone()) else {
             return;
         };
@@ -427,13 +441,35 @@ impl DocumentsPage {
         }
     }
 
-    fn save_selected(&mut self, cx: &mut App) -> anyhow::Result<()> {
+    fn save_selected(&mut self, cx: &mut Context<Self>) -> anyhow::Result<()> {
         let (Some(id), Some(editor), Some(store)) = (&self.selected, &self.editor, &self.store)
         else {
             return Ok(());
         };
-        store.borrow_mut().save(id, &editor.read(cx).core.doc)?;
         self.save_generation = self.save_generation.wrapping_add(1);
+        let doc = &editor.read(cx).core.doc;
+        if let Some(meta) = &self.draft {
+            // Inline objects use non-whitespace markers; keep them and non-text blocks.
+            if doc.title.text.trim().is_empty()
+                && doc.icon.is_none()
+                && doc.cover.is_none()
+                && doc.blocks.iter().all(|block| {
+                    block.kind == BlockKind::Text
+                        && block.text.text.trim().is_empty()
+                        && block.children.is_empty()
+                        && block.align == Align::Left
+                        && block.bg.is_none()
+                })
+            {
+                return Ok(());
+            }
+            store.borrow_mut().save_draft(id, doc, meta.clone())?;
+            self.draft = None;
+            self.reload();
+            self.sync_links(cx);
+        } else {
+            store.borrow_mut().save(id, doc)?;
+        }
         self.save_error = None;
         self.data
             .update(cx, |data, cx| data.mark_library_changed(cx));
@@ -587,6 +623,23 @@ impl DocumentsPage {
             }
             (_, None) => return,
         };
+        if let Some(meta) = store.borrow_mut().touch(&id)
+            && let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id)
+        {
+            entry.meta = meta;
+        }
+        self.draft = None;
+        self.open_editor(id, doc, meta, window, cx);
+    }
+
+    fn open_editor(
+        &mut self,
+        id: String,
+        doc: Document,
+        meta: Meta,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(doc, meta.modified, meta.width, window, cx);
             editor.cat_pinned = !meta.catalogue_closed;
@@ -595,52 +648,31 @@ impl DocumentsPage {
             editor.set_read_only(meta.reading, cx);
             editor
         });
-        let store = store.clone();
-        let id_for_events = id.clone();
-        let subscription_store = store.clone();
-        self.editor_subscription = Some(cx.subscribe_in(&editor, window, move |page, editor, event: &EditorEvent, window, cx| {
-            match event {
+        self.editor_subscription = Some(cx.subscribe_in(
+            &editor,
+            window,
+            move |page, editor, event: &EditorEvent, window, cx| match event {
                 EditorEvent::Changed => {
                     page.save_generation = page.save_generation.wrapping_add(1);
                     let generation = page.save_generation;
-                    let store = subscription_store.clone();
-                    let id = id_for_events.clone();
-                    let editor = editor.clone();
                     cx.spawn(async move |this, cx| {
                         smol::Timer::after(std::time::Duration::from_millis(600)).await;
                         let _ = this.update(cx, |page, cx| {
                             if page.save_generation != generation {
                                 return;
                             }
-                            let document = editor.read(cx).core.doc.clone();
-                            if let Err(err) = store.borrow_mut().save(&id, &document) {
-                                page.save_error = Some(getnotic_i18n::format("Could not save document: {0}. Use Command/Ctrl+S to retry.", &[("0", format!("{err:#}"))]).into());
-                            } else {
-                                page.save_error = None;
-                                page.reload();
-                                page.sync_links(cx);
-                                page.data.update(cx, |data, cx| data.mark_library_changed(cx));
-                                cx.notify();
-                            }
+                            page.save_editor_event(cx);
                         });
-                    }).detach();
+                    })
+                    .detach();
                 }
                 EditorEvent::Save => {
-                    page.save_generation = page.save_generation.wrapping_add(1);
-                    let document = editor.read(cx).core.doc.clone();
-                    if let Err(err) = subscription_store.borrow_mut().save(&id_for_events, &document) {
-                        page.save_error = Some(getnotic_i18n::format("Could not save document: {0}. Use Command/Ctrl+S to retry.", &[("0", format!("{err:#}"))]).into());
-                    } else {
-                        page.save_error = None;
-                        page.reload();
-                        page.sync_links(cx);
-                        page.data.update(cx, |data, cx| data.mark_library_changed(cx));
-                        cx.notify();
-                    }
+                    page.save_editor_event(cx);
                 }
                 EditorEvent::Search(query) => {
                     page.query = query.clone();
-                    page.search.update(cx, |search, cx| search.set_value(query, window, cx));
+                    page.search
+                        .update(cx, |search, cx| search.set_value(query, window, cx));
                     cx.notify();
                 }
                 EditorEvent::OpenDoc(target) => page.open(target.clone(), window, cx),
@@ -661,13 +693,9 @@ impl DocumentsPage {
                 EditorEvent::Info(info) => page.update_meta(|meta| meta.info = *info, cx),
                 EditorEvent::HideRefs => page.update_meta(|meta| meta.refs_hidden = true, cx),
                 EditorEvent::Toast => {}
-            }
-        }));
-        if let Some(meta) = store.borrow_mut().touch(&id)
-            && let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id)
-        {
-            entry.meta = meta;
-        }
+            },
+        ));
+        self.save_generation = self.save_generation.wrapping_add(1);
         self.selected = Some(id);
         self.editing = true;
         self.floating_title_visible = true;
@@ -675,6 +703,14 @@ impl DocumentsPage {
         self.reload();
         self.sync_links(cx);
         cx.notify();
+    }
+
+    fn save_editor_event(&mut self, cx: &mut Context<Self>) {
+        if self.save_before_window_close(cx) {
+            self.reload();
+            self.sync_links(cx);
+            cx.notify();
+        }
     }
 
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -692,45 +728,29 @@ impl DocumentsPage {
             cx.notify();
             return;
         }
-        let Some(store) = self.store.as_ref() else {
+        if self.store.is_none() {
             return;
-        };
+        }
         let target_folder = match &self.filter {
             DocumentFilter::Folder(id) => Some(id.clone()),
             DocumentFilter::Unfiled => None,
         };
-        let created = store.borrow_mut().create();
-        match created {
-            Ok((id, _)) => {
-                if let Some(folder_id) = target_folder
-                    && let Err(err) = store
-                        .borrow_mut()
-                        .update_meta(&id, |meta| meta.folder_id = Some(folder_id))
-                {
-                    self.error = Some(
-                        getnotic_i18n::format(
-                            "Could not move document to folder: {0}",
-                            &[("0", format!("{err:#}"))],
-                        )
-                        .into(),
-                    );
-                }
-                self.reload();
-                self.data
-                    .update(cx, |data, cx| data.mark_library_changed(cx));
-                self.open(id, window, cx);
-            }
-            Err(err) => {
-                self.error = Some(
-                    getnotic_i18n::format(
-                        "Could not create document: {0}",
-                        &[("0", format!("{err:#}"))],
-                    )
-                    .into(),
-                );
-                cx.notify();
-            }
-        }
+        let timestamp = now();
+        let meta = Meta {
+            created: timestamp,
+            modified: timestamp,
+            opened: timestamp,
+            folder_id: target_folder,
+            ..Default::default()
+        };
+        self.draft = Some(meta.clone());
+        self.open_editor(
+            uuid::Uuid::new_v4().to_string(),
+            Document::default(),
+            meta,
+            window,
+            cx,
+        );
     }
 
     fn confirm_delete(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -807,10 +827,8 @@ impl DocumentsPage {
             );
         } else {
             if self.selected.as_deref() == Some(&id) {
-                self.selected = None;
                 self.editing = false;
-                self.editor = None;
-                self.editor_subscription = None;
+                self.clear_editor();
             }
             self.reload();
             self.sync_links(cx);
@@ -948,8 +966,7 @@ impl DocumentsPage {
         self.reload_trash();
         self.show_trash = true;
         self.editing = false;
-        self.selected = None;
-        self.editor = None;
+        self.clear_editor();
         cx.notify();
     }
 
@@ -967,6 +984,9 @@ impl DocumentsPage {
         if !page.update(cx, |page, cx| {
             if !page.save_before_window_close(cx) {
                 return false;
+            }
+            if page.draft.is_some() {
+                page.clear_editor();
             }
             if !return_to_ask {
                 page.editing = false;
@@ -1011,6 +1031,9 @@ impl DocumentsPage {
         self.editing = false;
         self.show_trash = false;
         self.save_error = None;
+        if self.draft.is_some() {
+            self.clear_editor();
+        }
         cx.notify();
     }
 
@@ -1150,6 +1173,94 @@ impl DocumentsPage {
     }
 
     fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.store.is_none() {
+            return;
+        }
+        let page = cx.entity();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let lb = cx.lb();
+            let formats = [
+                (getnotic_i18n::tr("Text"), ".md, .markdown, .mark, .txt, .xml"),
+                ("Word", ".doc, .docx, .docm"),
+                ("PowerPoint", ".ppt, .pps, .pot, .pptx, .pptm, .ppsx, .ppsm"),
+                ("Excel", ".xls, .xlsx, .xlsm, .xlsb"),
+                ("OpenDocument", ".odt, .ods, .odp"),
+                (getnotic_i18n::tr("Other"), ".rtf, .epub, .csv, .pdf"),
+            ];
+            let row = |label: &'static str, extensions: &'static str| {
+                h_flex()
+                    .items_start()
+                    .gap_3()
+                    .px_3()
+                    .py_2()
+                    .child(div().w(px(112.)).flex_shrink_0().child(label))
+                    .child(div().min_w_0().child(extensions))
+            };
+            dialog
+                .w(px(540.))
+                .title(
+                    div()
+                        .text_size(ty::COLUMN_TITLE)
+                        .font_weight(FontWeight::BOLD)
+                        .child(getnotic_i18n::tr("Import document")),
+                )
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .text_size(ty::BODY)
+                        .child(div().text_color(lb.text).font_weight(FontWeight::SEMIBOLD).child(getnotic_i18n::tr("Supported file formats")))
+                        .child(
+                            v_flex()
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(lb.separator)
+                                .overflow_hidden()
+                                .child(
+                                    row(getnotic_i18n::tr("Format"), getnotic_i18n::tr("Extensions"))
+                                        .bg(lb.group_fill)
+                                        .text_color(lb.text)
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                )
+                                .children(formats.map(|(label, extensions)| {
+                                    row(label, extensions)
+                                        .border_t_1()
+                                        .border_color(lb.separator)
+                                        .text_color(lb.text)
+                                })),
+                        )
+                        .child(
+                            div().text_color(lb.text_secondary).child(getnotic_i18n::tr(
+                                "XML must be DocxXML. PDF requires a text layer; scanned PDFs are not supported.",
+                            )),
+                        ),
+                )
+                .footer(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .justify_end()
+                        .child(
+                            ui::controls::bordered("document-import-cancel", getnotic_i18n::tr("Cancel"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("document-import-choose")
+                                .primary()
+                                .icon(gpui_kit::component::Icon::new(Ico::Folder))
+                                .label(getnotic_i18n::tr("Choose files"))
+                                .on_click({
+                                    let page = page.clone();
+                                    move |_, window, cx| {
+                                        window.close_dialog(cx);
+                                        page.update(cx, |page, cx| page.pick_import_files(window, cx));
+                                    }
+                                }),
+                        ),
+                )
+        });
+    }
+
+    fn pick_import_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(store) = self.store.as_ref() else {
             return;
         };
@@ -1164,59 +1275,86 @@ impl DocumentsPage {
             let Ok(Ok(Some(paths))) = receiver.await else {
                 return;
             };
-            let _ = page.update_in(cx, |page, window, cx| {
-                for path in paths {
-                    let ext = path
-                        .extension()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or_default()
-                        .to_ascii_lowercase();
-                    let imported = if ext == "xml" {
-                        store.borrow_mut().import(&path)
-                    } else if matches!(ext.as_str(), "md" | "markdown" | "txt" | "mark") {
-                        match std::fs::read(&path) {
-                            Ok(bytes)
-                                if !String::from_utf8_lossy(&bytes)
-                                    .trim_start_matches('\u{feff}')
-                                    .trim()
-                                    .is_empty() =>
-                            {
-                                getnotic_document_editor::import::markdown(&path)
-                                    .and_then(|doc| store.borrow_mut().create_from(&doc))
+            let mut failures = 0;
+            let mut first_error = None;
+            for path in paths {
+                let ext = path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let converted = if getnotic_document_editor::import::can_convert(&path) {
+                    let path = path.clone();
+                    Some(
+                        cx.background_spawn(async move {
+                            getnotic_document_editor::import::converted(&path)
+                        })
+                        .await,
+                    )
+                } else {
+                    None
+                };
+                if page
+                    .update_in(cx, |page, _, cx| {
+                        let imported = if let Some(doc) = converted {
+                            doc.and_then(|doc| store.borrow_mut().create_from(&doc))
+                        } else if ext == "xml" {
+                            store.borrow_mut().import(&path)
+                        } else if matches!(ext.as_str(), "md" | "markdown" | "txt" | "mark") {
+                            match std::fs::read(&path) {
+                                Ok(bytes)
+                                    if !String::from_utf8_lossy(&bytes)
+                                        .trim_start_matches('\u{feff}')
+                                        .trim()
+                                        .is_empty() =>
+                                {
+                                    getnotic_document_editor::import::markdown(&path)
+                                        .and_then(|doc| store.borrow_mut().create_from(&doc))
+                                }
+                                Ok(_) => Err(anyhow::anyhow!(getnotic_i18n::tr(
+                                    "Cannot import an empty Markdown file"
+                                ))),
+                                Err(err) => Err(err.into()),
                             }
-                            Ok(_) => Err(anyhow::anyhow!(getnotic_i18n::tr(
-                                "Cannot import an empty Markdown file"
-                            ))),
-                            Err(err) => Err(err.into()),
-                        }
-                    } else {
-                        page.error = Some(
-                            getnotic_i18n::format(
+                        } else {
+                            Err(anyhow::anyhow!(getnotic_i18n::format(
                                 "Unsupported document format: {0}",
-                                &[("0", path.display().to_string())],
-                            )
-                            .into(),
-                        );
-                        continue;
+                                &[("0", ext.clone())],
+                            )))
+                        };
+                        if imported.is_ok() {
+                            page.data
+                                .update(cx, |data, cx| data.mark_library_changed(cx));
+                        }
+                        if let Err(err) = imported {
+                            failures += 1;
+                            first_error.get_or_insert_with(|| {
+                                let name = path.file_name().unwrap_or(path.as_os_str());
+                                format!("{}: {err:#}", name.to_string_lossy())
+                            });
+                        }
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let _ = page.update_in(cx, |page, _, cx| {
+                if let Some(error) = first_error {
+                    let message = if failures == 1 {
+                        getnotic_i18n::format("Could not import document: {0}", &[("0", error)])
+                    } else {
+                        getnotic_i18n::format(
+                            "Documents not imported: {0}. First error: {1}",
+                            &[("0", failures.to_string()), ("1", error)],
+                        )
                     };
-                    if imported.is_ok() {
-                        page.data
-                            .update(cx, |data, cx| data.mark_library_changed(cx));
-                    }
-                    if let Err(err) = imported {
-                        page.error = Some(
-                            getnotic_i18n::format(
-                                "Could not import document: {0}",
-                                &[("0", format!("{err:#}"))],
-                            )
-                            .into(),
-                        );
-                    }
+                    page.data
+                        .update(cx, |data, cx| data.show_error(message, cx));
                 }
                 page.reload();
                 page.sync_links(cx);
                 cx.notify();
-                let _ = window;
             });
         })
         .detach();
@@ -1748,7 +1886,7 @@ impl Page for DocumentsPage {
                                 .border_color(e.border)
                                 .bg(e.card)
                                 .text_color(e.text)
-                                .label(getnotic_i18n::tr("New document"))
+                                .label(getnotic_i18n::tr("New note"))
                                 .on_click({
                                     let page = page.clone();
                                     move |_, window, cx| {
@@ -1820,6 +1958,63 @@ mod tests {
     use super::*;
     use crate::state::AppHandle;
     use getnotic_core::{Library, LibraryPaths, Settings};
+
+    #[gpui::test]
+    fn new_note_is_only_saved_after_editing(cx: &mut gpui_kit::TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let library = Library::open(LibraryPaths::new(root.path().join("meetings"))).unwrap();
+        let mut store = Store::open_at(root.path().join("documents")).unwrap();
+        let folder = store.create_folder("Work").unwrap();
+        let filter = DocumentFilter::Folder(folder.id.clone());
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let data = cx.new(|_| AppData::new(library, Settings::default()));
+            data.update(cx, |data, cx| data.navigate(Section::Documents, cx));
+            cx.set_global(AppHandle(data));
+        });
+        cx.add_window(|_, _| gpui_kit::Empty)
+            .update(cx, |_, window, cx| {
+                let page = cx.new(|cx| DocumentsPage::with_store(Ok(store), window, cx));
+                page.update(cx, |page, cx| {
+                    page.set_filter(filter, cx);
+                    page.create(window, cx);
+                });
+                assert!(page.read(cx).editing);
+                let store = page.read(cx).store.clone().unwrap();
+                page.update(cx, |page, cx| page.save_editor_event(cx));
+                assert!(store.borrow().search_entries().unwrap().is_empty());
+                DocumentsPage::return_from_detail(&page, cx);
+                assert!(!page.read(cx).editing);
+                assert!(store.borrow().search_entries().unwrap().is_empty());
+
+                page.update(cx, |page, cx| page.create(window, cx));
+                assert!(store.borrow().search_entries().unwrap().is_empty());
+                let editor = page.read(cx).editor.clone().unwrap();
+                editor.update(cx, |editor, cx| editor.set_title("Only a title", cx));
+                DocumentsPage::return_from_detail(&page, cx);
+                let entries = store.borrow().search_entries().unwrap();
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0].title, "Only a title");
+                assert_eq!(entries[0].meta.folder_id, Some(folder.id));
+
+                page.update(cx, |page, cx| page.create(window, cx));
+                let editor = page.read(cx).editor.clone().unwrap();
+                editor.update(cx, |editor, _| {
+                    editor.core.doc.blocks =
+                        vec![getnotic_document_core::model::Block::text("Only a body")];
+                });
+                page.update(cx, |page, cx| page.save_editor_event(cx));
+                DocumentsPage::return_from_detail(&page, cx);
+                let entries = store.borrow().search_entries().unwrap();
+                assert_eq!(entries.len(), 2);
+                assert!(
+                    entries
+                        .iter()
+                        .any(|entry| entry.body.trim() == "Only a body")
+                );
+            })
+            .unwrap();
+    }
 
     #[gpui::test]
     fn returning_from_document_detail_saves_and_shows_list(cx: &mut gpui_kit::TestAppContext) {

@@ -114,10 +114,8 @@ pub enum LivePreviewState {
 pub struct LiveLine {
     /// Seconds from the start of the recording.
     pub time: f64,
-    /// From the microphone ("Me") rather than system audio.
-    pub mine: bool,
     pub text: String,
-    /// The server's speaker label ("1", "2"); empty for the local preview.
+    /// The server's speaker label ("1", "2") or "unknown" when not grouped.
     pub speaker: String,
     /// The translation of `text`, when the server sends one.
     pub translation: String,

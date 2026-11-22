@@ -7,7 +7,6 @@ mod detail;
 mod detail_echo;
 pub(crate) mod dialogs;
 mod history;
-mod link_download;
 pub(crate) mod list;
 mod live;
 mod manual_summary;
@@ -345,10 +344,6 @@ impl MeetingsPage {
 
     /// Applies navigation requests and reloads after library changes.
     fn on_data_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let ask_results = self
-            .data
-            .update(cx, |data, _| std::mem::take(&mut data.ask_ai_results));
-        self.ask_ai.apply_results(ask_results, cx);
         let model_source = self.data.read(cx).settings.model_source;
         if model_source != self.model_source {
             self.flush_notes(cx);
@@ -443,6 +438,10 @@ impl MeetingsPage {
             self.doc_loading = self.selected.is_some();
             self.load_doc(window, cx);
         }
+    }
+
+    pub(crate) fn selected_meeting_id(&self) -> Option<Uuid> {
+        self.doc.as_ref().map(|doc| doc.meeting.id)
     }
 
     fn selected_meeting(&self, cx: &App) -> Option<Meeting> {
@@ -909,7 +908,9 @@ impl MeetingsPage {
         if let Some(meeting_id) = doc.meeting.getnotic_meeting_id() {
             self.ask_ai.open_for(meeting_id, cx);
         } else if doc.has_transcript() {
-            self.ask_ai.open_local_for(doc.meeting.id, cx);
+            let scope = crate::state::AskScope::LocalMeeting(doc.meeting.id);
+            let title = doc.meeting.title.clone();
+            self.data.update(cx, |data, cx| data.open_scoped_ask(scope, title, cx));
         }
     }
 
@@ -1183,7 +1184,7 @@ fn menu_glyph(icon: Ico, chevron: bool, cx: &App) -> impl IntoElement {
         })
 }
 
-fn directories_home() -> std::path::PathBuf {
+pub(super) fn directories_home() -> std::path::PathBuf {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(std::path::PathBuf::from)

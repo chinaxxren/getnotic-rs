@@ -6,13 +6,13 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription,
     Window, div, px,
 };
 
 use super::MeetingsPage;
-use crate::state::{AppData, AppEvent};
+use crate::state::AppData;
 use crate::theme::{LbThemeExt as _, ty};
 use crate::ui::{self, Ico};
 use std::rc::Rc;
@@ -24,17 +24,11 @@ struct Message {
     content: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Target {
-    Official(String),
-    Local(uuid::Uuid),
-}
-
 pub(crate) struct Panel {
     open: bool,
     expanded: bool,
     width: f32,
-    target: Option<Target>,
+    target: Option<String>,
     messages: Vec<Message>,
     input: Entity<InputState>,
     scroll: ScrollHandle,
@@ -47,7 +41,6 @@ pub(crate) struct Panel {
     follow_latest: bool,
     copied_answer: Option<usize>,
     retry_question: Option<String>,
-    pending_request: Option<uuid::Uuid>,
 }
 
 impl Panel {
@@ -84,7 +77,6 @@ impl Panel {
             follow_latest: true,
             copied_answer: None,
             retry_question: None,
-            pending_request: None,
         }
     }
 
@@ -96,22 +88,14 @@ impl Panel {
     }
 
     pub fn open_for(&mut self, id: String, cx: &mut Context<MeetingsPage>) {
-        let changed = self.target != Some(Target::Official(id.clone()));
-        self.open_target(Target::Official(id.clone()), cx);
+        let changed = self.target != Some(id.clone());
+        self.open_target(id.clone(), cx);
         if changed {
             self.load_history(id, None, cx);
         }
     }
 
-    pub fn open_local_for(&mut self, id: uuid::Uuid, cx: &mut Context<MeetingsPage>) {
-        let changed = self.target != Some(Target::Local(id));
-        self.open_target(Target::Local(id), cx);
-        if changed {
-            self.load_local_history(id, cx);
-        }
-    }
-
-    fn open_target(&mut self, target: Target, cx: &mut Context<MeetingsPage>) {
+    fn open_target(&mut self, target: String, cx: &mut Context<MeetingsPage>) {
         self.open = true;
         self.expanded = false;
         if self.target.as_ref() != Some(&target) {
@@ -120,7 +104,6 @@ impl Panel {
             self.history_before = None;
             self.history_loading = false;
             self.loading = false;
-            self.pending_request = None;
             self.generation = self.generation.wrapping_add(1);
             self.error = None;
             self.retry_question = None;
@@ -199,58 +182,12 @@ impl Panel {
         .detach();
     }
 
-    fn load_local_history(&mut self, id: uuid::Uuid, cx: &mut Context<MeetingsPage>) {
-        let library = AppData::global(cx).read(cx).library.clone();
-        let Ok(Some(session)) = library.ask_session_for_source("local_meeting", &id.to_string())
-        else {
-            self.messages.clear();
-            return;
-        };
-        self.messages = library
-            .ask_messages(session.id)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|message| Message {
-                id: 0,
-                role: message.role,
-                content: message.content,
-            })
-            .collect();
-        self.follow_latest = true;
-        self.scroll.scroll_to_bottom();
-        cx.notify();
-    }
-
-    fn save_local_message(
-        &mut self,
-        meeting_id: uuid::Uuid,
-        role: &str,
-        content: &str,
-        cx: &mut Context<MeetingsPage>,
-    ) -> anyhow::Result<()> {
-        let library = AppData::global(cx).read(cx).library.clone();
-        let session = library.get_or_create_ask_session_for_source(
-            "local_meeting",
-            &meeting_id.to_string(),
-            "",
-        )?;
-        library.add_ask_message(session.id, role, content, &[])?;
-        Ok(())
-    }
-
     fn start_request(&mut self, question: String, cx: &mut Context<MeetingsPage>) {
         if self.loading {
             return;
         }
-        let Some(target) = self.target.clone() else {
+        let Some(id) = self.target.clone() else {
             return;
-        };
-        if let Target::Local(meeting_id) = target {
-            self.start_local_request(meeting_id, question, cx);
-            return;
-        }
-        let Target::Official(id) = target else {
-            unreachable!();
         };
         let Some(api) = Self::api() else { return };
         self.loading = true;
@@ -321,12 +258,8 @@ impl Panel {
             return;
         };
         let library = AppData::global(cx).read(cx).library.clone();
-        let (source_type, source_id) = match &target {
-            Target::Official(id) => ("official_meeting", id.clone()),
-            Target::Local(id) => ("local_meeting", id.to_string()),
-        };
         let session =
-            match library.get_or_create_ask_session_for_source(source_type, &source_id, "") {
+            match library.get_or_create_ask_session_for_source("official_meeting", &target, "") {
                 Ok(session) => session,
                 Err(error) => {
                     self.error = Some(format!("Could not save Ask AI history: {error:#}"));
@@ -356,79 +289,6 @@ impl Panel {
         };
         self.start_request(question, cx);
         cx.notify();
-    }
-
-    fn start_local_request(
-        &mut self,
-        meeting_id: uuid::Uuid,
-        question: String,
-        cx: &mut Context<MeetingsPage>,
-    ) {
-        self.loading = true;
-        self.error = None;
-        self.retry_question = None;
-        let request_id = uuid::Uuid::new_v4();
-        self.pending_request = Some(request_id);
-        let history = self
-            .messages
-            .iter()
-            .take(self.messages.len().saturating_sub(1))
-            .map(|message| (message.role.clone(), message.content.clone()))
-            .collect();
-        AppData::global(cx).update(cx, |data, cx| {
-            data.request(
-                AppEvent::AskMeeting {
-                    meeting_id,
-                    request_id,
-                    question,
-                    history,
-                    answer_language: getnotic_i18n::current().code.into(),
-                },
-                cx,
-            );
-        });
-        cx.notify();
-    }
-
-    pub fn apply_results(
-        &mut self,
-        results: Vec<(uuid::Uuid, Result<String, String>)>,
-        cx: &mut Context<MeetingsPage>,
-    ) {
-        for (request_id, result) in results {
-            if self.pending_request != Some(request_id) {
-                continue;
-            }
-            self.pending_request = None;
-            self.loading = false;
-            match result {
-                Ok(answer) => {
-                    if let Some(Target::Local(meeting_id)) = self.target.clone() {
-                        if let Err(error) =
-                            self.save_local_message(meeting_id, "assistant", &answer, cx)
-                        {
-                            self.error = Some(format!("Could not save Ask AI answer: {error:#}"));
-                        }
-                    }
-                    self.messages.push(Message {
-                        id: 0,
-                        role: "assistant".into(),
-                        content: answer,
-                    });
-                }
-                Err(error) => {
-                    self.error = Some(error);
-                    self.retry_question = self
-                        .messages
-                        .last()
-                        .filter(|message| message.role == "user")
-                        .map(|message| message.content.clone());
-                }
-            }
-            self.follow_latest = true;
-            self.scroll.scroll_to_bottom();
-            cx.notify();
-        }
     }
 
     pub fn render(&mut self, cx: &mut Context<MeetingsPage>) -> Option<AnyElement> {
@@ -518,25 +378,7 @@ impl Panel {
             .border_l_1()
             .border_color(lb.separator)
             .bg(lb.window)
-            .child(
-                h_flex()
-                    .h(px(48.))
-                    .flex_none()
-                    .px(px(16.))
-                    .items_center()
-                    .justify_between()
-                    .border_b_1()
-                    .border_color(lb.separator)
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(lb.text)
-                            .child(getnotic_i18n::tr("Ask AI")),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .child(
+            .child(crate::pages::ask::side_header(cx, [
                                 Button::new("ask-ai-expand")
                                     .ghost()
                                     .label(if self.expanded {
@@ -548,8 +390,6 @@ impl Panel {
                                         page.ask_ai.expanded = !page.ask_ai.expanded;
                                         cx.notify();
                                     })),
-                            )
-                            .child(
                                 Button::new("ask-ai-width")
                                     .ghost()
                                     .label(if self.width < 600. {
@@ -562,8 +402,6 @@ impl Panel {
                                             if page.ask_ai.width < 600. { 720. } else { 420. };
                                         cx.notify();
                                     })),
-                            )
-                            .child(
                                 Button::new("ask-ai-close")
                                     .ghost()
                                     .label(getnotic_i18n::tr("Close"))
@@ -571,9 +409,7 @@ impl Panel {
                                         page.ask_ai.open = false;
                                         cx.notify();
                                     })),
-                            ),
-                    ),
-            )
+            ]))
             .child(
                 div()
                     .id("ask-ai-messages")
@@ -587,7 +423,7 @@ impl Panel {
                         let max = page.ask_ai.scroll.max_offset();
                         page.ask_ai.follow_latest = max.y + offset.y < px(96.);
                         if offset.y.abs() < px(96.) && !page.ask_ai.history_loading {
-                            if let (Some(before), Some(Target::Official(id))) =
+                            if let (Some(before), Some(id)) =
                                 (page.ask_ai.history_before, page.ask_ai.target.clone())
                             {
                                 page.ask_ai.load_history(id, Some(before), cx);
@@ -698,7 +534,6 @@ impl Panel {
     pub fn stop(&mut self, cx: &mut Context<MeetingsPage>) {
         if self.loading {
             self.loading = false;
-            self.pending_request = None;
             self.generation = self.generation.wrapping_add(1);
             cx.notify();
         }

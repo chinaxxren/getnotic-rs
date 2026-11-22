@@ -13,9 +13,11 @@ use getnotic_document_core::time::now;
 use getnotic_document_editor::{Editor, EditorEvent};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, Entity,
@@ -25,7 +27,7 @@ use gpui_kit::{
 };
 
 use super::Page;
-use crate::state::{AppData, Section};
+use crate::state::{AppData, AskScope, Section};
 use crate::theme::{LbThemeExt as _, metric, ty};
 use crate::ui::{self, Ico};
 
@@ -199,6 +201,10 @@ impl DocumentsPage {
         &self.filter
     }
 
+    pub(crate) fn selected_document_id(&self) -> Option<&str> {
+        if self.editing { self.selected.as_deref() } else { None }
+    }
+
     fn reset_view(&mut self, cx: &mut Context<Self>) {
         self.show_trash = false;
         self.editing = false;
@@ -353,7 +359,9 @@ impl DocumentsPage {
         let (Some(id), Some(store)) = (self.selected.clone(), self.store.clone()) else {
             return;
         };
-        match store.borrow_mut().update_meta(&id, update) {
+        // Release the write borrow before reload reads the same store.
+        let result = store.borrow_mut().update_meta(&id, update);
+        match result {
             Ok(()) => {
                 self.reload();
                 self.sync_links(cx);
@@ -493,6 +501,21 @@ impl DocumentsPage {
         }
         self.save_error = None;
         true
+    }
+
+    fn ask_document(&mut self, cx: &mut Context<Self>) {
+        let (Some(id), Some(editor)) = (self.selected.clone(), self.editor.clone()) else {
+            return;
+        };
+        if let Err(error) = self.save_selected(cx) {
+            self.save_error = Some(format!("{error:#}").into());
+        } else if self.draft.is_none() {
+            let title = editor.read(cx).core.doc.title.text.clone();
+            self.data.update(cx, |data, cx| {
+                data.open_scoped_ask(AskScope::Document(id), title, cx);
+            });
+        }
+        cx.notify();
     }
 
     fn start_rename(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -1914,39 +1937,37 @@ impl Page for DocumentsPage {
         });
         let toolbar = toolbar.when(self.editing, |toolbar| {
             toolbar.when(self.selected.is_some(), |toolbar| {
-                toolbar
-                    .child(
-                        Button::new("document-export")
-                            .outline()
-                            .small()
-                            .h(metric::CONTROL_HEIGHT)
-                            .border_color(e.border)
-                            .bg(e.card)
-                            .text_color(e.text)
-                            .label(getnotic_i18n::tr("Export Markdown"))
-                            .on_click({
-                                let page = page.clone();
-                                move |_, window, cx| {
-                                    page.update(cx, |page, cx| page.export_markdown(window, cx))
-                                }
-                            }),
-                    )
-                    .child(
-                        Button::new("document-export-pdf")
-                            .outline()
-                            .small()
-                            .h(metric::CONTROL_HEIGHT)
-                            .border_color(e.border)
-                            .bg(e.card)
-                            .text_color(e.text)
-                            .label(getnotic_i18n::tr("Export PDF"))
-                            .on_click({
-                                let page = page.clone();
-                                move |_, window, cx| {
-                                    page.update(cx, |page, cx| page.export_pdf(window, cx))
-                                }
-                            }),
-                    )
+                let can_ask = self.editor.as_ref().is_some_and(|editor| {
+                    let doc = &editor.read(cx).core.doc;
+                    !doc.title.text.trim().is_empty() || !doc.plain_text().trim().is_empty()
+                });
+                toolbar.child(
+                    Button::new("document-more")
+                        .ghost()
+                        .small()
+                        .h(metric::CONTROL_HEIGHT)
+                        .icon(ui::icon(Ico::Ellipsis, px(16.), e.text))
+                        .tooltip(getnotic_i18n::tr("More actions"))
+                        .dropdown_menu(move |menu, _, _| {
+                            let ask = page.clone();
+                            let markdown = page.clone();
+                            let pdf = page.clone();
+                            menu.when(can_ask, |menu| {
+                                menu.item(PopupMenuItem::new(getnotic_i18n::tr("Ask this note"))
+                                    .on_click(move |_, _, cx| {
+                                        ask.update(cx, |page, cx| page.ask_document(cx));
+                                    }))
+                            })
+                            .item(PopupMenuItem::new(getnotic_i18n::tr("Export Markdown"))
+                                .on_click(move |_, window, cx| {
+                                    markdown.update(cx, |page, cx| page.export_markdown(window, cx));
+                                }))
+                            .item(PopupMenuItem::new(getnotic_i18n::tr("Export PDF"))
+                                .on_click(move |_, window, cx| {
+                                    pdf.update(cx, |page, cx| page.export_pdf(window, cx));
+                                }))
+                        }),
+                )
             })
         });
         Some(toolbar.into_any_element())
@@ -1958,6 +1979,48 @@ mod tests {
     use super::*;
     use crate::state::AppHandle;
     use getnotic_core::{Library, LibraryPaths, Settings};
+
+    #[gpui::test]
+    fn changing_reading_mode_saves_metadata_and_refreshes_documents(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let library = Library::open(LibraryPaths::new(root.path().join("meetings"))).unwrap();
+        let mut store = Store::open_at(root.path().join("documents")).unwrap();
+        let (id, _) = store.create().unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let data = cx.new(|_| AppData::new(library, Settings::default()));
+            data.update(cx, |data, cx| data.navigate(Section::Documents, cx));
+            cx.set_global(AppHandle(data));
+        });
+        let page = cx
+            .add_window(|_, _| gpui_kit::Empty)
+            .update(cx, |_, window, cx| {
+                let page = cx.new(|cx| DocumentsPage::with_store(Ok(store), window, cx));
+                page.update(cx, |page, cx| page.open(id.clone(), window, cx));
+                let editor = page.read(cx).editor.clone().unwrap();
+                editor.update(cx, |_, cx| cx.emit(EditorEvent::Mode(true)));
+                page
+            })
+            .unwrap();
+        cx.update(|cx| {
+            let page = page.read(cx);
+            assert!(
+                page.entries
+                    .iter()
+                    .any(|entry| entry.id == id && entry.meta.reading)
+            );
+        });
+        let reopened = Store::open_at(root.path().join("documents")).unwrap();
+        assert!(
+            reopened
+                .search_entries()
+                .unwrap()
+                .iter()
+                .any(|entry| entry.id == id && entry.meta.reading)
+        );
+    }
 
     #[gpui::test]
     fn new_note_is_only_saved_after_editing(cx: &mut gpui_kit::TestAppContext) {

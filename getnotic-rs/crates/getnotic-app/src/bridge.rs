@@ -82,19 +82,6 @@ pub fn handle_request(event: &AppEvent, cx: &mut App) -> bool {
             transcribe: *transcribe,
             summarize: *summarize,
         },
-        AppEvent::AskMeeting {
-            meeting_id,
-            request_id,
-            question,
-            history,
-            answer_language,
-        } => Command::AskMeeting {
-            meeting_id: *meeting_id,
-            request_id: *request_id,
-            question: question.clone(),
-            history: history.clone(),
-            answer_language: answer_language.clone(),
-        },
         AppEvent::AskKnowledge {
             request_id,
             question,
@@ -224,9 +211,7 @@ fn apply(data: &mut AppData, event: EngineEvent, cx: &mut Context<AppData>) {
             }
         },
         EngineEvent::LibraryChanged => data.reload(cx),
-        EngineEvent::AskMeetingResult { request_id, result } => {
-            data.ask_ai_results.push((request_id, result));
-        }
+        EngineEvent::AskMeetingResult { .. } => {}
         EngineEvent::AskKnowledgeResult { request_id, result } => {
             data.ask_knowledge_results.push((request_id, result));
         }

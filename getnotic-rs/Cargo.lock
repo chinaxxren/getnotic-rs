@@ -3377,6 +3377,7 @@ dependencies = [
  "uuid",
  "whatlang",
  "windows-sys 0.61.2",
+ "xz2",
  "zip 9.8.1",
 ]
 

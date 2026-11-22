@@ -1,4 +1,4 @@
-//! Whole-library questions over the local knowledge index.
+//! Questions about one note or the local knowledge index, with shared history.
 
 use std::rc::Rc;
 
@@ -14,7 +14,7 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Disableable as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, PathPromptOptions, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
@@ -33,7 +33,7 @@ const CLAUDE_MODELS: [(&str, &str); 5] = [
 ];
 
 use super::Page;
-use crate::state::{AppData, AppEvent};
+use crate::state::{AppData, AppEvent, AskScope};
 use crate::theme::{LbThemeExt as _, ty};
 use crate::ui::{self, Ico, answer_text};
 
@@ -295,6 +295,48 @@ fn ask_context(
     context
 }
 
+fn scoped_hit(
+    library: &getnotic_core::Library,
+    scope: &AskScope,
+    load_document: impl FnOnce(&str) -> anyhow::Result<getnotic_document_core::model::Document>,
+) -> anyhow::Result<getnotic_core::KnowledgeHit> {
+    use anyhow::{Context as _, ensure};
+    let unavailable = || getnotic_i18n::tr("The source note is unavailable");
+    let (source_type, title, content) = match scope {
+        AskScope::Document(id) => {
+            let doc = load_document(id).with_context(unavailable)?;
+            let content = doc.plain_text();
+            ("note", doc.title.text, content)
+        }
+        AskScope::LocalMeeting(id) => {
+            let meeting = library.meeting(*id)?.with_context(unavailable)?;
+            ensure!(meeting.getnotic_meeting_id().is_none(), "{}", unavailable());
+            let transcript = library
+                .transcript(&meeting)?
+                .filter(|transcript| !transcript.segments.is_empty())
+                .with_context(unavailable)?;
+            let summary = library.summary(&meeting)?.unwrap_or_default();
+            let notes = library.notes(&meeting)?;
+            (
+                "audio",
+                meeting.title,
+                format!(
+                    "Summary:\n{summary}\n\nUser notes:\n{notes}\n\nTranscript:\n{}",
+                    transcript.markdown()
+                ),
+            )
+        }
+    };
+    Ok(getnotic_core::KnowledgeHit {
+        source_type: source_type.into(),
+        source_id: scope.source().1,
+        title,
+        snippet: String::new(),
+        content,
+        rank: 0.,
+    })
+}
+
 fn ask_hits(
     library: &getnotic_core::Library,
     question: &str,
@@ -385,6 +427,10 @@ pub struct AskPage {
     sessions: Vec<AskSession>,
     history_collapsed: bool,
     active: Option<Uuid>,
+    scope: Option<(AskScope, String)>,
+    side_open: bool,
+    side_expanded: bool,
+    side_wide: bool,
     rename_session: Option<Uuid>,
     messages: Vec<Message>,
     attachments: Vec<Attachment>,
@@ -404,6 +450,21 @@ pub struct AskPage {
     default_model: (getnotic_core::settings::SummarizerBackend, String),
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
+}
+
+pub(crate) fn side_header(cx: &App, controls: [Button; 3]) -> impl IntoElement + use<> {
+    let lb = cx.lb();
+    h_flex()
+        .h(px(48.))
+        .flex_none()
+        .px(px(16.))
+        .items_center()
+        .justify_between()
+        .border_b_1()
+        .border_color(lb.separator)
+        .child(div().font_weight(FontWeight::SEMIBOLD).text_color(lb.text)
+            .child(getnotic_i18n::tr("Ask AI")))
+        .child(h_flex().gap_1().children(controls))
 }
 
 impl AskPage {
@@ -428,6 +489,14 @@ impl AskPage {
             });
         let subscriptions = vec![
             question_subscription,
+            cx.subscribe_in(&data, window, |this, _, event, window, cx| {
+                if let AppEvent::OpenScopedAsk(scope, title) = event {
+                    this.open_scoped(scope.clone(), title.clone(), window, cx);
+                    this.side_open = true;
+                    this.side_expanded = false;
+                    this.question.focus_handle(cx).focus(window, cx);
+                }
+            }),
             cx.subscribe_in(&query, window, |this, input, event, _, cx| {
                 if matches!(event, InputEvent::Change) {
                     let value = input.read(cx).value().to_string();
@@ -451,7 +520,13 @@ impl AskPage {
                 }
                 this.apply_result(cx);
                 let active = this.data.read(cx).section == crate::state::Section::Ask;
-                if active && (!this.was_active || this.index.needs_refresh(this.index_stamp(cx))) {
+                if active && !this.was_active {
+                    this.refresh_history(cx);
+                }
+                if active
+                    && this.scope.is_none()
+                    && (!this.was_active || this.index.needs_refresh(this.index_stamp(cx)))
+                {
                     this.index_notes(cx);
                 }
                 this.was_active = active;
@@ -471,6 +546,10 @@ impl AskPage {
             sessions: Vec::new(),
             history_collapsed: false,
             active: None,
+            scope: None,
+            side_open: false,
+            side_expanded: false,
+            side_wide: false,
             rename_session: None,
             messages: Vec::new(),
             attachments: Vec::new(),
@@ -508,6 +587,23 @@ impl AskPage {
             sessions.retain(|session| session.title.to_lowercase().contains(&filter));
         }
         self.sessions = sessions;
+    }
+
+    pub(crate) fn side_panel(&mut self, source: Option<&AskScope>) -> Option<(bool, f32)> {
+        if self.scope.as_ref().map(|(scope, _)| scope) != source {
+            self.close_side_panel();
+        }
+        self.side_open.then_some((self.side_expanded, if self.side_wide { 720. } else { 420. }))
+    }
+
+    fn close_side_panel(&mut self) {
+        self.side_open = false;
+        self.side_expanded = false;
+    }
+
+    fn refresh_history(&mut self, cx: &App) {
+        let filter = self.query.read(cx).value().to_string();
+        self.load_sessions(&filter, cx);
     }
 
     fn toggle_history(&mut self, cx: &mut Context<Self>) {
@@ -630,6 +726,7 @@ impl AskPage {
                 }
                 cx.notify();
                 if this.data.read(cx).section == crate::state::Section::Ask
+                    && this.scope.is_none()
                     && this.index.needs_refresh(this.index_stamp(cx))
                 {
                     this.index_notes(cx);
@@ -639,13 +736,73 @@ impl AskPage {
         .detach();
     }
 
-    fn open_session(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        let result = self.data.read(cx).library.ask_messages(id);
-        self.active = Some(id);
+    fn open_scoped(
+        &mut self,
+        scope: AskScope,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (kind, source_id) = scope.source();
+        let result = self
+            .data
+            .read(cx)
+            .library
+            .ask_session_for_source(kind, &source_id);
+        self.reset_conversation(window, cx);
+        self.active = None;
+        self.messages.clear();
+        self.scope = Some((scope.clone(), title.clone()));
+        match result {
+            Ok(Some(session)) => {
+                self.open_session(session.id, window, cx);
+                self.scope = Some((scope, title));
+            }
+            Ok(None) => {}
+            Err(error) => self.error = Some(format!("{error:#}")),
+        }
+        cx.notify();
+    }
+
+    fn reset_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.question
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.attachments.clear();
         self.retry_target = None;
         self.copied_answer = None;
-        self.messages = result
-            .unwrap_or_default()
+        self.error = None;
+    }
+
+    fn open_session(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        let library = self.data.read(cx).library.clone();
+        let result = (|| -> anyhow::Result<_> {
+            let scope = match library.ask_session_source(id)? {
+                Some((kind, id)) if kind == "local_meeting" => {
+                    Some(AskScope::LocalMeeting(Uuid::parse_str(&id)?))
+                }
+                Some((kind, id)) if kind == "text_note" => Some(AskScope::Document(id)),
+                _ => None,
+            };
+            Ok((scope, library.ask_messages(id)?))
+        })();
+        let (scope, messages) = match result {
+            Ok(value) => value,
+            Err(error) => {
+                self.error = Some(format!("{error:#}"));
+                cx.notify();
+                return;
+            }
+        };
+        let title = self
+            .sessions
+            .iter()
+            .find(|session| session.id == id)
+            .map(|session| session.title.clone())
+            .unwrap_or_default();
+        self.reset_conversation(window, cx);
+        self.active = Some(id);
+        self.scope = scope.map(|scope| (scope, title));
+        self.messages = messages
             .into_iter()
             .map(|message| Message {
                 id: Some(message.id),
@@ -655,19 +812,46 @@ impl AskPage {
                 loading: false,
             })
             .collect();
-        self.error = None;
+        if self.pending_session == Some(id) {
+            if let Some(request_id) = self.pending {
+                self.messages.push(Message {
+                    id: Some(request_id),
+                    role: "assistant".into(),
+                    content: String::new(),
+                    citations: Vec::new(),
+                    loading: true,
+                });
+            }
+        } else if self.scope.is_some() {
+            self.retry_target = self
+                .messages
+                .last()
+                .filter(|message| message.role == "user")
+                .and_then(|message| message.id)
+                .map(|user_message_id| RetryTarget { user_message_id });
+            if self.retry_target.is_some() {
+                self.error = Some(getnotic_i18n::tr("The last question has no answer yet").into());
+            }
+        }
         cx.notify();
     }
 
-    fn new_session(&mut self, cx: &mut Context<Self>) {
-        match self.data.read(cx).library.create_ask_session("") {
+    fn create_session(&mut self, cx: &mut Context<Self>) {
+        let library = &self.data.read(cx).library;
+        let result = if let Some((scope, title)) = &self.scope {
+            let (kind, id) = scope.source();
+            library.get_or_create_ask_session_for_source(kind, &id, title)
+        } else {
+            library.create_ask_session("")
+        };
+        match result {
             Ok(session) => {
                 self.active = Some(session.id);
                 self.messages.clear();
                 self.retry_target = None;
                 self.copied_answer = None;
                 self.error = None;
-                self.load_sessions("", cx);
+                self.refresh_history(cx);
             }
             Err(error) => self.error = Some(format!("{error:#}")),
         }
@@ -675,6 +859,9 @@ impl AskPage {
     }
 
     fn pick_attachments(&mut self, cx: &mut Context<Self>) {
+        if self.scope.is_some() {
+            return;
+        }
         if self.loading || self.attachment_loading || self.attachments.len() >= MAX_ASK_FILES {
             return;
         }
@@ -760,10 +947,10 @@ impl AskPage {
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.loading || self.index.running || self.attachment_loading {
+        if self.loading || self.attachment_loading || (self.scope.is_none() && self.index.running) {
             return;
         }
-        if !self.index.ready(self.index_stamp(cx)) {
+        if self.scope.is_none() && !self.index.ready(self.index_stamp(cx)) {
             self.index_notes(cx);
             return;
         }
@@ -772,7 +959,7 @@ impl AskPage {
             return;
         }
         if self.active.is_none() {
-            self.new_session(cx);
+            self.create_session(cx);
         }
         let Some(session_id) = self.active else {
             return;
@@ -780,6 +967,7 @@ impl AskPage {
         let attachment_citations = self
             .attachments
             .iter()
+            .filter(|_| self.scope.is_none())
             .map(|file| KnowledgeCitation {
                 source_type: "ask_attachment".into(),
                 source_id: file.name.to_string(),
@@ -805,7 +993,7 @@ impl AskPage {
             citations: attachment_citations.clone(),
             loading: false,
         });
-        self.load_sessions("", cx);
+        self.refresh_history(cx);
         self.attachments.clear();
         self.question
             .update(cx, |input, cx| input.set_value("", window, cx));
@@ -820,10 +1008,10 @@ impl AskPage {
     }
 
     fn retry(&mut self, cx: &mut Context<Self>) {
-        if self.loading || self.index.running || self.attachment_loading {
+        if self.loading || self.attachment_loading || (self.scope.is_none() && self.index.running) {
             return;
         }
-        if !self.index.ready(self.index_stamp(cx)) {
+        if self.scope.is_none() && !self.index.ready(self.index_stamp(cx)) {
             self.index_notes(cx);
             return;
         }
@@ -863,6 +1051,52 @@ impl AskPage {
         cx: &mut Context<Self>,
     ) {
         let library = self.data.read(cx).library.clone();
+        if let Some((scope, _)) = self.scope.clone() {
+            self.loading = true;
+            self.pending_session = Some(session_id);
+            let retry = RetryTarget { user_message_id };
+            self.error = None;
+            cx.spawn(async move |this, cx| {
+                let result = cx
+                    .background_spawn(async move {
+                        scoped_hit(&library, &scope, |id| {
+                            getnotic_document_core::store::Store::open()?.load(id)
+                        })
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.pending_session != Some(session_id) {
+                        return;
+                    }
+                    match result {
+                        Ok(hit) => {
+                            let context = format!("[Source 1] {}\n{}", hit.title, hit.content);
+                            this.start_request(
+                                question,
+                                session_id,
+                                user_message_id,
+                                context,
+                                history,
+                                &[hit],
+                                cx,
+                            );
+                        }
+                        Err(error) => {
+                            this.pending_session = None;
+                            this.loading = false;
+                            if this.active == Some(session_id) {
+                                this.error = Some(error.to_string());
+                                this.retry_target = Some(retry);
+                            }
+                            cx.notify();
+                        }
+                    }
+                });
+            })
+            .detach();
+            cx.notify();
+            return;
+        }
         let mode = self.data.read(cx).settings.global_ask_mode;
         let revision = self.data.read(cx).revision;
         let embedder = self.embedder(cx);
@@ -1029,22 +1263,20 @@ impl AskPage {
                             self.messages.push(message);
                         }
                     }
-                    self.retry_target = None;
-                    self.load_sessions("", cx);
-                    self.scroll.scroll_to_bottom();
-                }
-                Err(error) => {
                     if self.active == session_id {
-                        self.messages
-                            .retain(|message| !(message.id == Some(id) && message.loading));
+                        self.retry_target = None;
+                        self.scroll.scroll_to_bottom();
                     }
-                    self.error = Some(error);
-                    self.retry_target = if self.active == session_id {
-                        user_message_id.map(|user_message_id| RetryTarget { user_message_id })
-                    } else {
-                        None
-                    };
+                    self.refresh_history(cx);
                 }
+                Err(error) if self.active == session_id => {
+                    self.messages
+                        .retain(|message| !(message.id == Some(id) && message.loading));
+                    self.error = Some(error);
+                    self.retry_target =
+                        user_message_id.map(|user_message_id| RetryTarget { user_message_id });
+                }
+                Err(_) => {}
             }
             cx.notify();
         }
@@ -1071,7 +1303,14 @@ impl Page for AskPage {
                         .primary()
                         .icon(Icon::new(Ico::Plus))
                         .label(getnotic_i18n::tr("New conversation"))
-                        .on_click(cx.listener(|this, _, _, cx| this.new_session(cx))),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.reset_conversation(window, cx);
+                            this.scope = None;
+                            this.active = None;
+                            this.messages.clear();
+                            this.index_notes(cx);
+                            cx.notify();
+                        })),
                 )
                 .into_any_element(),
         )
@@ -1082,6 +1321,10 @@ impl Render for AskPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lb = cx.lb().clone();
         let page = cx.entity();
+        let scoped = self.scope.is_some();
+        let quick = self.data.read(cx).section != crate::state::Section::Ask;
+        let indexing = !scoped && self.index.running;
+        let index_error = (!scoped).then(|| self.index_error.clone()).flatten();
         let (settings, installed) = {
             let data = self.data.read(cx);
             (data.settings.clone(), data.models.installed.clone())
@@ -1128,6 +1371,7 @@ impl Render for AskPage {
         let sessions = self
             .sessions
             .iter()
+            .filter(|_| !quick)
             .cloned()
             .map(|session| {
                 let id = session.id;
@@ -1191,9 +1435,12 @@ impl Render for AskPage {
                                 .unwrap_or_default(),
                             ),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         if this.rename_session.is_none() {
-                            this.open_session(id, cx)
+                            this.open_session(id, window, cx);
+                            if this.scope.is_none() && !this.index.ready(this.index_stamp(cx)) {
+                                this.index_notes(cx);
+                            }
                         }
                     }))
                     .context_menu({
@@ -1223,7 +1470,7 @@ impl Render for AskPage {
                     })
             })
             .collect::<Vec<_>>();
-        let history_panel = (!history_collapsed).then(|| {
+        let history_panel = (!quick && !history_collapsed).then(|| {
             v_flex()
                 .w(px(280.))
                 .flex_none()
@@ -1271,6 +1518,7 @@ impl Render for AskPage {
             let sources = message
                 .citations
                 .iter()
+                .filter(|_| !quick)
                 .filter(|cite| {
                     cite.source_type != "ask_message" && cite.source_type != "ask_attachment"
                 })
@@ -1399,11 +1647,54 @@ impl Render for AskPage {
                     .min_w_0()
                     .h_full()
                     .relative()
+                    .when(quick, |column| column.child(side_header(cx, [
+                        Button::new("note-ask-expand").ghost()
+                            .label(getnotic_i18n::tr(if self.side_expanded { "Restore" } else { "Expand" }))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.side_expanded = !this.side_expanded;
+                                cx.notify();
+                            })),
+                        Button::new("note-ask-width").ghost()
+                            .label(getnotic_i18n::tr(if self.side_wide { "Narrow" } else { "Widen" }))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.side_wide = !this.side_wide;
+                                cx.notify();
+                            })),
+                        Button::new("note-ask-close").ghost().label(getnotic_i18n::tr("Close"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.close_side_panel();
+                                cx.notify();
+                            })),
+                    ])))
+                    .when_some(self.scope.clone().filter(|_| !quick), |column, (scope, title)| {
+                        let label = match &scope {
+                            AskScope::Document(_) => "Text note only",
+                            AskScope::LocalMeeting(_) => "Audio note only",
+                        };
+                        let data = self.data.clone();
+                        column.child(h_flex().w_full().min_w_0().pr(px(56.)).pl(px(24.)).py(px(12.))
+                            .gap(px(8.)).border_b_1().border_color(lb.separator).text_size(ty::CONTROL)
+                            .text_color(lb.text_secondary)
+                            .child(getnotic_i18n::tr(label))
+                            .child(div().flex_1().min_w_0().truncate().text_color(lb.text).child(title))
+                            .child(Button::new("ask-open-source").ghost().small()
+                                .icon(ui::icon(Ico::FileText, px(14.), lb.text_secondary))
+                                .label(getnotic_i18n::tr("Open note"))
+                                .on_click(move |_, _, cx| data.update(cx, |data, cx| match &scope {
+                                    AskScope::Document(id) => data.open_document(id.clone(), cx),
+                                    AskScope::LocalMeeting(id) => data.open_meeting_from_ask(
+                                        *id, crate::state::MeetingTab::Transcript, None, cx,
+                                    ),
+                                }))))
+                    })
                     .child(
                         div()
+                            .id("ask-message-list")
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scrollbar()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .vertical_scrollbar(&self.scroll)
                             .p(px(24.))
                             .child(
                                 v_flex()
@@ -1412,7 +1703,7 @@ impl Render for AskPage {
                                     .mx_auto()
                                     .gap(px(18.))
                                     .children(messages)
-                                    .when(self.messages.is_empty(), |v| {
+                                    .when(self.messages.is_empty() && !scoped, |v| {
                                         v.child(ui::empty_state(
                                             Ico::Sparkles,
                                             getnotic_i18n::tr("Ask your knowledge base"),
@@ -1425,7 +1716,7 @@ impl Render for AskPage {
                                         ))
                                     }),
                             )
-                            .when_some(self.index_error.clone().or_else(|| self.error.clone()), |v, error| {
+                            .when_some(index_error.clone().or_else(|| self.error.clone()), |v, error| {
                                 v.child(
                                     h_flex()
                                         .w_full()
@@ -1437,7 +1728,7 @@ impl Render for AskPage {
                                         .text_color(lb.attention_text)
                                         .child(div().flex_1().child(error))
                                         .when(
-                                            (self.retry_target.is_some() || self.index_error.is_some()) && !self.loading && !self.index.running,
+                                            (self.retry_target.is_some() || index_error.is_some()) && !self.loading && !indexing,
                                             |row| {
                                                 row.child(
                                                     Button::new("ask-retry")
@@ -1468,7 +1759,7 @@ impl Render for AskPage {
                                     .border_1()
                                     .border_color(lb.separator)
                                     .bg(lb.elevated)
-                                    .when(!self.attachments.is_empty(), |v| {
+                                    .when(!scoped && !self.attachments.is_empty(), |v| {
                                         v.child(h_flex().flex_wrap().gap(px(6.)).children(attachments))
                                     })
                                     .child(
@@ -1482,7 +1773,7 @@ impl Render for AskPage {
                                             .w_full()
                                             .items_center()
                                             .gap(px(6.))
-                                            .child(
+                                            .when(!scoped, |row| row.child(
                                                 Button::new("ask-attach-files")
                                                     .outline()
                                                     .small()
@@ -1508,8 +1799,8 @@ impl Render for AskPage {
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.pick_attachments(cx)
                                                     })),
-                                            )
-                                            .child(
+                                            ))
+                                            .when(!quick, |row| row.child(
                                                 Button::new("ask-model-choice")
                                                     .outline()
                                                     .small()
@@ -1518,7 +1809,7 @@ impl Render for AskPage {
                                                     .text_color(lb.text)
                                                     .label(getnotic_i18n::format(
                                                         "Model: {0}",
-                                                        &[("0", selected_model_label)],
+                                                        &[("0", selected_model_label.clone())],
                                                     ))
                                                     .dropdown_menu({
                                                         let choices = choices.clone();
@@ -1547,8 +1838,8 @@ impl Render for AskPage {
                                                             menu
                                                         }
                                                     }),
-                                            )
-                                            .child(
+                                            ))
+                                            .when(!quick, |row| row.child(
                                                 Button::new("ask-reasoning-choice")
                                                     .outline()
                                                     .small()
@@ -1591,19 +1882,22 @@ impl Render for AskPage {
                                                             menu
                                                         }
                                                     }),
-                                            )
+                                            ))
+                                            .when(quick, |row| row.child(div().min_w_0().truncate()
+                                                .text_size(ty::CAPTION).text_color(lb.text_secondary)
+                                                .child(selected_model_label.clone())))
                                             .child(div().flex_1())
                                             .child(
                                                 Button::new("ask-send")
                                                     .primary()
                                                     .disabled(
                                                         self.loading
-                                                            || self.index.running
+                                                            || indexing
                                                             || self.attachment_loading,
                                                     )
                                                     .label(if self.loading {
                                                         getnotic_i18n::tr("Thinking…")
-                                                    } else if self.index.running {
+                                                    } else if indexing {
                                                         getnotic_i18n::tr("Indexing your library…")
                                                     } else {
                                                         getnotic_i18n::tr("Send")
@@ -1615,7 +1909,7 @@ impl Render for AskPage {
                                     ),
                             ),
                     )
-                    .child(
+                    .when(!quick, |column| column.child(
                         div()
                             .absolute()
                             .top(px(10.))
@@ -1642,7 +1936,7 @@ impl Render for AskPage {
                                         this.toggle_history(cx)
                                     })),
                             ),
-                    )
+                    ))
             )
             .into_any_element()
     }
@@ -1656,6 +1950,135 @@ mod tests {
         model_label, read_attachment,
     };
     use getnotic_core::{Library, LibraryPaths, Settings, settings::SummarizerBackend};
+
+    #[test]
+    fn scoped_document_reads_only_the_requested_note_even_with_an_index() {
+        use super::{AskScope, scoped_hit};
+        use getnotic_document_core::{model::Block, store::Store};
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(LibraryPaths::new(dir.path().join("library"))).unwrap();
+        let mut store = Store::open_at(dir.path().join("documents")).unwrap();
+        let (id, _) = store.create().unwrap();
+        let (other, _) = store.create().unwrap();
+        let mut doc = store.load(&id).unwrap();
+        doc.blocks = vec![Block::text("Current note content")];
+        store.save(&id, &doc).unwrap();
+        library
+            .replace_knowledge_index(
+                &[(
+                    "note".into(),
+                    other,
+                    "Other note".into(),
+                    "Unrelated private content".into(),
+                )],
+                &[],
+            )
+            .unwrap();
+
+        let hit = scoped_hit(&library, &AskScope::Document(id.clone()), |id| {
+            store.load(id)
+        })
+        .unwrap();
+        assert_eq!(hit.source_id, id);
+        assert_eq!(hit.content, "Current note content");
+        assert!(
+            scoped_hit(&library, &AskScope::Document("missing".into()), |id| store
+                .load(id))
+            .is_err()
+        );
+    }
+
+    #[gpui::test]
+    fn scoped_ask_sidebar_stays_on_note_and_pending_reply_is_saved_to_history(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::{AppData, AskPage, AskScope, Uuid};
+        use crate::state::Section;
+        use gpui_kit::AppContext as _;
+        use gpui_kit::component::WindowExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(LibraryPaths::new(dir.path())).unwrap();
+        let audio_id = Uuid::new_v4();
+        let audio = library
+            .get_or_create_ask_session_for_source(
+                "local_meeting",
+                &audio_id.to_string(),
+                "Existing audio chat",
+            )
+            .unwrap();
+        let earlier = library
+            .add_ask_message(audio.id, "user", "Earlier audio question", &[])
+            .unwrap();
+        let (data, window, page) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(crate::theme::LbTheme(crate::theme::Palette::light()));
+            let data = cx.new(|_| AppData::new(library.clone(), Settings::default()));
+            data.update(cx, |data, cx| data.navigate(Section::Documents, cx));
+            let (window, page) = gpui_kit::open_window(Default::default(), cx, |window, cx| {
+                cx.new(|cx| AskPage::new(data.clone(), window, cx))
+            })
+            .unwrap();
+            (data, window, page)
+        });
+        let note = AskScope::Document("text-1".into());
+        cx.update(|cx| {
+            data.update(cx, |data, cx| {
+                data.open_scoped_ask(note.clone(), "Text title".into(), cx)
+            })
+        });
+        window
+            .update(cx, |_, window, cx| {
+                assert_eq!(data.read(cx).section, Section::Documents);
+                assert!(!window.has_active_dialog(cx));
+                page.update(cx, |page, cx| {
+                    assert_eq!(page.side_panel(Some(&note)), Some((false, 420.)));
+                    assert_eq!(page.scope.as_ref().map(|s| &s.0), Some(&note));
+                    assert!(page.active.is_none());
+                    assert_eq!(library.list_ask_sessions(10).unwrap().len(), 1);
+                    page.create_session(cx);
+                    let text_id = page.active.unwrap();
+                    assert_eq!(
+                        library.ask_session_source(text_id).unwrap(),
+                        Some(("text_note".into(), "text-1".into()))
+                    );
+
+                    page.open_session(audio.id, window, cx);
+                    assert_eq!(
+                        page.scope.as_ref().map(|s| &s.0),
+                        Some(&AskScope::LocalMeeting(audio_id))
+                    );
+                    assert_eq!(page.messages[0].id, Some(earlier.id));
+                    page.start_request(
+                        "Earlier audio question".into(),
+                        audio.id,
+                        earlier.id,
+                        "Audio-only material".into(),
+                        vec![],
+                        &[],
+                        cx,
+                    );
+                    let request_id = page.pending.unwrap();
+
+                    assert_eq!(page.side_panel(Some(&note)), None);
+                    assert_eq!(page.side_panel(Some(&AskScope::LocalMeeting(audio_id))), None);
+                    assert_eq!(data.read(cx).section, Section::Documents);
+                    page.open_session(text_id, window, cx);
+                    data.update(cx, |data, _| {
+                        data.ask_knowledge_results
+                            .push((request_id, Ok("Audio answer".into())))
+                    });
+                    page.apply_result(cx);
+                    assert!(page.messages.is_empty());
+                    assert_eq!(
+                        library.ask_messages(audio.id).unwrap()[1].content,
+                        "Audio answer"
+                    );
+                    page.open_session(audio.id, window, cx);
+                    assert_eq!(page.messages[1].content, "Audio answer");
+                });
+            })
+            .unwrap();
+    }
 
     #[test]
     fn knowledge_index_blocks_stale_queries_and_retries_only_when_needed() {

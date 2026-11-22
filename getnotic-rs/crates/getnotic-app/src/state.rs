@@ -19,6 +19,7 @@ pub enum Section {
     Ask,
     Wiki,
     LiveTranscription,
+    Downloads,
     Settings,
 }
 
@@ -154,7 +155,6 @@ pub struct AppData {
     pub recording_audio_source: getnotic_engine::AudioSource,
     pub processing: HashMap<Uuid, ProcessingStage>,
     /// Completed Ask AI requests for the open meeting panel.
-    pub ask_ai_results: Vec<(Uuid, Result<String, String>)>,
     pub ask_knowledge_results: Vec<(Uuid, Result<String, String>)>,
     /// File names waiting to be imported, the one in progress first.
     pub importing: Vec<SharedString>,
@@ -307,7 +307,6 @@ impl AppData {
             leave_live_after_stop: None,
             recording_audio_source: getnotic_engine::AudioSource::Microphone,
             processing: HashMap::new(),
-            ask_ai_results: Vec::new(),
             ask_knowledge_results: Vec::new(),
             import_task: None,
             import_progress: None,
@@ -381,6 +380,10 @@ impl AppData {
         self.document_focus = Some(document_id.into());
         self.section = Section::Documents;
         cx.notify();
+    }
+
+    pub fn open_scoped_ask(&mut self, scope: AskScope, title: String, cx: &mut Context<Self>) {
+        cx.emit(AppEvent::OpenScopedAsk(scope, title));
     }
 
     pub fn open_settings(&mut self, category: SettingsCategory, cx: &mut Context<Self>) {
@@ -885,11 +888,27 @@ impl AppData {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AskScope {
+    Document(String),
+    LocalMeeting(Uuid),
+}
+
+impl AskScope {
+    pub fn source(&self) -> (&'static str, String) {
+        match self {
+            Self::Document(id) => ("text_note", id.clone()),
+            Self::LocalMeeting(id) => ("local_meeting", id.to_string()),
+        }
+    }
+}
+
 /// Requests that the engine bridge (in `main.rs`) handles. Results come back
 /// as changes to `AppData` fields (`processing`, `ask_stream`, `downloads`,
 /// `digest_running`, …) followed by `revision` bumps when files changed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AppEvent {
+    OpenScopedAsk(AskScope, String),
     /// Navigation away from the live transcription page while recording.
     ConfirmLeaveLiveTranscription(Section),
     ShowLogin,
@@ -903,13 +922,6 @@ pub enum AppEvent {
         meeting_id: Uuid,
         transcribe: bool,
         summarize: bool,
-    },
-    AskMeeting {
-        meeting_id: Uuid,
-        request_id: Uuid,
-        question: String,
-        history: Vec<(String, String)>,
-        answer_language: String,
     },
     AskKnowledge {
         request_id: Uuid,

@@ -548,7 +548,7 @@ impl Inner {
             }
         }
 
-        crate::link_download::prepare_translation(library, &meeting, &settings)?;
+        crate::link_download::prepare_translation(library, &meeting, &settings, None)?;
 
         if job.summarize {
             let Some(transcript) = library.transcript(&meeting)? else {

@@ -21,7 +21,7 @@ use crate::pages::{
     settings::SettingsPage,
     wiki::WikiPageView,
 };
-use crate::state::{AppData, BackgroundKind, RecordingState, Section};
+use crate::state::{AppData, AskScope, BackgroundKind, RecordingState, Section};
 use crate::theme::{LbThemeExt as _, metric, ty};
 use crate::ui::{self, Ico, echo};
 
@@ -77,6 +77,7 @@ pub struct Workspace {
     ask: Entity<crate::pages::ask::AskPage>,
     wiki: Entity<WikiPageView>,
     settings: Entity<SettingsPage>,
+    downloads: Entity<crate::pages::link_download::LinkDownload>,
     live_transcription: Entity<crate::pages::live_transcription::LiveTranscriptionPage>,
     login: Entity<LoginPage>,
     sidebar_open: bool,
@@ -89,6 +90,8 @@ impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let data = AppData::global(cx);
         let documents = cx.new(|cx| DocumentsPage::new(window, cx));
+        let meetings = cx.new(|cx| MeetingsPage::new(window, cx));
+        let ask = cx.new(|cx| crate::pages::ask::AskPage::new(data.clone(), window, cx));
         let leave_live_subscription =
             cx.subscribe_in(&data, window, |this, _, event, window, cx| {
                 if let crate::state::AppEvent::ConfirmLeaveLiveTranscription(target) = event {
@@ -103,6 +106,9 @@ impl Workspace {
             }
         });
         let subscriptions = vec![
+            cx.observe(&ask, |_, _, cx| cx.notify()),
+            cx.observe(&documents, |_, _, cx| cx.notify()),
+            cx.observe(&meetings, |_, _, cx| cx.notify()),
             leave_live_subscription,
             cx.observe_in(&data, window, |this, _, window, cx| {
                 if this.data.read(cx).auth_state == crate::state::AuthState::LoggedIn {
@@ -124,13 +130,14 @@ impl Workspace {
             }),
             login_subscription,
         ];
-        let ask = cx.new(|cx| crate::pages::ask::AskPage::new(data.clone(), window, cx));
         Self {
-            meetings: cx.new(|cx| MeetingsPage::new(window, cx)),
+            meetings,
             documents: documents.clone(),
             ask,
             wiki: cx.new(|cx| WikiPageView::new(data.clone(), window, cx)),
             settings: cx.new(|cx| SettingsPage::new(window, documents.clone(), cx)),
+            downloads: cx
+                .new(|cx| crate::pages::link_download::LinkDownload::new(data.clone(), window, cx)),
             live_transcription: cx.new(|cx| {
                 crate::pages::live_transcription::LiveTranscriptionPage::new(
                     data.clone(),
@@ -199,6 +206,7 @@ impl Workspace {
             Section::Wiki => parts(&self.wiki, window, cx),
             Section::LiveTranscription => parts(&self.live_transcription, window, cx),
             Section::Settings => parts(&self.settings, window, cx),
+            Section::Downloads => parts(&self.downloads, window, cx),
         }
     }
 
@@ -591,6 +599,19 @@ impl Workspace {
                     .child(
                         h_flex().w_full().child(
                             row(
+                                "sidebar-downloads",
+                                Ico::Download,
+                                e.secondary,
+                                getnotic_i18n::tr("Web Notes"),
+                                section == Section::Downloads,
+                            )
+                            .w_auto()
+                            .on_click(navigate(Section::Downloads)),
+                        ),
+                    )
+                    .child(
+                        h_flex().w_full().child(
+                            row(
                                 "sidebar-settings",
                                 Ico::Settings,
                                 e.secondary,
@@ -922,6 +943,26 @@ impl Render for Workspace {
         let login = self.login.clone();
         let toast = self.render_toast(cx);
         let sidebar_open = self.sidebar_open;
+        let source = match section {
+            Section::Documents => self.documents.read(cx).selected_document_id()
+                .map(|id| AskScope::Document(id.into())),
+            Section::Meetings => self.meetings.read(cx).selected_meeting_id().map(AskScope::LocalMeeting),
+            _ => None,
+        };
+        let side = self.ask.update(cx, |ask, _| ask.side_panel(source.as_ref()));
+        let page = if let Some((expanded, width)) = side {
+            let available = window.viewport_size().width - if sidebar_open { metric::SIDEBAR_WIDTH } else { px(0.) };
+            let expanded = expanded || available < px(640.);
+            h_flex().size_full()
+                .when(!expanded, |row| row.child(div().flex_1().min_w_0().h_full().child(page)))
+                .child(div().h_full().min_w_0().border_l_1().border_color(lb.separator)
+                    .when(expanded, |panel| panel.flex_1())
+                    .when(!expanded, |panel| panel.flex_none().w(px(width).min(available - px(280.))))
+                    .child(self.ask.clone()))
+                .into_any_element()
+        } else {
+            page
+        };
 
         h_flex()
             .size_full()

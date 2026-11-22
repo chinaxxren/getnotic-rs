@@ -271,6 +271,7 @@ pub(super) fn complete(transcript: &mut Transcript, task: &PendingTranslation, t
 /// translate revised spans again rather than attaching stale text to a different speaker.
 pub(super) fn carry_forward(previous: &Transcript, recovered: &mut Transcript) {
     recovered.local_asr_model = previous.local_asr_model.clone();
+    recovered.download_translation_target = previous.download_translation_target.clone();
     let Some(mut options) = previous.local_translation.clone() else {
         return;
     };

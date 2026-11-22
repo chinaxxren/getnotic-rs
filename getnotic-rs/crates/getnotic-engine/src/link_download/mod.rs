@@ -1,26 +1,30 @@
 //! Local link acquisition. No account, remote transcription or remote summary client is used.
 mod subtitles;
+mod tools;
 use anyhow::{Context, Result, ensure};
 use getnotic_core::settings::{ModelSource, SummarizerBackend, TranscriptionProviderConfig};
 use getnotic_core::{Library, Meeting, Settings, Transcript};
 use serde_json::Value;
 use std::{
     fs,
-    io::Read,
+    io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
+pub use tools::{Tool, install_tool};
 
 pub const APP_NAME: &str = "Downloaded link";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Failure {
     Cancelled,
     Authentication,
+    BrowserAccessDenied,
     MissingDownloader,
     MissingFfmpeg,
+    MissingJavascript,
     MissingModel,
     Browser,
     Download,
@@ -31,9 +35,11 @@ impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(getnotic_i18n::tr(match self {
             Self::Cancelled => "Link download cancelled.",
-            Self::Authentication => "This website requires browser sign-in. Allow access to the default browser's most recently used profile for this link?",
+            Self::Authentication => "The website denied the download request. Browser sign-in may help, but the site may still block downloads.",
+            Self::BrowserAccessDenied => "The website still denied the download request after retrying with browser sign-in. Signing in again may not resolve this.",
             Self::MissingDownloader => "Install yt-dlp to download links, then try again.",
             Self::MissingFfmpeg => "FFmpeg is missing or cannot run. Download or repair FFmpeg and ffprobe, then retry. Subtitle downloads do not need them.",
+            Self::MissingJavascript => "This link requires a JavaScript runtime. Install Deno and try again.",
             Self::MissingModel => "Local transcription models are missing. The downloaded audio is kept.",
             Self::Browser => "Could not read the default browser's recent profile or cookies. Sign in there and check browser access permissions, then retry.",
             Self::Download => "The link could not be downloaded. Check the address, network and yt-dlp version, then retry.",
@@ -46,23 +52,48 @@ impl std::error::Error for Failure {}
 
 #[derive(Clone, Debug)]
 pub enum Progress {
+    Installing(Tool, u64, u64),
     Reading,
     Subtitles,
     Audio,
     Transcribing,
     Saving,
     Video,
+    MediaPercent(u8),
+    MediaProcessing,
+    Title(String),
     Saved(Meeting),
 }
 impl Progress {
     pub fn label(&self) -> String {
         getnotic_i18n::tr(match self {
-            Self::Reading => "Reading link information…",
+            Self::Installing(tool, done, total) => {
+                return getnotic_i18n::format(
+                    "Installing {tool}… {percent}%",
+                    &[
+                        ("tool", tool.label().into()),
+                        (
+                            "percent",
+                            (done.saturating_mul(100) / (*total).max(1))
+                                .min(100)
+                                .to_string(),
+                        ),
+                    ],
+                );
+            }
+            Self::Reading | Self::Title(_) => "Reading link information…",
             Self::Subtitles => "Downloading subtitles…",
             Self::Audio => "Downloading audio…",
             Self::Transcribing => "Transcribing on this device…",
             Self::Saving | Self::Saved(_) => "Saving local note…",
             Self::Video => "Downloading video…",
+            Self::MediaPercent(percent) => {
+                return getnotic_i18n::format(
+                    "Downloading media stream… {percent}%",
+                    &[("percent", percent.to_string())],
+                );
+            }
+            Self::MediaProcessing => "Processing media…",
         })
         .to_string()
     }
@@ -86,11 +117,19 @@ pub fn validate_url(value: &str) -> Result<String> {
 }
 
 pub fn executable(name: &str) -> Option<PathBuf> {
-    let filename = if cfg!(windows) {
+    let filename = binary_name(name);
+    system_tool(&filename, name == "ffmpeg")
+}
+
+fn binary_name(name: &str) -> String {
+    if cfg!(windows) {
         format!("{name}.exe")
     } else {
         name.into()
-    };
+    }
+}
+
+fn system_tool(filename: &str, needs_probe: bool) -> Option<PathBuf> {
     let mut folders: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
@@ -105,18 +144,23 @@ pub fn executable(name: &str) -> Option<PathBuf> {
     folders
         .into_iter()
         .filter(|p| p.is_absolute())
-        .map(|p| p.join(&filename))
+        .map(|p| p.join(filename))
         .find(|p| {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-            }
-            #[cfg(not(unix))]
-            {
-                p.is_file()
-            }
+            usable_executable(p)
+                && (!needs_probe || usable_executable(&p.with_file_name(binary_name("ffprobe"))))
         })
+}
+
+fn usable_executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
 }
 
 fn checked(cancel: &AtomicBool) -> Result<()> {
@@ -127,13 +171,12 @@ fn checked(cancel: &AtomicBool) -> Result<()> {
     }
 }
 
-fn base_command(binary: &Path, cookie: Option<&str>) -> Command {
+fn base_command(binary: &Path, cookie: Option<&str>, deno: Option<&Path>) -> Command {
     let mut command = Command::new(binary);
     command.args([
         "--ignore-config",
         "--no-plugin-dirs",
         "--no-playlist",
-        "--no-warnings",
         "--no-progress",
         "--no-cache-dir",
         "--socket-timeout",
@@ -143,6 +186,16 @@ fn base_command(binary: &Path, cookie: Option<&str>) -> Command {
         "--fragment-retries",
         "2",
     ]);
+    if let Some(dir) = deno.and_then(Path::parent) {
+        // Deno is yt-dlp's default JS runtime. Older builds do not understand --js-runtimes.
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        if let Ok(path) = std::env::join_paths(
+            std::iter::once(dir.to_owned())
+                .chain(std::env::split_paths(&path).filter(|directory| directory.is_absolute())),
+        ) {
+            command.env("PATH", path);
+        }
+    }
     if let Some(cookie) = cookie {
         command.args(["--cookies-from-browser", cookie]);
     }
@@ -158,6 +211,38 @@ fn limited_read(mut pipe: impl Read) -> Vec<u8> {
 }
 
 fn run(command: &mut Command, cancel: &AtomicBool) -> Result<Vec<u8>> {
+    run_command(command, cancel, None)
+}
+
+fn run_media(
+    command: &mut Command,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<()> {
+    run_command(command, cancel, Some(progress)).map(|_| ())
+}
+
+fn media_progress(line: &str) -> Option<Progress> {
+    let line = line.trim();
+    if line == "getnotic-postprocess" {
+        return Some(Progress::MediaProcessing);
+    }
+    let percent: f32 = line
+        .strip_prefix("getnotic-progress:")?
+        .strip_suffix('%')?
+        .trim()
+        .parse()
+        .ok()?;
+    (0.0..=100.0)
+        .contains(&percent)
+        .then_some(Progress::MediaPercent(percent as u8))
+}
+
+fn run_command(
+    command: &mut Command,
+    cancel: &AtomicBool,
+    mut progress: Option<&mut dyn FnMut(Progress)>,
+) -> Result<Vec<u8>> {
     checked(cancel)?;
     command
         .stdin(Stdio::null())
@@ -176,10 +261,43 @@ fn run(command: &mut Command, cancel: &AtomicBool) -> Result<Vec<u8>> {
     let mut child = command.spawn().map_err(|_| Failure::Download)?;
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
-    let out = std::thread::spawn(move || limited_read(stdout));
+    let (tx, rx) = std::sync::mpsc::sync_channel(16);
+    let reporting = progress.is_some();
+    let out = std::thread::spawn(move || {
+        if !reporting {
+            return limited_read(stdout);
+        }
+        let mut output = BufReader::new(stdout);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            match output.by_ref().take(8192).read_until(b'\n', &mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(8192) if !line.ends_with(b"\n") => {
+                    let _ = output.skip_until(b'\n');
+                }
+                Ok(_) => {
+                    if let Ok(line) = std::str::from_utf8(&line)
+                        && let Some(event) = media_progress(line)
+                    {
+                        let _ = tx.try_send(event);
+                    }
+                }
+            }
+        }
+        Vec::new()
+    });
     let err = std::thread::spawn(move || limited_read(stderr));
     let started = Instant::now();
+    let mut report = || {
+        if let Some(progress) = progress.as_mut() {
+            for event in rx.try_iter().take(16) {
+                progress(event);
+            }
+        }
+    };
     let status = loop {
+        report();
         if cancel.load(Ordering::Relaxed) || started.elapsed() > Duration::from_secs(2 * 60 * 60) {
             #[cfg(unix)]
             unsafe {
@@ -209,10 +327,24 @@ fn run(command: &mut Command, cancel: &AtomicBool) -> Result<Vec<u8>> {
     let stdout = out.join().unwrap_or_default();
     let stderr = err.join().unwrap_or_default();
     checked(cancel)?;
+    report();
     if !status.map_err(|_| Failure::Download)?.success() {
         return Err(classify_error(&String::from_utf8_lossy(&stderr)).into());
     }
     Ok(stdout)
+}
+
+fn media_progress_args(command: &mut Command) -> &mut Command {
+    command.args([
+        "--progress",
+        "--newline",
+        "--progress-delta",
+        "0.4",
+        "--progress-template",
+        "download:getnotic-progress:%(progress._percent_str)s",
+        "--progress-template",
+        "postprocess:getnotic-postprocess",
+    ])
 }
 
 fn classify_error(stderr: &str) -> Failure {
@@ -245,6 +377,8 @@ fn classify_error(stderr: &str) -> Failure {
     .any(|s| lower.contains(s))
     {
         Failure::Authentication
+    } else if lower.contains("no supported javascript runtime could be found") {
+        Failure::MissingJavascript
     } else {
         Failure::Download
     }
@@ -293,8 +427,8 @@ pub fn download(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Meeting> {
-    let binary = executable("yt-dlp").ok_or(Failure::MissingDownloader)?;
-    let ffmpeg = executable("ffmpeg");
+    let binary = tools::resolve(library.paths(), Tool::YtDlp).ok_or(Failure::MissingDownloader)?;
+    let ffmpeg = tools::resolve(library.paths(), Tool::Ffmpeg);
     download_with_tools(
         library,
         request,
@@ -318,7 +452,8 @@ fn download_with_tools(
         .prefix(".link-download-")
         .tempdir_in(library.paths().root())
         .map_err(|_| Failure::Storage)?;
-    let mut command = base_command(binary, request.cookie.as_deref());
+    let deno = tools::resolve(library.paths(), Tool::Deno);
+    let mut command = base_command(binary, request.cookie.as_deref(), deno.as_deref());
     progress(Progress::Reading);
     command.args(["--dump-single-json", "--skip-download", "--", &url]);
     let info: Value =
@@ -335,13 +470,15 @@ fn download_with_tools(
         .filter(|c| !c.is_control())
         .take(240)
         .collect();
+    progress(Progress::Title(title.clone()));
     let mut transcript = None;
     let mut auth_failure = false;
+    let mut js_missing = false;
     for candidate in subtitles::candidates(&info, &request.language) {
         checked(cancel)?;
         progress(Progress::Subtitles);
         let attempt = tempfile::tempdir_in(temp.path()).map_err(|_| Failure::Storage)?;
-        let mut command = base_command(binary, request.cookie.as_deref());
+        let mut command = base_command(binary, request.cookie.as_deref(), deno.as_deref());
         command
             .args([
                 "--skip-download",
@@ -387,6 +524,7 @@ fn download_with_tools(
             Err(error) => match error.downcast_ref::<Failure>() {
                 Some(Failure::Cancelled | Failure::Browser) => return Err(error),
                 Some(Failure::Authentication) => auth_failure = true,
+                Some(Failure::MissingJavascript) => js_missing = true,
                 _ => {}
             },
         }
@@ -396,11 +534,14 @@ fn download_with_tools(
         if auth_failure && request.cookie.is_none() {
             return Err(Failure::Authentication.into());
         }
+        if js_missing {
+            return Err(Failure::MissingJavascript.into());
+        }
         let ffmpeg = ffmpeg.ok_or(Failure::MissingFfmpeg)?;
         verify_ffmpeg(ffmpeg, cancel)?;
         progress(Progress::Audio);
-        let mut command = base_command(&binary, request.cookie.as_deref());
-        command
+        let mut command = base_command(binary, request.cookie.as_deref(), deno.as_deref());
+        media_progress_args(&mut command)
             .args(["-f", "bestaudio/best", "--ffmpeg-location"])
             .arg(ffmpeg.parent().unwrap())
             .args([
@@ -413,7 +554,7 @@ fn download_with_tools(
             ])
             .arg(temp.path().join("audio.%(ext)s"))
             .args(["--", &url]);
-        run(&mut command, cancel)?;
+        run_media(&mut command, cancel, progress)?;
         let path = temp.path().join("audio.wav");
         ensure!(
             path.is_file() && fs::metadata(&path)?.len() > 44,
@@ -423,13 +564,15 @@ fn download_with_tools(
     }
     checked(cancel)?;
     progress(Progress::Saving);
-    save_download(
+    let meeting = save_download(
         library,
         &title,
         temp.path(),
         transcript.as_ref(),
         audio.as_deref(),
-    )
+    )?;
+    progress(Progress::Saved(meeting.clone()));
+    Ok(meeting)
 }
 
 fn save_download(
@@ -461,7 +604,7 @@ fn save_download(
             fs::rename(&subtitle, folder.join(subtitle.file_name().unwrap()))?;
         }
         if let Some(transcript) = transcript {
-            save_text(library, &meeting, transcript)?;
+            library.save_transcript(&meeting, transcript)?;
             meeting.recorded_duration = transcript.segments.last().map(|s| s.end);
         }
         library.save_meeting(&meeting)?;
@@ -474,20 +617,6 @@ fn save_download(
         return Err(Failure::Storage.into());
     }
     Ok(meeting)
-}
-
-fn save_text(library: &Library, meeting: &Meeting, transcript: &Transcript) -> Result<()> {
-    library.save_transcript(meeting, transcript)?;
-    library.save_notes(
-        meeting,
-        &transcript
-            .segments
-            .iter()
-            .map(|s| s.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n\n"),
-    )?;
-    Ok(())
 }
 
 pub fn local_settings(meeting: &Meeting, mut settings: Settings) -> Settings {
@@ -510,6 +639,7 @@ pub fn transcribe(
     library: &Library,
     meeting: &Meeting,
     settings: &Settings,
+    translation_target: Option<&str>,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<()> {
@@ -518,7 +648,7 @@ pub fn transcribe(
         .transcript(meeting)?
         .is_some_and(|t| !t.segments.is_empty())
     {
-        return queue_processing(library, meeting, settings);
+        return queue_processing(library, meeting, settings, translation_target);
     }
     let models = transcription_models(settings);
     if models.iter().any(|id| {
@@ -566,11 +696,13 @@ pub fn transcribe(
         "No speech was found in the downloaded audio."
     );
     progress(Progress::Saving);
-    save_text(library, meeting, &transcript).map_err(|_| Failure::Storage)?;
+    library
+        .save_transcript(meeting, &transcript)
+        .map_err(|_| Failure::Storage)?;
     library
         .reindex_meeting(meeting)
         .map_err(|_| Failure::Storage)?;
-    queue_processing(library, meeting, settings)
+    queue_processing(library, meeting, settings, translation_target)
 }
 
 /// Offline link imports need their own models even when live transcription is remote.
@@ -596,6 +728,7 @@ pub(super) fn prepare_translation(
     library: &Library,
     meeting: &Meeting,
     settings: &Settings,
+    translation_target: Option<&str>,
 ) -> Result<bool> {
     if meeting.app_name != APP_NAME {
         return Ok(false);
@@ -603,8 +736,19 @@ pub(super) fn prepare_translation(
     let Some(mut transcript) = library.transcript(meeting)? else {
         return Ok(false);
     };
+    let mut changed = false;
+    if let Some(target) = translation_target
+        && transcript.download_translation_target.as_deref() != Some(target)
+    {
+        transcript.download_translation_target = Some(target.into());
+        changed = true;
+    }
     if transcript.local_translation.is_none() && !transcript.segments.is_empty() {
         let mut translation_settings = settings.clone();
+        if let Some(target) = &transcript.download_translation_target {
+            translation_settings.live_translation = !target.is_empty();
+            translation_settings.live_target_language.clone_from(target);
+        }
         // A downloaded video's language is independent of the microphone language picker.
         translation_settings.live_source_language = transcript
             .chunks
@@ -643,9 +787,12 @@ pub(super) fn prepare_translation(
                     })
                     .collect();
                 transcript.local_translation = Some(options);
-                library.checkpoint_transcript(meeting, &transcript)?;
+                changed = true;
             }
         }
+    }
+    if changed {
+        library.checkpoint_transcript(meeting, &transcript)?;
     }
     Ok(transcript
         .local_translation
@@ -653,8 +800,13 @@ pub(super) fn prepare_translation(
         .is_some_and(|o| !o.pending.is_empty()))
 }
 
-fn queue_processing(library: &Library, meeting: &Meeting, settings: &Settings) -> Result<()> {
-    let translation_pending = prepare_translation(library, meeting, settings)?;
+fn queue_processing(
+    library: &Library,
+    meeting: &Meeting,
+    settings: &Settings,
+    translation_target: Option<&str>,
+) -> Result<()> {
+    let translation_pending = prepare_translation(library, meeting, settings, translation_target)?;
     if settings.auto_summarize || translation_pending {
         // Persist before returning to the dialog, so closing it cannot lose the work.
         library.enqueue_job(meeting.id, false, settings.auto_summarize, false)?;
@@ -663,22 +815,29 @@ fn queue_processing(library: &Library, meeting: &Meeting, settings: &Settings) -
 }
 
 /// Explicit video export is independent of subtitle-first note acquisition.
-pub fn save_video(request: &Request, destination: &Path, cancel: &AtomicBool) -> Result<()> {
+pub fn save_video(
+    paths: &getnotic_core::LibraryPaths,
+    request: &Request,
+    destination: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<()> {
     ensure!(
         !destination.exists(),
         "A file already exists there. Choose a different filename."
     );
     let url = validate_url(&request.url)?;
-    let binary = executable("yt-dlp").ok_or(Failure::MissingDownloader)?;
-    let ffmpeg = executable("ffmpeg").ok_or(Failure::MissingFfmpeg)?;
+    let binary = tools::resolve(paths, Tool::YtDlp).ok_or(Failure::MissingDownloader)?;
+    let ffmpeg = tools::resolve(paths, Tool::Ffmpeg).ok_or(Failure::MissingFfmpeg)?;
     verify_ffmpeg(&ffmpeg, cancel)?;
     let temp = tempfile::tempdir_in(
         destination
             .parent()
             .context("Choose a destination folder.")?,
     )?;
-    let mut command = base_command(&binary, request.cookie.as_deref());
-    command
+    let deno = tools::resolve(paths, Tool::Deno);
+    let mut command = base_command(&binary, request.cookie.as_deref(), deno.as_deref());
+    media_progress_args(&mut command)
         .args(["--ffmpeg-location"])
         .arg(ffmpeg.parent().unwrap())
         .args([
@@ -692,7 +851,7 @@ pub fn save_video(request: &Request, destination: &Path, cancel: &AtomicBool) ->
         ])
         .arg(temp.path().join("video.%(ext)s"))
         .args(["--", &url]);
-    run(&mut command, cancel)?;
+    run_media(&mut command, cancel, progress)?;
     checked(cancel)?;
     let mut source = fs::File::open(temp.path().join("video.mp4"))?;
     let mut output = fs::OpenOptions::new()
@@ -725,6 +884,25 @@ fn copy_video(source: &mut fs::File, output: &mut fs::File, cancel: &AtomicBool)
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn progress_is_only_read_from_bounded_media_events() {
+        assert!(matches!(
+            media_progress("getnotic-progress: 87.8%\r\n"),
+            Some(Progress::MediaPercent(87))
+        ));
+        assert!(matches!(
+            media_progress("getnotic-postprocess\n"),
+            Some(Progress::MediaProcessing)
+        ));
+        for line in [
+            "100%",
+            "getnotic-progress: N/A%",
+            "getnotic-progress: NaN%",
+            "getnotic-progress: 101%",
+        ] {
+            assert!(media_progress(line).is_none());
+        }
+    }
     #[test]
     #[ignore = "requires installed yt-dlp and FFmpeg; uses only a loopback fixture server"]
     fn installed_tools_download_subtitles_audio_and_video() {
@@ -830,7 +1008,11 @@ mod tests {
             let meeting =
                 download_with_tools(&library, &request, &binary, None, &cancelled, &mut |_| {})
                     .unwrap();
-            assert_eq!(library.notes(&meeting).unwrap(), "Local fixture captions");
+            assert_eq!(
+                library.transcript(&meeting).unwrap().unwrap().segments[0].text,
+                "Local fixture captions"
+            );
+            assert!(library.notes(&meeting).unwrap().is_empty());
             assert!(!meeting.has_system_track);
             if !with_media {
                 return;
@@ -853,10 +1035,32 @@ mod tests {
             assert_eq!((info.sample_rate, info.channels), (16_000, 1));
             assert!(info.duration_seconds() > 0.9);
             let destination = dir.path().join("export.mp4");
-            save_video(&request, &destination, &cancelled).unwrap();
+            let mut progress = Vec::new();
+            save_video(
+                library.paths(),
+                &request,
+                &destination,
+                &cancelled,
+                &mut |p| progress.push(p),
+            )
+            .unwrap();
+            assert!(
+                progress
+                    .iter()
+                    .any(|p| matches!(p, Progress::MediaPercent(_)))
+            );
             assert!(fs::metadata(&destination).unwrap().len() > 0);
             let original = fs::read(&destination).unwrap();
-            assert!(save_video(&request, &destination, &cancelled).is_err());
+            assert!(
+                save_video(
+                    library.paths(),
+                    &request,
+                    &destination,
+                    &cancelled,
+                    &mut |_| {}
+                )
+                .is_err()
+            );
             assert_eq!(fs::read(&destination).unwrap(), original);
         });
         done.store(true, Ordering::Relaxed);
@@ -928,10 +1132,10 @@ fi
         .unwrap();
         assert!(meeting.getnotic_meeting_id().is_none());
         assert_eq!(meeting.app_name, APP_NAME);
-        assert_eq!(library.notes(&meeting).unwrap(), "A subtitle note");
+        assert!(library.notes(&meeting).unwrap().is_empty());
         assert_eq!(
-            library.transcript(&meeting).unwrap().unwrap().segments[0].start,
-            1.
+            library.transcript(&meeting).unwrap().unwrap().segments[0].text,
+            "A subtitle note"
         );
         assert!(!meeting.has_system_track);
         assert!(!stages.iter().any(|s| matches!(s, Progress::Audio)));
@@ -950,6 +1154,7 @@ fi
             &library,
             &meeting,
             &Settings::default(),
+            None,
             &AtomicBool::new(false),
             &mut |_| {},
         )
@@ -982,9 +1187,9 @@ fi
         .unwrap();
         let settings = Settings {
             auto_summarize: true,
-            live_translation: true,
+            live_translation: false,
             live_source_language: "zh".into(),
-            live_target_language: "zh".into(),
+            live_target_language: "en".into(),
             summarizer_backend: SummarizerBackend::OpenAICompatible,
             ..Default::default()
         };
@@ -993,11 +1198,16 @@ fi
             &library,
             &meeting,
             &settings,
+            Some("zh"),
             &AtomicBool::new(false),
             &mut |_| {},
         )
         .unwrap();
         let transcript = library.transcript(&meeting).unwrap().unwrap();
+        assert_eq!(
+            transcript.download_translation_target.as_deref(),
+            Some("zh")
+        );
         let options = transcript.local_translation.as_ref().unwrap();
         assert_eq!(options.source_language, "en");
         assert_eq!(options.target_language, "zh");
@@ -1014,6 +1224,7 @@ fi
             &library,
             &meeting,
             &settings,
+            None,
             &AtomicBool::new(false),
             &mut |_| {},
         )
@@ -1027,11 +1238,14 @@ fi
 
     #[test]
     fn existing_downloads_prepare_translation_on_manual_retry_and_respect_language_and_toggles() {
-        for (source, target, translate, summarize, expected_pending) in [
-            ("en-GB", "en", true, true, false),
-            ("en", "zh", false, false, false),
-            ("en", "zh", true, false, true),
-            ("auto", "zh", true, true, true),
+        for (source, target, translate, summarize, download_target, expected_pending) in [
+            ("en-GB", "en", true, true, None, false),
+            ("en", "zh", false, false, None, false),
+            ("en", "zh", true, false, None, true),
+            ("auto", "zh", true, true, None, true),
+            ("en", "zh", true, true, Some(""), false),
+            ("zh-Hans", "en", true, false, Some("zh"), false),
+            ("en", "en", false, false, Some("ja"), true),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let library = Library::open(getnotic_core::LibraryPaths::new(dir.path())).unwrap();
@@ -1064,10 +1278,19 @@ fi
                 ..Default::default()
             };
             assert_eq!(
-                prepare_translation(&library, &meeting, &settings).unwrap(),
+                prepare_translation(&library, &meeting, &settings, download_target).unwrap(),
                 expected_pending
             );
-            queue_processing(&library, &meeting, &settings).unwrap();
+            let transcript = library.transcript(&meeting).unwrap().unwrap();
+            assert_eq!(
+                transcript.download_translation_target.as_deref(),
+                download_target
+            );
+            if let Some(options) = transcript.local_translation {
+                assert_eq!(options.target_language, download_target.unwrap_or(target));
+            }
+            // The durable pipeline receives no dialog state, including when a summary is retried.
+            queue_processing(&library, &meeting, &settings, None).unwrap();
             let job = library.job(meeting.id).unwrap();
             assert_eq!(job.is_some(), summarize || expected_pending);
             if let Some(job) = job {
@@ -1092,6 +1315,7 @@ fi
                 &library,
                 &meeting,
                 &Settings::default(),
+                Some("zh"),
                 &AtomicBool::new(true),
                 &mut |_| {}
             )
@@ -1144,7 +1368,7 @@ fi
         let settings = Settings::default();
         let calls = fs::read_to_string(dir.path().join("yt-dlp.log")).unwrap();
         for _ in 0..2 {
-            let result = transcribe(&library, &meeting, &settings, &cancelled, &mut |_| {});
+            let result = transcribe(&library, &meeting, &settings, None, &cancelled, &mut |_| {});
             assert_eq!(
                 result.unwrap_err().downcast_ref::<Failure>(),
                 Some(&Failure::MissingModel)
@@ -1180,7 +1404,8 @@ fi
         };
         let meeting = save_download(&library, &title, &source, Some(&transcript), None).unwrap();
         assert_eq!(meeting.title, title);
-        assert_eq!(library.notes(&meeting).unwrap(), "Hello");
+        assert_eq!(library.transcript(&meeting).unwrap(), Some(transcript));
+        assert!(library.notes(&meeting).unwrap().is_empty());
     }
 
     #[cfg(unix)]
@@ -1233,12 +1458,12 @@ fi
     }
     #[test]
     fn cookies_are_opt_in_and_user_config_plugins_are_disabled() {
-        let command = base_command(Path::new("yt-dlp"), None);
+        let command = base_command(Path::new("yt-dlp"), None, None);
         let args: Vec<_> = command.get_args().map(|s| s.to_string_lossy()).collect();
         assert!(args.contains(&"--ignore-config".into()));
         assert!(args.contains(&"--no-plugin-dirs".into()));
         assert!(!args.contains(&"--cookies-from-browser".into()));
-        let command = base_command(Path::new("yt-dlp"), Some("chrome:Profile 1"));
+        let command = base_command(Path::new("yt-dlp"), Some("chrome:Profile 1"), None);
         let args: Vec<_> = command.get_args().map(|s| s.to_string_lossy()).collect();
         assert!(
             args.windows(2)

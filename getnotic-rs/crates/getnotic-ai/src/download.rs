@@ -748,7 +748,7 @@ pub fn free_space(dir: &Path) -> Option<u64> {
 const MAX_EXTRACTED_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 const MAX_ENTRIES: usize = 200_000;
 
-/// Extracts a `.zip`, `.tar.gz`/`.tgz`, `.tar.bz2`/`.tbz2` or `.tar` into
+/// Extracts a `.zip`, `.tar.gz`/`.tgz`, `.tar.bz2`/`.tbz2`, `.tar.xz` (Linux) or `.tar` into
 /// `dest`. Entries that would land outside `dest` (absolute paths, `..`, links
 /// pointing out) fail the whole extraction.
 pub fn extract_archive(archive: &Path, dest: &Path) -> Result<()> {
@@ -761,6 +761,11 @@ pub fn extract_archive(archive: &Path, dest: &Path) -> Result<()> {
         extract_tar(flate2::read::GzDecoder::new(io::BufReader::new(file)), dest)
     } else if name.ends_with(".tar.bz2") || name.ends_with(".tbz2") || name.ends_with(".tbz") {
         extract_tar(bzip2::read::BzDecoder::new(io::BufReader::new(file)), dest)
+    } else if cfg!(target_os = "linux") && name.ends_with(".tar.xz") {
+        #[cfg(target_os = "linux")]
+        return extract_tar(xz2::read::XzDecoder::new(io::BufReader::new(file)), dest);
+        #[cfg(not(target_os = "linux"))]
+        unreachable!();
     } else if name.ends_with(".tar") {
         extract_tar(io::BufReader::new(file), dest)
     } else {

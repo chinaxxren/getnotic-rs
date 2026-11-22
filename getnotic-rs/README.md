@@ -501,25 +501,44 @@ cargo run -p getnotic-engine --example process_meeting -- <library> mic.wav syst
 
 ## Local link downloads
 
-Local Notes → **Link Download** accepts one HTTP(S) video link. Official Notes
-keeps its existing **Upload File** workflow. The separate link dialog downloads
+In Feature menu → **Web Notes**, click **Add downloads** and paste one
+HTTP(S) video or audio link per line. Click **Download** to start the queue or
+add to it. Invalid lines stay in the dialog's draft for correction. The list shows
+each title, status, and time. Use **More actions → Download details** for the full
+link, translation language, failure details, and retry options. One task runs at
+a time, and a failed task does not block the next link. Cancel tasks from **More actions**;
+removing a row or clearing finished rows does not delete notes or exported video.
+For audio and video transfers the percentage applies to the current media stream,
+not the entire workflow or a later conversion or transcription stage. Successes,
+failures and cancellations remain in the local download history. Unfinished
+tasks reappear as interrupted after restarting and require an explicit retry.
+Local Notes → **Link Download** opens the same page. Official Notes keeps its
+existing **Upload File** workflow. The page downloads
 usable subtitles first (preferred language, manual before automatic), falling
 back to audio and local transcription. It never calls the official import API.
 Downloaded sources stay with the note; failed local transcription can be retried
-without downloading again. The dialog also offers an explicit **Save video…**
-action after creating the note, without overwriting an existing file.
+without downloading again. The page also offers an explicit **Save video…**
+action in the row's **More actions** menu after creating the note, without overwriting an existing file.
 
-Install `yt-dlp` on PATH. Install `ffmpeg` (including `ffprobe`) when prompted for
-audio/video processing; subtitles work without it. On macOS, Homebrew's
-`/opt/homebrew/bin` and `/usr/local/bin` are also searched. The download buttons
-open the official installation pages; GetNotic does not install executables
-without user action. If audio needs local transcription and models are missing,
-install them in the link dialog, then retry. No model is needed to import subtitles.
+Use **Install and continue** when a link needs a missing tool. On macOS,
+Windows and Linux (x86-64 or ARM64), the app downloads pinned `yt-dlp`,
+FFmpeg + `ffprobe`, or Deno releases from GitHub, checks their size and SHA-256,
+then verifies they can run before activation under `runtimes/link-download` in
+the library. Other public imports waiting for that tool are queued again.
+No system PATH change, bundled binaries, or automatic updates.
+Existing system tools still work, including tools installed in Homebrew's default
+directories on macOS. FFmpeg is only needed for audio extraction or video export;
+Deno is only offered when the downloader reports a missing JavaScript runtime.
+If audio needs local transcription and models are missing, download them on the
+page and retry on the saved audio. No model is needed to import subtitles.
 
 After either subtitle import or audio transcription,
-the dialog wakes the existing durable processing queue: automatic summaries follow
-`auto_summarize`, and translation follows `live_translation` and the selected target
-language. The actual subtitle language is used as the source (older imports fall back
+the page wakes the existing durable processing queue: automatic summaries follow
+`auto_summarize`. Set the local translation language in **Add downloads**; the
+default is Simplified Chinese, and **Do not translate** opts out for that batch.
+The selection is independent of the live translation settings and survives retries
+and restarts. Older downloads without a saved selection still use the live settings.
+The actual subtitle language is used as the source (older imports fall back
 to the transcription language/auto-detection), not the microphone language picker.
 Same-language captions are not translated again. The built-in model generates the
 summary before translating the full transcript. Missing local text models leave the job
@@ -528,14 +547,19 @@ provider. Pending work survives restart. For an older downloaded note, **Generat
 summary / Retry** also prepares any missing translation tasks without downloading the
 video again.
 
-Only a login/access failure offers browser-cookie authorization. It uses the
-system default browser and its recent profile, never a browser picker or a
-fallback scan. Supported handlers are Chrome, Chromium, Edge, Brave, Firefox and
+**Use default browser sign-in if needed** is checked by default in **Add downloads**.
+Downloads first run without cookies. After a login/access failure, a link submitted
+with that option gets one automatic retry using the system default browser's recent
+profile, never a browser picker or a fallback scan. A later retry without a current
+grant can still explicitly authorize browser use in the failure details.
+Supported handlers are Chrome, Chromium, Edge, Brave, Firefox and
 Safari (macOS). Chromium uses `Local State`; Firefox uses session activity, not
 profile-folder modification times. Safari uses cookie-store activity as a heuristic.
 Unsupported handlers or ambiguous profiles
 report an error. Browser encryption, OS permissions and site restrictions can
-still prevent cookie access. Permission lasts only for that link in that dialog.
+still prevent cookie access. Permission lasts only for that link on the download
+page. Leaving the page cancels acquisition using browser authorization and clears
+all such authorizations. Public downloads continue while the app stays open.
 User yt-dlp configuration and plugins are disabled. Playlists and live streams
 are not supported. Keep yt-dlp current as websites change.
 

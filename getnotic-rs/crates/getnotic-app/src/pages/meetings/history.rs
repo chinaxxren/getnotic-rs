@@ -91,7 +91,9 @@ impl MeetingsPage {
                 )
                 .on_click(move |_, window, cx| {
                     if local {
-                        super::link_download::open(data.clone(), window, cx);
+                        data.update(cx, |data, cx| {
+                            data.navigate(crate::state::Section::Downloads, cx)
+                        });
                     } else {
                         super::list::choose_recordings(data.clone(), window, cx);
                     }

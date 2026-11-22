@@ -149,6 +149,7 @@ fn section_named(name: &str) -> Option<Section> {
         "meetings" => Section::Meetings,
         "documents" | "document" | "docs" => Section::Documents,
         "live" | "live-transcription" | "transcription" => Section::LiveTranscription,
+        "downloads" => Section::Downloads,
         "settings" | "settings-models" => Section::Settings,
         _ => return None,
     })

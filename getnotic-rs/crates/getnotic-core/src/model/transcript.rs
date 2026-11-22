@@ -26,6 +26,9 @@ pub struct Transcript {
     /// Unfinished local translations survive recording stop and pipeline retries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_translation: Option<LocalTranslation>,
+    /// Download-specific target; empty opts out, absent preserves legacy behavior.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_translation_target: Option<String>,
     /// A local recording's recovery must not switch to a newly configured cloud provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_asr_model: Option<String>,

@@ -15,9 +15,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, Entity,
@@ -202,7 +200,11 @@ impl DocumentsPage {
     }
 
     pub(crate) fn selected_document_id(&self) -> Option<&str> {
-        if self.editing { self.selected.as_deref() } else { None }
+        if self.editing {
+            self.selected.as_deref()
+        } else {
+            None
+        }
     }
 
     fn reset_view(&mut self, cx: &mut Context<Self>) {
@@ -1003,7 +1005,7 @@ impl DocumentsPage {
 
     fn return_from_detail(page: &Entity<Self>, cx: &mut App) {
         let data = page.read(cx).data.clone();
-        let return_to_ask = data.read(cx).return_to_ask;
+        let target = data.read(cx).return_to.unwrap_or(Section::Documents);
         if !page.update(cx, |page, cx| {
             if !page.save_before_window_close(cx) {
                 return false;
@@ -1011,7 +1013,7 @@ impl DocumentsPage {
             if page.draft.is_some() {
                 page.clear_editor();
             }
-            if !return_to_ask {
+            if target == Section::Documents {
                 page.editing = false;
                 page.show_trash = false;
                 cx.notify();
@@ -1021,13 +1023,8 @@ impl DocumentsPage {
             return;
         }
         data.update(cx, |data, cx| {
-            data.return_to_ask = false;
+            data.return_to = None;
             data.document_focus = None;
-            let target = if return_to_ask {
-                Section::Ask
-            } else {
-                Section::Documents
-            };
             data.navigate(target, cx);
         });
     }
@@ -1953,19 +1950,29 @@ impl Page for DocumentsPage {
                             let markdown = page.clone();
                             let pdf = page.clone();
                             menu.when(can_ask, |menu| {
-                                menu.item(PopupMenuItem::new(getnotic_i18n::tr("Ask this note"))
-                                    .on_click(move |_, _, cx| {
-                                        ask.update(cx, |page, cx| page.ask_document(cx));
-                                    }))
+                                menu.item(
+                                    PopupMenuItem::new(getnotic_i18n::tr("Ask this note"))
+                                        .on_click(move |_, _, cx| {
+                                            ask.update(cx, |page, cx| page.ask_document(cx));
+                                        }),
+                                )
                             })
-                            .item(PopupMenuItem::new(getnotic_i18n::tr("Export Markdown"))
-                                .on_click(move |_, window, cx| {
-                                    markdown.update(cx, |page, cx| page.export_markdown(window, cx));
-                                }))
-                            .item(PopupMenuItem::new(getnotic_i18n::tr("Export PDF"))
-                                .on_click(move |_, window, cx| {
-                                    pdf.update(cx, |page, cx| page.export_pdf(window, cx));
-                                }))
+                            .item(
+                                PopupMenuItem::new(getnotic_i18n::tr("Export Markdown")).on_click(
+                                    move |_, window, cx| {
+                                        markdown.update(cx, |page, cx| {
+                                            page.export_markdown(window, cx)
+                                        });
+                                    },
+                                ),
+                            )
+                            .item(
+                                PopupMenuItem::new(getnotic_i18n::tr("Export PDF")).on_click(
+                                    move |_, window, cx| {
+                                        pdf.update(cx, |page, cx| page.export_pdf(window, cx));
+                                    },
+                                ),
+                            )
                         }),
                 )
             })

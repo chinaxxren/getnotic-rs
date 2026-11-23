@@ -6,14 +6,30 @@ use getnotic_core::settings::AppTheme;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{Context, IntoElement as _, ParentElement as _, Styled as _, div, px};
+use gpui_kit::{Context, IntoElement as _, ParentElement as _, Styled as _, div, px, size};
 
 use super::{Section, SettingsPage, catalog};
 use crate::theme::LbThemeExt as _;
 use crate::ui::settings_row;
 
 const THEMES: [AppTheme; 3] = [AppTheme::System, AppTheme::Light, AppTheme::Dark];
+const WINDOW_SIZES: [Option<[u32; 2]>; 4] = [
+    None,
+    Some([1280, 760]),
+    Some([1440, 900]),
+    Some([1600, 1000]),
+];
 pub const REPOSITORY: &str = "https://github.com/stevyhacker/GetNotic";
+
+pub(super) fn window_size_label(preference: Option<[u32; 2]>) -> String {
+    let [width, height] = crate::configured_window_size(preference);
+    let dimensions = format!("{width} × {height}");
+    if preference.is_none() {
+        format!("{} ({dimensions})", getnotic_i18n::tr("Default"))
+    } else {
+        dimensions
+    }
+}
 
 impl SettingsPage {
     pub(super) fn general_sections(&mut self, cx: &mut Context<Self>) -> Vec<Section> {
@@ -122,6 +138,36 @@ impl SettingsPage {
                         cx,
                     ),
                     self.is_focused("settings.appTheme"),
+                    cx,
+                ),
+            )
+            .row(
+                "settings.windowSize",
+                settings_row::row(
+                    "settings.windowSize",
+                    getnotic_i18n::tr("Main window size"),
+                    None,
+                    settings_row::picker(
+                        "settings-window-size",
+                        window_size_label(settings.window_size),
+                        WINDOW_SIZES
+                            .iter()
+                            .map(|&option| (window_size_label(option).into(), option == settings.window_size))
+                            .collect(),
+                        move |index, window, cx| {
+                            let preference = WINDOW_SIZES[index];
+                            data.update(cx, |data, cx| {
+                                data.update_settings(|s| s.window_size = preference, cx);
+                            });
+                            if !window.is_fullscreen() && !window.is_maximized() {
+                                let [width, height] = crate::configured_window_size(preference);
+                                let display = window.display(cx).map(|display| display.bounds().size);
+                                let (target, _) = crate::window_sizes(display, size(px(width as f32), px(height as f32)));
+                                window.resize(target);
+                            }
+                        },
+                    ),
+                    self.is_focused("settings.windowSize"),
                     cx,
                 ),
             );

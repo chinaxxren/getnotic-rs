@@ -501,7 +501,7 @@ cargo run -p getnotic-engine --example process_meeting -- <library> mic.wav syst
 
 ## Local link downloads
 
-In Feature menu → **Web Notes**, click **Add downloads** and paste one
+In Feature menu → **Downloaded Notes**, click **Add downloads** and paste one
 HTTP(S) video or audio link per line. Click **Download** to start the queue or
 add to it. Invalid lines stay in the dialog's draft for correction. The list shows
 each title, status, and time. Use **More actions → Download details** for the full
@@ -560,6 +560,10 @@ report an error. Browser encryption, OS permissions and site restrictions can
 still prevent cookie access. Permission lasts only for that link on the download
 page. Leaving the page cancels acquisition using browser authorization and clears
 all such authorizations. Public downloads continue while the app stays open.
+For troubleshooting, search the library's `logs/getnotic.log` for
+`getnotic_engine::link_download`. Each run has a `run_id` that ties together
+the failed stage, subprocess outcome, and browser sign-in retries. The log stores
+known error indicators such as `http_403` or `cookie_decryption`, not raw helper output.
 User yt-dlp configuration and plugins are disabled. Playlists and live streams
 are not supported. Keep yt-dlp current as websites change.
 

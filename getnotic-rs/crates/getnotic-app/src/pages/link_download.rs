@@ -152,6 +152,7 @@ fn acquire_with_browser_fallback<T>(
         // Navigation either revokes an unused grant or cancels an authenticated run.
         *state = BrowserFallback::InUse;
     }
+    download::download_event(format_args!("event=browser_retry reason=authentication"));
     request.cookie = Some(browser_cookie_argument()?);
     if cancel.load(Ordering::Relaxed) {
         return Err(Failure::Cancelled.into());
@@ -161,8 +162,17 @@ fn acquire_with_browser_fallback<T>(
 
 fn browser_cookie_argument() -> Result<String, Failure> {
     getnotic_platform::browser_profile::default_profile()
-        .map(|profile| profile.cookie_argument())
-        .map_err(|_| Failure::Browser)
+        .map(|profile| {
+            download::download_event(format_args!(
+                "event=browser_profile_resolved browser={}",
+                profile.browser
+            ));
+            profile.cookie_argument()
+        })
+        .map_err(|_| {
+            download::download_event(format_args!("event=browser_profile_unavailable"));
+            Failure::Browser
+        })
 }
 
 impl Queue {
@@ -578,6 +588,7 @@ impl LinkDownload {
         } else {
             settings.transcription_language.clone()
         };
+        let run_id = uuid::Uuid::new_v4();
 
         cx.spawn(async move |this, cx| {
             let video = if let Some(receiver) = receiver {
@@ -611,68 +622,99 @@ impl LinkDownload {
             let token = cancel.clone();
             let (result, cookie, installed) = cx
                 .background_spawn(async move {
-                    let mut request = Request {
-                        url,
-                        cookie,
-                        language,
-                    };
-                    let mut installed = None;
-                    let result = (|| {
-                        let mut progress = |p| {
-                            let _ = tx.send_blocking(p);
+                    download::with_download_run(run_id, || {
+                        let started = std::time::Instant::now();
+                        download::download_event(format_args!(
+                            "event=run_start task_id={id} video_export={is_video} reuse_local_note={} install={:?} explicit_browser_sign_in={} reuse_browser_profile={}",
+                            saved.is_some(), start.install, start.allow_cookies, cookie.is_some(),
+                        ));
+                        let mut request = Request {
+                            url,
+                            cookie,
+                            language,
                         };
-                        if let Some(tool) = start.install {
-                            download::install_tool(library.paths(), tool, &token, &mut progress)?;
-                            installed = Some(tool);
-                            progress(initial);
-                        }
-                        if token.load(Ordering::Relaxed) {
-                            return Err(Failure::Cancelled.into());
-                        }
-                        if start.allow_cookies && request.cookie.is_none() {
-                            request.cookie = Some(browser_cookie_argument()?);
-                        }
-                        if let Some(destination) = destination {
-                            acquire_with_browser_fallback(
-                                &mut request,
-                                &browser_fallback,
-                                &token,
-                                browser_cookie_argument,
-                                |request| {
-                                    download::save_video(
-                                        library.paths(),
-                                        request,
-                                        &destination,
-                                        &token,
-                                        &mut progress,
-                                    )
-                                },
-                            )?;
-                        } else {
-                            let meeting = match saved {
-                                Some(meeting) => meeting,
-                                None => acquire_with_browser_fallback(
+                        let mut installed = None;
+                        let result = (|| {
+                            let mut previous_stage = None;
+                            let mut progress = |p| {
+                                let stage = match &p {
+                                    Progress::Installing(..) => Some("install_tool"),
+                                    Progress::Reading => Some("metadata"),
+                                    Progress::Subtitles => Some("subtitles"),
+                                    Progress::Audio => Some("audio"),
+                                    Progress::Transcribing => Some("transcription"),
+                                    Progress::Saving => Some("save_note"),
+                                    Progress::Video => Some("video"),
+                                    Progress::MediaProcessing => Some("media_processing"),
+                                    Progress::Saved(_) => Some("note_saved"),
+                                    Progress::Title(_) | Progress::MediaPercent(_) => None,
+                                };
+                                if let Some(stage) = stage && previous_stage != Some(stage) {
+                                    download::download_event(format_args!("event=stage stage={stage}"));
+                                    previous_stage = Some(stage);
+                                }
+                                let _ = tx.send_blocking(p);
+                            };
+                            if let Some(tool) = start.install {
+                                download::install_tool(library.paths(), tool, &token, &mut progress)?;
+                                installed = Some(tool);
+                                progress(initial);
+                            }
+                            if token.load(Ordering::Relaxed) {
+                                return Err(Failure::Cancelled.into());
+                            }
+                            if start.allow_cookies && request.cookie.is_none() {
+                                request.cookie = Some(browser_cookie_argument()?);
+                            }
+                            if let Some(destination) = destination {
+                                acquire_with_browser_fallback(
                                     &mut request,
                                     &browser_fallback,
                                     &token,
                                     browser_cookie_argument,
                                     |request| {
-                                        download::download(&library, request, &token, &mut progress)
+                                        download::save_video(
+                                            library.paths(),
+                                            request,
+                                            &destination,
+                                            &token,
+                                            &mut progress,
+                                        )
                                     },
-                                )?,
-                            };
-                            download::transcribe(
-                                &library,
-                                &meeting,
-                                &settings,
-                                translation_target.as_deref(),
-                                &token,
-                                &mut progress,
-                            )?;
-                        }
-                        anyhow::Ok(())
-                    })();
-                    (result, request.cookie, installed)
+                                )?;
+                            } else {
+                                let meeting = match saved {
+                                    Some(meeting) => meeting,
+                                    None => acquire_with_browser_fallback(
+                                        &mut request,
+                                        &browser_fallback,
+                                        &token,
+                                        browser_cookie_argument,
+                                        |request| {
+                                            download::download(&library, request, &token, &mut progress)
+                                        },
+                                    )?,
+                                };
+                                download::transcribe(
+                                    &library,
+                                    &meeting,
+                                    &settings,
+                                    translation_target.as_deref(),
+                                    &token,
+                                    &mut progress,
+                                )?;
+                            }
+                            anyhow::Ok(())
+                        })();
+                        let failure = result.as_ref().err();
+                        download::download_event(format_args!(
+                            "event=run_finish task_id={id} elapsed_ms={} ok={} cancelled={} failure={:?} io={:?}",
+                            started.elapsed().as_millis(), result.is_ok(), token.load(Ordering::Relaxed),
+                            failure.and_then(|err| err.downcast_ref::<Failure>()),
+                            failure.and_then(|err| err.downcast_ref::<std::io::Error>()).map(std::io::Error::kind),
+                        ));
+                        (result, request.cookie, installed)
+                    })
                 })
                 .await;
             updates.await;
@@ -1146,6 +1188,38 @@ mod tests {
     }
 
     #[gpui::test]
+    fn returning_from_downloaded_note_opens_downloads_list(cx: &mut gpui_kit::TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let library = Library::open(LibraryPaths::new(root.path())).unwrap();
+        let data = cx.update(|cx| cx.new(|_| AppData::new(library, Settings::default())));
+        cx.add_window(|_, _| gpui_kit::Empty)
+            .update(cx, |_, window, cx| {
+                data.update(cx, |data, cx| data.navigate(Section::Downloads, cx));
+                let page = cx.new(|cx| LinkDownload::new(data.clone(), window, cx));
+                let meeting = uuid::Uuid::new_v4();
+                page.update(cx, |page, cx| page.open_note(meeting, cx));
+                assert_eq!(data.read(cx).section, Section::Meetings);
+                assert_eq!(
+                    data.read(cx).meeting_focus.as_ref().unwrap().meeting_id,
+                    meeting
+                );
+
+                data.update(cx, |data, cx| data.return_from_meeting(cx));
+                assert_eq!(data.read(cx).section, Section::Downloads);
+                assert!(data.read(cx).meeting_focus.is_none());
+                assert!(data.read(cx).return_to.is_none());
+
+                data.update(cx, |data, cx| {
+                    data.navigate(Section::Ask, cx);
+                    data.open_meeting_from_ask(meeting, MeetingTab::Summary, None, cx);
+                    data.return_from_meeting(cx);
+                });
+                assert_eq!(data.read(cx).section, Section::Ask);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
     fn viewing_failed_download_details_does_not_retry(cx: &mut gpui_kit::TestAppContext) {
         let root = tempfile::tempdir().unwrap();
         let library = Library::open(LibraryPaths::new(root.path())).unwrap();
@@ -1385,7 +1459,7 @@ impl Drop for LinkDownload {
 
 impl super::Page for LinkDownload {
     fn title(&self, _: &App) -> SharedString {
-        tr("Web Notes").into()
+        tr("Downloaded Notes").into()
     }
 
     fn toolbar(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {

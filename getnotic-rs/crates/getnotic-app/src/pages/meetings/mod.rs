@@ -910,7 +910,8 @@ impl MeetingsPage {
         } else if doc.has_transcript() {
             let scope = crate::state::AskScope::LocalMeeting(doc.meeting.id);
             let title = doc.meeting.title.clone();
-            self.data.update(cx, |data, cx| data.open_scoped_ask(scope, title, cx));
+            self.data
+                .update(cx, |data, cx| data.open_scoped_ask(scope, title, cx));
         }
     }
 
@@ -1204,7 +1205,6 @@ impl Page for MeetingsPage {
             return None;
         }
         let data = self.data.clone();
-        let return_to_ask = data.read(cx).return_to_ask;
         Some(
             Button::new("meeting-back")
                 .outline()
@@ -1212,16 +1212,7 @@ impl Page for MeetingsPage {
                 .tooltip(getnotic_i18n::tr("Back"))
                 .label(getnotic_i18n::tr("Back"))
                 .on_click(move |_, _, cx| {
-                    data.update(cx, |data, cx| {
-                        data.return_to_ask = false;
-                        data.meeting_focus = None;
-                        if return_to_ask {
-                            data.navigate(crate::state::Section::Ask, cx);
-                        } else {
-                            data.meeting_list_requested = true;
-                            data.navigate(crate::state::Section::Meetings, cx);
-                        }
-                    });
+                    data.update(cx, |data, cx| data.return_from_meeting(cx));
                 })
                 .into_any_element(),
         )

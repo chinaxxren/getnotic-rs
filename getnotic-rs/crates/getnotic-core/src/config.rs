@@ -186,7 +186,7 @@ mod tests {
         let config =
             Config::parse(PROJECT_CONFIG).expect("getnotic-rs/config.toml must be valid TOML");
         assert!(non_empty(&config.server.base_url).is_some());
-        assert_eq!(config.window.width, Some(1180));
+        assert_eq!(config.window.width, Some(1100));
         assert_eq!(config.window.height, Some(760));
     }
 

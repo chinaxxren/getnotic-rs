@@ -139,7 +139,7 @@ pub struct AppData {
     pub settings_category: SettingsCategory,
     pub meeting_focus: Option<MeetingFocus>,
     pub document_focus: Option<String>,
-    pub return_to_ask: bool,
+    pub return_to: Option<Section>,
     pub official_auto_summary_enabled: Option<bool>,
     pub official_auto_summary_loading: bool,
     pub official_auto_summary_saving: bool,
@@ -295,7 +295,7 @@ impl AppData {
             settings_category: SettingsCategory::General,
             meeting_focus: None,
             document_focus: None,
-            return_to_ask: false,
+            return_to: None,
             official_auto_summary_enabled: None,
             official_auto_summary_loading: false,
             official_auto_summary_saving: false,
@@ -354,6 +354,7 @@ impl AppData {
         at: Option<f64>,
         cx: &mut Context<Self>,
     ) {
+        self.return_to = (self.section == Section::Downloads).then_some(Section::Downloads);
         self.meeting_focus = Some(MeetingFocus {
             meeting_id,
             tab,
@@ -370,13 +371,22 @@ impl AppData {
         at: Option<f64>,
         cx: &mut Context<Self>,
     ) {
-        self.return_to_ask = true;
         self.open_meeting(meeting_id, tab, at, cx);
+        self.return_to = Some(Section::Ask);
+    }
+
+    pub fn return_from_meeting(&mut self, cx: &mut Context<Self>) {
+        self.meeting_focus = None;
+        let target = self.return_to.take().unwrap_or(Section::Meetings);
+        if target != Section::Ask {
+            self.meeting_list_requested = true;
+        }
+        self.navigate(target, cx);
     }
 
     pub fn open_document(&mut self, document_id: impl Into<String>, cx: &mut Context<Self>) {
         self.meeting_focus = None;
-        self.return_to_ask = true;
+        self.return_to = Some(Section::Ask);
         self.document_focus = Some(document_id.into());
         self.section = Section::Documents;
         cx.notify();

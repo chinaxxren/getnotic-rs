@@ -71,6 +71,13 @@ pub const ENTRIES: &[Entry] = &[
         value: |s| theme_label(s.app_theme).into(),
     },
     Entry {
+        id: "settings.windowSize",
+        title: "Main window size",
+        category: General,
+        aliases: "appearance window width height dimensions",
+        value: |s| super::general::window_size_label(s.window_size),
+    },
+    Entry {
         id: "settings.checkForUpdates",
         title: "Check for updates automatically",
         category: General,

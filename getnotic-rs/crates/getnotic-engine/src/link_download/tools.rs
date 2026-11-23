@@ -327,6 +327,7 @@ pub fn install_tool(
     match tool {
         Tool::YtDlp => {
             run(
+                "verify_ytdlp",
                 Command::new(ready.join(binary_name("yt-dlp"))).args([
                     "--ignore-config",
                     "--no-plugin-dirs",
@@ -340,6 +341,7 @@ pub fn install_tool(
             .context("The downloaded FFmpeg tools could not run")?,
         Tool::Deno => {
             run(
+                "verify_deno",
                 Command::new(ready.join(binary_name("deno"))).arg("--version"),
                 cancel,
             )

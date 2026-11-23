@@ -78,6 +78,8 @@ pub struct Settings {
     #[serde(rename = "menuBarOnly")]
     pub run_in_tray: bool,
     pub app_theme: AppTheme,
+    /// Main window size in logical pixels; absent uses the configured default.
+    pub window_size: Option<[u32; 2]>,
     /// Interface only; compatible with macOS's appLanguage preference.
     pub app_language: String,
     pub check_for_updates: bool,
@@ -171,6 +173,7 @@ impl Default for Settings {
             launch_at_login: false,
             run_in_tray: true,
             app_theme: AppTheme::System,
+            window_size: None,
             app_language: "zh-Hans".into(),
             check_for_updates: true,
             onboarding_completed: false,
@@ -260,10 +263,13 @@ impl Settings {
                 })
             })
             .unwrap_or(false);
-        let settings = match serde_json::from_slice::<Settings>(&bytes) {
+        let mut settings = match serde_json::from_slice::<Settings>(&bytes) {
             Ok(settings) => settings,
             Err(_) => Self::load_field_by_field(&bytes),
         };
+        if settings.window_size == Some([1024, 680]) {
+            settings.window_size = None;
+        }
         if had_removed_settings && let Err(error) = settings.save(path) {
             log::warn!("settings.json: could not remove obsolete settings: {error}");
         }
@@ -737,6 +743,16 @@ mod tests {
         let settings = Settings::load(&path);
         assert_eq!(settings.retention_days, 14);
         assert_eq!(settings.day_digest_hour, 9);
+    }
+
+    #[test]
+    fn retired_window_size_follows_config_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for (stored, expected) in [("[1024,680]", None), ("[1440,900]", Some([1440, 900]))] {
+            std::fs::write(&path, format!(r#"{{"windowSize":{stored}}}"#)).unwrap();
+            assert_eq!(Settings::load(&path).window_size, expected);
+        }
     }
 
     #[test]

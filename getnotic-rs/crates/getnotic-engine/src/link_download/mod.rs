@@ -1,7 +1,9 @@
 //! Local link acquisition. No account, remote transcription or remote summary client is used.
+mod diagnostics;
 mod subtitles;
 mod tools;
 use anyhow::{Context, Result, ensure};
+pub use diagnostics::{download_event, with_download_run};
 use getnotic_core::settings::{ModelSource, SummarizerBackend, TranscriptionProviderConfig};
 use getnotic_core::{Library, Meeting, Settings, Transcript};
 use serde_json::Value;
@@ -210,16 +212,17 @@ fn limited_read(mut pipe: impl Read) -> Vec<u8> {
     bytes
 }
 
-fn run(command: &mut Command, cancel: &AtomicBool) -> Result<Vec<u8>> {
-    run_command(command, cancel, None)
+fn run(stage: &'static str, command: &mut Command, cancel: &AtomicBool) -> Result<Vec<u8>> {
+    run_command(stage, command, cancel, None)
 }
 
 fn run_media(
+    stage: &'static str,
     command: &mut Command,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<()> {
-    run_command(command, cancel, Some(progress)).map(|_| ())
+    run_command(stage, command, cancel, Some(progress)).map(|_| ())
 }
 
 fn media_progress(line: &str) -> Option<Progress> {
@@ -239,6 +242,7 @@ fn media_progress(line: &str) -> Option<Progress> {
 }
 
 fn run_command(
+    stage: &'static str,
     command: &mut Command,
     cancel: &AtomicBool,
     mut progress: Option<&mut dyn FnMut(Progress)>,
@@ -258,7 +262,15 @@ fn run_command(
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
-    let mut child = command.spawn().map_err(|_| Failure::Download)?;
+    download_event(format_args!("event=helper_start stage={stage}"));
+    let mut child = command.spawn().map_err(|err| {
+        download_event(format_args!(
+            "event=helper_spawn_failed stage={stage} io={:?} os_code={:?}",
+            err.kind(),
+            err.raw_os_error()
+        ));
+        Failure::Download
+    })?;
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let (tx, rx) = std::sync::mpsc::sync_channel(16);
@@ -296,9 +308,12 @@ fn run_command(
             }
         }
     };
+    let mut stopped = None;
     let status = loop {
         report();
-        if cancel.load(Ordering::Relaxed) || started.elapsed() > Duration::from_secs(2 * 60 * 60) {
+        let cancelled = cancel.load(Ordering::Relaxed);
+        if cancelled || started.elapsed() > Duration::from_secs(2 * 60 * 60) {
+            stopped = Some(if cancelled { "cancelled" } else { "deadline" });
             #[cfg(unix)]
             unsafe {
                 libc::kill(-(child.id() as i32), libc::SIGKILL);
@@ -326,10 +341,25 @@ fn run_command(
     };
     let stdout = out.join().unwrap_or_default();
     let stderr = err.join().unwrap_or_default();
+    let stderr_text = String::from_utf8_lossy(&stderr);
+    let failure = status
+        .as_ref()
+        .ok()
+        .filter(|status| !status.success())
+        .map(|_| classify_error(&stderr_text));
+    download_event(format_args!(
+        "event=helper_finish stage={stage} elapsed_ms={} exit={:?} stopped={stopped:?} wait_error={:?} stderr_bytes={} signals={:?} failure={failure:?}",
+        started.elapsed().as_millis(),
+        status.as_ref().ok(),
+        status.as_ref().err().map(std::io::Error::kind),
+        stderr.len(),
+        diagnostics::stderr_signals(&stderr_text),
+    ));
     checked(cancel)?;
     report();
-    if !status.map_err(|_| Failure::Download)?.success() {
-        return Err(classify_error(&String::from_utf8_lossy(&stderr)).into());
+    status.map_err(|_| Failure::Download)?;
+    if let Some(failure) = failure {
+        return Err(failure.into());
     }
     Ok(stdout)
 }
@@ -393,8 +423,11 @@ fn verify_ffmpeg(ffmpeg: &Path, cancel: &AtomicBool) -> Result<()> {
         } else {
             "ffprobe"
         });
-    for binary in [ffmpeg, probe.as_path()] {
-        if run(Command::new(binary).arg("-version"), cancel).is_err() {
+    for (stage, binary) in [
+        ("verify_ffmpeg", ffmpeg),
+        ("verify_ffprobe", probe.as_path()),
+    ] {
+        if run(stage, Command::new(binary).arg("-version"), cancel).is_err() {
             checked(cancel)?;
             return Err(Failure::MissingFfmpeg.into());
         }
@@ -448,16 +481,30 @@ fn download_with_tools(
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Meeting> {
     let url = validate_url(&request.url)?;
+    checked(cancel)?;
     let temp = tempfile::Builder::new()
         .prefix(".link-download-")
         .tempdir_in(library.paths().root())
         .map_err(|_| Failure::Storage)?;
     let deno = tools::resolve(library.paths(), Tool::Deno);
+    download_event(format_args!(
+        "event=tools_resolved ffmpeg_available={} deno_available={}",
+        ffmpeg.is_some(),
+        deno.is_some()
+    ));
     let mut command = base_command(binary, request.cookie.as_deref(), deno.as_deref());
     progress(Progress::Reading);
     command.args(["--dump-single-json", "--skip-download", "--", &url]);
     let info: Value =
-        serde_json::from_slice(&run(&mut command, cancel)?).map_err(|_| Failure::Download)?;
+        serde_json::from_slice(&run("metadata", &mut command, cancel)?).map_err(|err| {
+            download_event(format_args!(
+                "event=metadata_invalid kind={:?} line={} column={}",
+                err.classify(),
+                err.line(),
+                err.column()
+            ));
+            Failure::Download
+        })?;
     ensure!(
         info["entries"].is_null() && info["is_live"] != true,
         "Playlists and live streams are not supported."
@@ -474,8 +521,18 @@ fn download_with_tools(
     let mut transcript = None;
     let mut auth_failure = false;
     let mut js_missing = false;
-    for candidate in subtitles::candidates(&info, &request.language) {
+    let candidates = subtitles::candidates(&info, &request.language);
+    download_event(format_args!(
+        "event=subtitle_candidates count={}",
+        candidates.len()
+    ));
+    for (index, candidate) in candidates.into_iter().enumerate() {
         checked(cancel)?;
+        download_event(format_args!(
+            "event=subtitle_attempt index={} automatic={}",
+            index + 1,
+            candidate.automatic
+        ));
         progress(Progress::Subtitles);
         let attempt = tempfile::tempdir_in(temp.path()).map_err(|_| Failure::Storage)?;
         let mut command = base_command(binary, request.cookie.as_deref(), deno.as_deref());
@@ -495,7 +552,7 @@ fn download_with_tools(
             ])
             .arg(attempt.path().join("subtitle.%(ext)s"))
             .args(["--", &url]);
-        match run(&mut command, cancel) {
+        match run("subtitles", &mut command, cancel) {
             Ok(_) => {
                 for path in files_with_extension(attempt.path(), &["vtt", "json3", "srt"])? {
                     if let Ok(mut parsed) = subtitles::parse(&path) {
@@ -520,6 +577,7 @@ fn download_with_tools(
                 if transcript.is_some() {
                     break;
                 }
+                download_event(format_args!("event=subtitle_unusable index={}", index + 1));
             }
             Err(error) => match error.downcast_ref::<Failure>() {
                 Some(Failure::Cancelled | Failure::Browser) => return Err(error),
@@ -537,6 +595,10 @@ fn download_with_tools(
         if js_missing {
             return Err(Failure::MissingJavascript.into());
         }
+        download_event(format_args!(
+            "event=audio_fallback ffmpeg_available={}",
+            ffmpeg.is_some()
+        ));
         let ffmpeg = ffmpeg.ok_or(Failure::MissingFfmpeg)?;
         verify_ffmpeg(ffmpeg, cancel)?;
         progress(Progress::Audio);
@@ -554,7 +616,7 @@ fn download_with_tools(
             ])
             .arg(temp.path().join("audio.%(ext)s"))
             .args(["--", &url]);
-        run_media(&mut command, cancel, progress)?;
+        run_media("audio", &mut command, cancel, progress)?;
         let path = temp.path().join("audio.wav");
         ensure!(
             path.is_file() && fs::metadata(&path)?.len() > 44,
@@ -651,10 +713,17 @@ pub fn transcribe(
         return queue_processing(library, meeting, settings, translation_target);
     }
     let models = transcription_models(settings);
-    if models.iter().any(|id| {
-        !getnotic_speech::models::find(id)
-            .is_some_and(|model| getnotic_speech::models::is_installed(library.paths(), model))
-    }) {
+    let missing: Vec<_> = models
+        .iter()
+        .filter(|id| {
+            !getnotic_speech::models::find(id)
+                .is_some_and(|model| getnotic_speech::models::is_installed(library.paths(), model))
+        })
+        .collect();
+    if !missing.is_empty() {
+        download_event(format_args!(
+            "event=transcription_models_missing models={missing:?}"
+        ));
         return Err(Failure::MissingModel.into());
     }
     progress(Progress::Transcribing);
@@ -807,6 +876,10 @@ fn queue_processing(
     translation_target: Option<&str>,
 ) -> Result<()> {
     let translation_pending = prepare_translation(library, meeting, settings, translation_target)?;
+    download_event(format_args!(
+        "event=post_processing summary_requested={} translation_pending={translation_pending}",
+        settings.auto_summarize
+    ));
     if settings.auto_summarize || translation_pending {
         // Persist before returning to the dialog, so closing it cannot lose the work.
         library.enqueue_job(meeting.id, false, settings.auto_summarize, false)?;
@@ -827,6 +900,7 @@ pub fn save_video(
         "A file already exists there. Choose a different filename."
     );
     let url = validate_url(&request.url)?;
+    checked(cancel)?;
     let binary = tools::resolve(paths, Tool::YtDlp).ok_or(Failure::MissingDownloader)?;
     let ffmpeg = tools::resolve(paths, Tool::Ffmpeg).ok_or(Failure::MissingFfmpeg)?;
     verify_ffmpeg(&ffmpeg, cancel)?;
@@ -836,6 +910,10 @@ pub fn save_video(
             .context("Choose a destination folder.")?,
     )?;
     let deno = tools::resolve(paths, Tool::Deno);
+    download_event(format_args!(
+        "event=tools_resolved ffmpeg_available=true deno_available={}",
+        deno.is_some()
+    ));
     let mut command = base_command(&binary, request.cookie.as_deref(), deno.as_deref());
     media_progress_args(&mut command)
         .args(["--ffmpeg-location"])
@@ -851,7 +929,7 @@ pub fn save_video(
         ])
         .arg(temp.path().join("video.%(ext)s"))
         .args(["--", &url]);
-    run_media(&mut command, cancel, progress)?;
+    run_media("video", &mut command, cancel, progress)?;
     checked(cancel)?;
     let mut source = fs::File::open(temp.path().join("video.mp4"))?;
     let mut output = fs::OpenOptions::new()
@@ -1521,6 +1599,7 @@ fi
         });
         let started = Instant::now();
         let result = run(
+            "test_cancellation",
             Command::new("/bin/sh").args(["-c", "sleep 20 & wait"]),
             &cancel,
         );

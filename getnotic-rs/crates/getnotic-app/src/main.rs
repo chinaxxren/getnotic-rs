@@ -318,11 +318,8 @@ fn bind_actions(cx: &mut App) {
 
 pub(crate) fn open_main_window(data: Entity<AppData>, cx: &mut App) {
     let display_size = cx.primary_display().map(|display| display.bounds().size);
-    let config = getnotic_core::config::Config::global();
-    let configured_size = size(
-        px(config.window.width.unwrap_or(960) as f32),
-        px(config.window.height.unwrap_or(640) as f32),
-    );
+    let [width, height] = configured_window_size(data.read(cx).settings.window_size);
+    let configured_size = size(px(width as f32), px(height as f32));
     let (window_size, min_window_size) = window_sizes(display_size, configured_size);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -397,6 +394,13 @@ pub(crate) fn open_main_window(data: Entity<AppData>, cx: &mut App) {
     }
 }
 
+fn configured_window_size(preference: Option<[u32; 2]>) -> [u32; 2] {
+    preference.unwrap_or_else(|| {
+        let window = &getnotic_core::config::Config::global().window;
+        [window.width.unwrap_or(960), window.height.unwrap_or(640)]
+    })
+}
+
 fn window_sizes(
     display_size: Option<Size<gpui_kit::Pixels>>,
     configured_size: Size<gpui_kit::Pixels>,
@@ -437,6 +441,19 @@ mod window_size_tests {
         let display = size(px(1600.), px(1000.));
         let configured = size(px(1180.), px(760.));
         assert_eq!(window_sizes(Some(display), configured).0, configured);
+    }
+
+    #[test]
+    fn window_size_selection_persists_and_can_follow_config_again() {
+        let mut settings = getnotic_core::Settings::default();
+        let default_size = configured_window_size(None);
+        assert_eq!(configured_window_size(settings.window_size), default_size);
+        settings.window_size = Some([1440, 900]);
+        let saved = serde_json::to_string(&settings).unwrap();
+        let mut loaded: getnotic_core::Settings = serde_json::from_str(&saved).unwrap();
+        assert_eq!(configured_window_size(loaded.window_size), [1440, 900]);
+        loaded.window_size = None;
+        assert_eq!(configured_window_size(loaded.window_size), default_size);
     }
 }
 

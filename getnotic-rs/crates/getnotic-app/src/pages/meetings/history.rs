@@ -106,11 +106,10 @@ impl MeetingsPage {
                     .h(metric::CONTROL_HEIGHT)
                     .rounded(px(8.))
                     .icon(ui::violet_icon(Ico::Radio))
-                    .label(getnotic_i18n::tr("Live transcription"))
-                    .tooltip(getnotic_i18n::tr(if local {
-                        "Local notes"
+                    .label(getnotic_i18n::tr(if local {
+                        "Local live transcription"
                     } else {
-                        "Official notes"
+                        "Official live transcription"
                     }))
                     .on_click(move |_, _, cx| {
                         live_data.update(cx, |data, cx| {
@@ -124,12 +123,6 @@ impl MeetingsPage {
                             );
                         });
                     }),
-            )
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(e.secondary)
-                    .child(getnotic_i18n::tr(if local { "Local" } else { "Official" })),
             )
             .child(echo::utilities(&self.data, false, cx))
             .into_any_element()

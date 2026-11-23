@@ -272,7 +272,7 @@ impl Workspace {
                 data.update(cx, |data, cx| {
                     data.meeting_focus = None;
                     data.document_focus = None;
-                    data.return_to_ask = false;
+                    data.return_to = None;
                     if target == Section::Meetings {
                         data.meeting_list_requested = true;
                     }
@@ -337,7 +337,7 @@ impl Workspace {
                                 this.data.update(cx, |data, cx| {
                                     data.meeting_focus = None;
                                     data.document_focus = None;
-                                    data.return_to_ask = false;
+                                    data.return_to = None;
                                     data.meeting_list_requested = true;
                                     data.navigate(Section::Meetings, cx);
                                 });
@@ -443,7 +443,7 @@ impl Workspace {
                                 this.data.update(cx, |data, cx| {
                                     data.meeting_focus = None;
                                     data.document_focus = None;
-                                    data.return_to_ask = false;
+                                    data.return_to = None;
                                     data.navigate(Section::Documents, cx);
                                 });
                             }))
@@ -573,6 +573,19 @@ impl Workspace {
                     .child(
                         h_flex().w_full().child(
                             row(
+                                "sidebar-downloads",
+                                Ico::Download,
+                                e.secondary,
+                                getnotic_i18n::tr("Downloaded Notes"),
+                                section == Section::Downloads,
+                            )
+                            .w_auto()
+                            .on_click(navigate(Section::Downloads)),
+                        ),
+                    )
+                    .child(
+                        h_flex().w_full().child(
+                            row(
                                 "sidebar-ask",
                                 Ico::MessageSquare,
                                 e.secondary,
@@ -594,19 +607,6 @@ impl Workspace {
                             )
                             .w_auto()
                             .on_click(navigate(Section::Wiki)),
-                        ),
-                    )
-                    .child(
-                        h_flex().w_full().child(
-                            row(
-                                "sidebar-downloads",
-                                Ico::Download,
-                                e.secondary,
-                                getnotic_i18n::tr("Web Notes"),
-                                section == Section::Downloads,
-                            )
-                            .w_auto()
-                            .on_click(navigate(Section::Downloads)),
                         ),
                     )
                     .child(
@@ -944,21 +944,46 @@ impl Render for Workspace {
         let toast = self.render_toast(cx);
         let sidebar_open = self.sidebar_open;
         let source = match section {
-            Section::Documents => self.documents.read(cx).selected_document_id()
+            Section::Documents => self
+                .documents
+                .read(cx)
+                .selected_document_id()
                 .map(|id| AskScope::Document(id.into())),
-            Section::Meetings => self.meetings.read(cx).selected_meeting_id().map(AskScope::LocalMeeting),
+            Section::Meetings => self
+                .meetings
+                .read(cx)
+                .selected_meeting_id()
+                .map(AskScope::LocalMeeting),
             _ => None,
         };
-        let side = self.ask.update(cx, |ask, _| ask.side_panel(source.as_ref()));
+        let side = self
+            .ask
+            .update(cx, |ask, _| ask.side_panel(source.as_ref()));
         let page = if let Some((expanded, width)) = side {
-            let available = window.viewport_size().width - if sidebar_open { metric::SIDEBAR_WIDTH } else { px(0.) };
+            let available = window.viewport_size().width
+                - if sidebar_open {
+                    metric::SIDEBAR_WIDTH
+                } else {
+                    px(0.)
+                };
             let expanded = expanded || available < px(640.);
-            h_flex().size_full()
-                .when(!expanded, |row| row.child(div().flex_1().min_w_0().h_full().child(page)))
-                .child(div().h_full().min_w_0().border_l_1().border_color(lb.separator)
-                    .when(expanded, |panel| panel.flex_1())
-                    .when(!expanded, |panel| panel.flex_none().w(px(width).min(available - px(280.))))
-                    .child(self.ask.clone()))
+            h_flex()
+                .size_full()
+                .when(!expanded, |row| {
+                    row.child(div().flex_1().min_w_0().h_full().child(page))
+                })
+                .child(
+                    div()
+                        .h_full()
+                        .min_w_0()
+                        .border_l_1()
+                        .border_color(lb.separator)
+                        .when(expanded, |panel| panel.flex_1())
+                        .when(!expanded, |panel| {
+                            panel.flex_none().w(px(width).min(available - px(280.)))
+                        })
+                        .child(self.ask.clone()),
+                )
                 .into_any_element()
         } else {
             page

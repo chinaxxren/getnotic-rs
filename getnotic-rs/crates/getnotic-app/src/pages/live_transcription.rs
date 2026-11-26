@@ -222,14 +222,12 @@ impl LiveTranscriptionPage {
             .items_center()
             .gap(px(14.))
             .child(
-                Button::new("live-back")
-                    .outline()
-                    .icon(ui::icon(Ico::ArrowLeft, px(16.), e.control_text))
-                    .label(getnotic_i18n::tr("Back"))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                super::back_button("live-back", e.control_text).on_click(cx.listener(
+                    |this, _, _, cx| {
                         this.data
-                            .update(cx, |data, cx| data.navigate(Section::Meetings, cx));
-                    })),
+                            .update(cx, |data, cx| data.go_back(Section::Meetings, cx));
+                    },
+                )),
             )
             .child(primary)
             .child(stop)
@@ -583,14 +581,19 @@ impl Render for LiveTranscriptionPage {
         self.sync(cx);
         let e = echo::echo(cx);
         let mono = cx.theme().mono_font_family.clone();
-        let (recording, notice, lines) = {
+        let (recording, notice, network_notice, lines) = {
             let data = self.data.read(cx);
             let preview = &data.live_preview;
             let notice = match &preview.state {
                 LivePreviewState::Failed(message) => Some(message.clone()),
                 _ => preview.status.clone(),
             };
-            (data.recording.is_active(), notice, preview.lines.clone())
+            (
+                data.recording.is_active(),
+                notice,
+                preview.network_notice(),
+                preview.lines.clone(),
+            )
         };
 
         let canvas = if lines.is_empty() {
@@ -875,6 +878,16 @@ impl Render for LiveTranscriptionPage {
             .size_full()
             .relative()
             .bg(e.page)
+            .when_some(network_notice.filter(|_| recording), |this, notice| {
+                this.child(
+                    div()
+                        .px(px(24.))
+                        .py(px(8.))
+                        .text_size(ty::SECONDARY)
+                        .text_color(e.text)
+                        .child(notice),
+                )
+            })
             .child(div().flex_1().min_h_0().child(canvas))
             .children(notes)
             .when(self.notes_minimized, |this| {

@@ -102,7 +102,8 @@ impl GetNoticApi {
         let mut page = 1;
         loop {
             let url = meetings_list_url(&self.base_url, page);
-            let response = ureq::get(&url)
+            let response = crate::network::default_agent()
+                .get(&url)
                 .header("Authorization", format!("Bearer {}", self.token))
                 .call()
                 .context("listing GetNotic meetings")?;
@@ -130,7 +131,8 @@ impl GetNoticApi {
         Ok(meetings)
     }
     pub fn download_meeting(&self, id: u64) -> Result<Vec<u8>> {
-        let response = ureq::get(&format!("{}/api/v1/meetings/{id}/download", self.base_url))
+        let response = crate::network::default_agent()
+            .get(&format!("{}/api/v1/meetings/{id}/download", self.base_url))
             .header("Authorization", format!("Bearer {}", self.token))
             .call()
             .context("downloading GetNotic meeting")?;
@@ -151,7 +153,8 @@ impl GetNoticApi {
     }
     pub fn create_share_token(&self, id: &str) -> Result<String> {
         let url = format!("{}/api2/share/meetings/{id}/token", self.base_url);
-        let envelope: Envelope<ShareTokenData> = ureq::post(&url)
+        let envelope: Envelope<ShareTokenData> = crate::network::default_agent()
+            .post(&url)
             .header("Authorization", format!("Bearer {}", self.token))
             .send_empty()
             .context("creating GetNotic share token")?
@@ -173,7 +176,8 @@ impl GetNoticApi {
     }
     pub fn manual_note(&self, id: &str) -> Result<Option<String>> {
         let url = self.manual_note_url(id)?;
-        let envelope: Envelope<ManualNoteData> = ureq::get(url)
+        let envelope: Envelope<ManualNoteData> = crate::network::default_agent()
+            .get(url)
             .header("Authorization", format!("Bearer {}", self.token))
             .call()
             .context("loading GetNotic manual note")?
@@ -194,7 +198,8 @@ impl GetNoticApi {
     }
     pub fn save_manual_note(&self, id: &str, content: &str) -> Result<()> {
         let url = self.manual_note_url(id)?;
-        let envelope: Envelope<serde_json::Value> = ureq::put(url)
+        let envelope: Envelope<serde_json::Value> = crate::network::default_agent()
+            .put(url)
             .header("Authorization", format!("Bearer {}", self.token))
             .send_json(serde_json::json!({ "content": content }))
             .context("saving GetNotic manual note")?
@@ -224,7 +229,8 @@ impl GetNoticApi {
                 query.append_pair("before_id", &before_id.to_string());
             }
         }
-        let envelope: Envelope<AskAiHistory> = ureq::get(url.as_str())
+        let envelope: Envelope<AskAiHistory> = crate::network::default_agent()
+            .get(url.as_str())
             .header("Authorization", format!("Bearer {}", self.token))
             .call()
             .context("loading meeting Ask AI history")?
@@ -241,7 +247,8 @@ impl GetNoticApi {
         envelope.data.context("Ask AI history response has no data")
     }
     pub fn ask_ai(&self, id: &str, question: &str) -> Result<String> {
-        let envelope: Envelope<AskAiAnswer> = ureq::post(self.ask_ai_url(id, "")?.as_str())
+        let envelope: Envelope<AskAiAnswer> = crate::network::default_agent()
+            .post(self.ask_ai_url(id, "")?.as_str())
             .header("Authorization", format!("Bearer {}", self.token))
             .send_json(serde_json::json!({ "question": question }))
             .context("sending meeting Ask AI question")?
@@ -292,11 +299,13 @@ impl GetNoticApi {
                 .push("title");
         }
         let response = if let Some(body) = body {
-            ureq::put(url.as_str())
+            crate::network::default_agent()
+                .put(url.as_str())
                 .header("Authorization", format!("Bearer {}", self.token))
                 .send_json(body)
         } else {
-            ureq::delete(url.as_str())
+            crate::network::default_agent()
+                .delete(url.as_str())
                 .header("Authorization", format!("Bearer {}", self.token))
                 .call()
         }

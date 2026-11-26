@@ -29,6 +29,7 @@ serde.workspace = true
 tungstenite = { version = "0.24", features = ["native-tls"] }
 httparse = "1.10"
 ureq.workspace = true
+base64 = "0.22"
 futures-executor = "0.3"
 sha2.workspace = true
 hex.workspace = true

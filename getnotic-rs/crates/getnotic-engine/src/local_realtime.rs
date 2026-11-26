@@ -229,8 +229,11 @@ impl LocalServer {
         else {
             bail!("Local live transcription requires a local model");
         };
+        let r2t2 = settings.r2t2_live_transcription;
         let apple = settings.apple_live_transcription;
-        let model = if apple {
+        let model = if r2t2 {
+            crate::r2t2::local::ID.into()
+        } else if apple {
             crate::APPLE_SPEECH.into()
         } else {
             model.clone()
@@ -257,6 +260,11 @@ impl LocalServer {
                     .checkpoint_transcript(&saved_meeting, transcript)
             })),
         ));
+        if r2t2 {
+            journal.transcript.lock().local_asr_model =
+                getnotic_speech::models::find(&settings.transcription_model)
+                    .map(|model| model.id.into());
+        }
         shared
             .library
             .save_transcript(meeting, &journal.transcript.lock())?;
@@ -266,6 +274,17 @@ impl LocalServer {
             .enqueue_job(meeting.id, true, settings.auto_summarize, false)?;
         Self::start_prepared(
             Box::new(move || {
+                if r2t2 {
+                    let mut session = crate::r2t2::local::Session::start(
+                        speech_shared.library.paths(),
+                        &speech_shared.runtime,
+                        speech_language.as_deref(),
+                        &cancel,
+                    )?;
+                    return Ok(Recognizer::Streaming(Box::new(move |samples, flush| {
+                        session.accept(samples, flush, &cancel)
+                    })));
+                }
                 #[cfg(target_os = "macos")]
                 if apple {
                     let language =
@@ -1275,7 +1294,7 @@ mod tests {
         )
         .unwrap();
         let (tx, rx) = unbounded();
-        let client = RealtimeTranscriber::start(config(&server), 1, move |event| {
+        let client = RealtimeTranscriber::start(config(&server), 1, false, move |event| {
             tx.send(event).unwrap();
         })
         .unwrap();
@@ -1370,7 +1389,7 @@ mod tests {
         )
         .unwrap();
         let (tx, rx) = unbounded();
-        let client = RealtimeTranscriber::start(config(&server), 1, move |event| {
+        let client = RealtimeTranscriber::start(config(&server), 1, false, move |event| {
             tx.send(event).unwrap();
         })
         .unwrap();
@@ -1397,7 +1416,7 @@ mod tests {
     fn existing_client_stops_and_translates_short_tail_without_a_local_adapter() {
         let server = server(Some(Box::new(|_| Ok("Hello".into()))));
         let (tx, rx) = crossbeam_channel::unbounded();
-        let client = RealtimeTranscriber::start(config(&server), 1, move |event| {
+        let client = RealtimeTranscriber::start(config(&server), 1, false, move |event| {
             tx.send(event).unwrap();
         })
         .unwrap();
@@ -1452,14 +1471,6 @@ mod tests {
         installed_translation_over_the_shared_socket(getnotic_ai::catalog::DEFAULT_TRANSLATION_ID);
     }
 
-    #[test]
-    #[ignore = "requires GETNOTIC_MT_TEST_ROOT with both pinned NLLB model directories; synthetic ASR, real translation"]
-    fn installed_nllb_models_translate_both_directions_over_the_shared_socket() {
-        for model in &getnotic_ai::nllb_models::MODELS {
-            installed_translation_over_the_shared_socket(model.id);
-        }
-    }
-
     fn installed_translation_over_the_shared_socket(model_id: &str) {
         let _ = env_logger::builder().is_test(true).try_init();
         let root = std::env::var("GETNOTIC_MT_TEST_ROOT").unwrap();
@@ -1474,12 +1485,9 @@ mod tests {
             ..Default::default()
         };
         let runtime = getnotic_ai::RuntimeManager::new(library.paths().clone(), &settings);
-        let is_nllb = getnotic_ai::nllb_models::entry(model_id).is_some();
-        if !is_nllb {
-            runtime
-                .ensure_runtime(&settings, &AtomicBool::new(false), &mut |_, _| {})
-                .unwrap();
-        }
+        runtime
+            .ensure_runtime(&settings, &AtomicBool::new(false), &mut |_, _| {})
+            .unwrap();
         let shared = Arc::new(Shared {
             library,
             settings: parking_lot::RwLock::new(settings.clone()),
@@ -1523,7 +1531,7 @@ mod tests {
             cfg.language = Some(source.into());
             cfg.target_language = Some(target.into());
             let (tx, rx) = crossbeam_channel::unbounded();
-            let client = RealtimeTranscriber::start(cfg, 1, move |event| {
+            let client = RealtimeTranscriber::start(cfg, 1, false, move |event| {
                 let _ = tx.send(event);
             })
             .unwrap();
@@ -1568,7 +1576,7 @@ mod tests {
                     .server(getnotic_ai::Role::Translation)
                     .status()
                     .running,
-                !is_nllb
+                true
             );
             assert!(!runtime.server(getnotic_ai::Role::Main).status().running);
             assert!(client.stop().unwrap());
@@ -1580,7 +1588,7 @@ mod tests {
     fn same_client_preserves_audio_and_translations_across_pause_resume_and_paused_stop() {
         let server = server(Some(Box::new(|_| Ok("Hello".into()))));
         let (tx, rx) = crossbeam_channel::unbounded();
-        let client = RealtimeTranscriber::start(config(&server), 1, move |event| {
+        let client = RealtimeTranscriber::start(config(&server), 1, false, move |event| {
             tx.send(event).unwrap();
         })
         .unwrap();
@@ -1612,7 +1620,7 @@ mod tests {
     fn translation_failures_are_warnings_and_do_not_fail_original_transcript() {
         let server = server(Some(Box::new(|_| bail!("test translator unavailable"))));
         let (tx, rx) = crossbeam_channel::unbounded();
-        let client = RealtimeTranscriber::start(config(&server), 1, move |event| {
+        let client = RealtimeTranscriber::start(config(&server), 1, false, move |event| {
             tx.send(event).unwrap();
         })
         .unwrap();
@@ -1654,7 +1662,7 @@ mod tests {
     fn offline_live_pause_delivers_original_and_translation_before_stop() {
         let server = server(Some(Box::new(|_| Ok("Hello".into()))));
         let (tx, rx) = unbounded();
-        let client = RealtimeTranscriber::start(config(&server), 1, move |event| {
+        let client = RealtimeTranscriber::start(config(&server), 1, false, move |event| {
             let _ = tx.send(event);
         })
         .unwrap();
@@ -1757,7 +1765,7 @@ mod tests {
         )
         .unwrap();
         let (tx, rx) = crossbeam_channel::unbounded();
-        let client = RealtimeTranscriber::start(config(&server), 1, move |event| {
+        let client = RealtimeTranscriber::start(config(&server), 1, false, move |event| {
             tx.send(event).unwrap();
         })
         .unwrap();
@@ -1866,7 +1874,7 @@ mod tests {
             Ok("late".into())
         })));
         let (tx, rx) = unbounded();
-        let client = RealtimeTranscriber::start(config(&server), 1, move |event| {
+        let client = RealtimeTranscriber::start(config(&server), 1, false, move |event| {
             let _ = tx.send(event);
         })
         .unwrap();
@@ -1922,7 +1930,7 @@ mod tests {
         )
         .unwrap();
         let (tx, rx) = unbounded();
-        let client = RealtimeTranscriber::start(config(&server), 1, move |event| {
+        let client = RealtimeTranscriber::start(config(&server), 1, false, move |event| {
             let _ = tx.send(event);
         })
         .unwrap();
@@ -2025,7 +2033,7 @@ mod tests {
         let mut config = config(&server);
         config.language = Some("en".into());
         config.target_language = None;
-        let client = RealtimeTranscriber::start(config, 1, move |event| {
+        let client = RealtimeTranscriber::start(config, 1, false, move |event| {
             let _ = tx.send(event);
         })
         .unwrap();
@@ -2115,7 +2123,7 @@ mod tests {
         )
         .unwrap();
         let (tx, rx) = unbounded();
-        let client = RealtimeTranscriber::start(config(&server), 1, move |event| {
+        let client = RealtimeTranscriber::start(config(&server), 1, false, move |event| {
             let _ = tx.send(event);
         })
         .unwrap();

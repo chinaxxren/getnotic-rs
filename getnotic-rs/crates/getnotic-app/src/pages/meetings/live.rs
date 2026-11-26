@@ -389,15 +389,21 @@ impl MeetingsPage {
                     .text_color(lb.text_secondary)
                     .child(note)
             }))
-            .children(error.map(|error| {
-                h_flex()
-                    .gap(px(6.))
-                    .items_center()
-                    .text_size(ty::SECONDARY)
-                    .text_color(lb.attention_text)
-                    .child(ui::icon(Ico::TriangleAlert, px(13.), lb.attention_text))
-                    .child(error)
-            }))
+            .children(
+                preview
+                    .network_notice()
+                    .map(str::to_owned)
+                    .or(error)
+                    .map(|error| {
+                        h_flex()
+                            .gap(px(6.))
+                            .items_center()
+                            .text_size(ty::SECONDARY)
+                            .text_color(lb.attention_text)
+                            .child(ui::icon(Ico::TriangleAlert, px(13.), lb.attention_text))
+                            .child(error)
+                    }),
+            )
             .child(ui::grouped_surface(cx).flex_1().min_h(px(160.)).child(body))
             .child(
                 div()

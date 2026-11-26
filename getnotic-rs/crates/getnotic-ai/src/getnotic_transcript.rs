@@ -72,7 +72,8 @@ pub fn fetch(
         "{}/api/meetings/{id}/download",
         base_url.trim_end_matches('/')
     );
-    let response = ureq::get(&url)
+    let response = crate::network::default_agent()
+        .get(&url)
         .header("Authorization", format!("Bearer {token}"))
         .call()
         .map_err(|err| match err {

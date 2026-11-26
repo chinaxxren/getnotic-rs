@@ -12,6 +12,7 @@ mod component_i18n;
 mod desktop;
 mod hud;
 mod i18n;
+mod network;
 mod pages;
 mod shell;
 mod state;
@@ -240,7 +241,18 @@ fn main() {
                 });
             }
             cx.set_global(AppHandle(data.clone()));
-            data.update(cx, |data, cx| data.load_official_auto_summary_setting(cx));
+            network::start(data.clone(), cx);
+            let startup_data = data.clone();
+            cx.spawn(async move |cx| {
+                cx.background_spawn(async {
+                    getnotic_engine::secrets::refresh_getnotic_login();
+                })
+                .await;
+                cx.update(|cx| {
+                    startup_data.update(cx, |data, cx| data.load_official_auto_summary_setting(cx));
+                });
+            })
+            .detach();
             bind_actions(cx);
             if let Err(err) = bridge::start(&data, cx) {
                 log::error!("the background engine could not start: {err:#}");

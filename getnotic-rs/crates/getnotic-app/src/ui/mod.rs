@@ -33,6 +33,22 @@ pub fn icon(name: Ico, size: Pixels, _color: Hsla) -> Icon {
 pub fn violet_icon(name: Ico) -> Icon {
     Icon::new(name).text_color(rgb(0x9947EE))
 }
+pub(crate) fn answer_timestamp(created_at: Option<f64>, cx: &App) -> Option<Div> {
+    let seconds = created_at.filter(|value| value.is_finite() && *value >= 1.0)?;
+    let time = chrono::DateTime::from_timestamp(seconds as i64, 0)?;
+    Some(
+        div()
+            .flex_none()
+            .text_size(ty::CAPTION)
+            .text_color(cx.lb().text_secondary)
+            .child(
+                time.with_timezone(&chrono::Local)
+                    .format("%m-%d %H:%M")
+                    .to_string(),
+            ),
+    )
+}
+
 /// The rounded well behind Recap, Action Items, Decisions and settings groups.
 pub fn grouped_surface(cx: &App) -> Div {
     let lb = cx.lb();

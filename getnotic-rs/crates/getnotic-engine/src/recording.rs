@@ -101,7 +101,7 @@ impl Recording {
                 LivePreviewState::Failed("网络不可用，本次录音不会实时转录".into());
         }
         let login = (settings.model_source.is_official() && online)
-            .then(|| crate::secrets::getnotic_token().zip(crate::secrets::getnotic_user_id()))
+            .then(crate::secrets::refresh_getnotic_login)
             .flatten();
         let remote_live = !settings.model_source.is_official()
             && matches!(
@@ -164,7 +164,7 @@ impl Recording {
             // The web page times lines from when 开始 was pressed
             // (`sessionStartedAtMs = Date.now()`, `formatRelativeTimeLabel`).
             let started_ms = chrono::Utc::now().timestamp_millis() as f64;
-            match RealtimeTranscriber::start(config, meeting.id.as_u128() as u64, move |event| {
+            match RealtimeTranscriber::start(config, meeting.id.as_u128() as u64, settings.model_source.is_official(), move |event| {
                 match event {
                     RealtimeEvent::Started => {
                         if paused.load(Ordering::Acquire) {
@@ -203,6 +203,12 @@ impl Recording {
                     RealtimeEvent::Warning(message) => {
                         let mut state = preview.lock();
                         state.status = Some(message);
+                        event_sink.emit(EngineEvent::LivePreview(state.clone()));
+                        return;
+                    }
+                    RealtimeEvent::SlowConnection(slow) => {
+                        let mut state = preview.lock();
+                        state.slow_connection = slow;
                         event_sink.emit(EngineEvent::LivePreview(state.clone()));
                         return;
                     }
@@ -260,7 +266,7 @@ impl Recording {
                             })
                             .collect();
                     }
-                    RealtimeEvent::Started | RealtimeEvent::Resumed | RealtimeEvent::ServerMeeting(_) | RealtimeEvent::SessionUuidReceived | RealtimeEvent::Error(_) | RealtimeEvent::Warning(_) => unreachable!(),
+                    RealtimeEvent::Started | RealtimeEvent::Resumed | RealtimeEvent::ServerMeeting(_) | RealtimeEvent::SessionUuidReceived | RealtimeEvent::Error(_) | RealtimeEvent::Warning(_) | RealtimeEvent::SlowConnection(_) => unreachable!(),
                 }
                 event_sink.emit(EngineEvent::LivePreview(state.clone()));
             }) {

@@ -15,6 +15,38 @@ pub fn maybe_online() -> bool {
     is_online() != Some(false)
 }
 
+/// Local network-path identity. Reading it does not send network traffic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PathSnapshot {
+    pub online: Option<bool>,
+    #[cfg(target_os = "macos")]
+    pub revision: u64,
+    #[cfg(not(target_os = "macos"))]
+    pub routes: [Option<std::net::IpAddr>; 2],
+}
+
+pub fn path_snapshot() -> PathSnapshot {
+    #[cfg(target_os = "macos")]
+    {
+        let (online, revision) = crate::macos_bridge::network_path();
+        PathSnapshot { online, revision }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        // UDP connect selects a source address in the kernel without sending a packet.
+        let routes =
+            [("0.0.0.0:0", "192.0.2.1:9"), ("[::]:0", "[2001:db8::1]:9")].map(|(bind, target)| {
+                let socket = std::net::UdpSocket::bind(bind).ok()?;
+                socket.connect(target).ok()?;
+                Some(socket.local_addr().ok()?.ip())
+            });
+        PathSnapshot {
+            online: is_online(),
+            routes,
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod imp {
     pub fn is_online() -> Option<bool> {

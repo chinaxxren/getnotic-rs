@@ -22,6 +22,7 @@ struct Message {
     id: i64,
     role: String,
     content: String,
+    created_at: Option<f64>,
 }
 
 pub(crate) struct Panel {
@@ -156,6 +157,7 @@ impl Panel {
                                 id: m.id,
                                 role: m.role,
                                 content: m.content,
+                                created_at: Some(m.created_at as f64),
                             })
                             .collect::<Vec<_>>();
                         if before.is_some() {
@@ -225,6 +227,7 @@ impl Panel {
                             id: 0,
                             role: "assistant".into(),
                             content: answer,
+                            created_at: Some(getnotic_core::time::to_epoch(chrono::Utc::now())),
                         });
                     }
                     Err(err) => {
@@ -278,6 +281,7 @@ impl Panel {
             id: 0,
             role: "user".into(),
             content: question.clone(),
+            created_at: None,
         });
         self.start_request(question, cx);
         cx.notify();
@@ -311,9 +315,9 @@ impl Panel {
                     v_flex().w_full().gap(px(6.)).mb(px(10.)).child(
                         v_flex()
                             .w_full()
-                            .gap(px(12.))
+                            .gap(px(6.))
                             .px(px(14.))
-                            .py(px(14.))
+                            .py(px(10.))
                             .rounded(px(8.))
                             .bg(lb.accent_wash)
                             .child(ui::answer_text::render(
@@ -324,35 +328,45 @@ impl Panel {
                                 cx,
                             ))
                             .child(
-                                h_flex().w_full().justify_end().child(
-                                    Button::new(format!("ask-ai-copy-{}", message_index))
-                                        .ghost()
-                                        .small()
-                                        .icon(ui::violet_icon(
-                                            if self.copied_answer == Some(message_index) {
-                                                Ico::Check
+                                h_flex()
+                                    .w_full()
+                                    .justify_end()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        Button::new(format!("ask-ai-copy-{}", message_index))
+                                            .ghost()
+                                            .small()
+                                            .icon(ui::violet_icon(
+                                                if self.copied_answer == Some(message_index) {
+                                                    Ico::Check
+                                                } else {
+                                                    Ico::Copy
+                                                },
+                                            ))
+                                            .text_color(
+                                                if self.copied_answer == Some(message_index) {
+                                                    lb.accent_text
+                                                } else {
+                                                    lb.text_secondary
+                                                },
+                                            )
+                                            .tooltip(if self.copied_answer == Some(message_index) {
+                                                getnotic_i18n::tr("Copied")
                                             } else {
-                                                Ico::Copy
-                                            },
-                                        ))
-                                        .text_color(if self.copied_answer == Some(message_index) {
-                                            lb.accent_text
-                                        } else {
-                                            lb.text_secondary
-                                        })
-                                        .tooltip(if self.copied_answer == Some(message_index) {
-                                            getnotic_i18n::tr("Copied")
-                                        } else {
-                                            getnotic_i18n::tr("Copy answer")
-                                        })
-                                        .on_click(cx.listener(move |page, _, _, cx| {
-                                            cx.write_to_clipboard(
-                                                gpui_kit::ClipboardItem::new_string(text.clone()),
-                                            );
-                                            page.ask_ai.copied_answer = Some(message_index);
-                                            cx.notify();
-                                        })),
-                                ),
+                                                getnotic_i18n::tr("Copy answer")
+                                            })
+                                            .on_click(cx.listener(move |page, _, _, cx| {
+                                                cx.write_to_clipboard(
+                                                    gpui_kit::ClipboardItem::new_string(
+                                                        text.clone(),
+                                                    ),
+                                                );
+                                                page.ask_ai.copied_answer = Some(message_index);
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .children(ui::answer_timestamp(message.created_at, cx)),
                             ),
                     )
                 } else {
@@ -378,38 +392,40 @@ impl Panel {
             .border_l_1()
             .border_color(lb.separator)
             .bg(lb.window)
-            .child(crate::pages::ask::side_header(cx, [
-                                Button::new("ask-ai-expand")
-                                    .ghost()
-                                    .label(if self.expanded {
-                                        getnotic_i18n::tr("Restore")
-                                    } else {
-                                        getnotic_i18n::tr("Expand")
-                                    })
-                                    .on_click(cx.listener(|page, _, _, cx| {
-                                        page.ask_ai.expanded = !page.ask_ai.expanded;
-                                        cx.notify();
-                                    })),
-                                Button::new("ask-ai-width")
-                                    .ghost()
-                                    .label(if self.width < 600. {
-                                        getnotic_i18n::tr("Widen")
-                                    } else {
-                                        getnotic_i18n::tr("Narrow")
-                                    })
-                                    .on_click(cx.listener(|page, _, _, cx| {
-                                        page.ask_ai.width =
-                                            if page.ask_ai.width < 600. { 720. } else { 420. };
-                                        cx.notify();
-                                    })),
-                                Button::new("ask-ai-close")
-                                    .ghost()
-                                    .label(getnotic_i18n::tr("Close"))
-                                    .on_click(cx.listener(|page, _, _, cx| {
-                                        page.ask_ai.open = false;
-                                        cx.notify();
-                                    })),
-            ]))
+            .child(crate::pages::ask::side_header(
+                cx,
+                [
+                    Button::new("ask-ai-expand")
+                        .ghost()
+                        .label(if self.expanded {
+                            getnotic_i18n::tr("Restore")
+                        } else {
+                            getnotic_i18n::tr("Expand")
+                        })
+                        .on_click(cx.listener(|page, _, _, cx| {
+                            page.ask_ai.expanded = !page.ask_ai.expanded;
+                            cx.notify();
+                        })),
+                    Button::new("ask-ai-width")
+                        .ghost()
+                        .label(if self.width < 600. {
+                            getnotic_i18n::tr("Widen")
+                        } else {
+                            getnotic_i18n::tr("Narrow")
+                        })
+                        .on_click(cx.listener(|page, _, _, cx| {
+                            page.ask_ai.width = if page.ask_ai.width < 600. { 720. } else { 420. };
+                            cx.notify();
+                        })),
+                    Button::new("ask-ai-close")
+                        .ghost()
+                        .label(getnotic_i18n::tr("Close"))
+                        .on_click(cx.listener(|page, _, _, cx| {
+                            page.ask_ai.open = false;
+                            cx.notify();
+                        })),
+                ],
+            ))
             .child(
                 div()
                     .id("ask-ai-messages")

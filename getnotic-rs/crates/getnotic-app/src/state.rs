@@ -124,6 +124,29 @@ pub struct MeetingFocus {
     pub at: Option<f64>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+enum PageRoute {
+    Section(Section),
+    Document(String),
+    Meeting(MeetingFocus),
+}
+
+impl PageRoute {
+    fn section(&self) -> Section {
+        match self {
+            Self::Section(section) => *section,
+            Self::Document(_) => Section::Documents,
+            Self::Meeting(_) => Section::Meetings,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveExit {
+    Navigate(Section),
+    Back,
+}
+
 pub struct AppData {
     pub auth_state: AuthState,
     /// Bumped on logout so the login page drops a QR code from before.
@@ -139,7 +162,8 @@ pub struct AppData {
     pub settings_category: SettingsCategory,
     pub meeting_focus: Option<MeetingFocus>,
     pub document_focus: Option<String>,
-    pub return_to: Option<Section>,
+    back_stack: Vec<PageRoute>,
+    current_detail: Option<PageRoute>,
     pub official_auto_summary_enabled: Option<bool>,
     pub official_auto_summary_loading: bool,
     pub official_auto_summary_saving: bool,
@@ -151,7 +175,7 @@ pub struct AppData {
     /// Set by the sidebar's 会议记录: Meetings returns to its list.
     pub meeting_list_requested: bool,
     pub recording: RecordingState,
-    pub(crate) leave_live_after_stop: Option<Section>,
+    pub(crate) leave_live_after_stop: Option<LiveExit>,
     pub recording_audio_source: getnotic_engine::AudioSource,
     pub processing: HashMap<Uuid, ProcessingStage>,
     /// Completed Ask AI requests for the open meeting panel.
@@ -164,6 +188,7 @@ pub struct AppData {
     pub import_post_processing: bool,
     pub background: Vec<BackgroundItem>,
     pub toast: Option<Toast>,
+    pub network_notice: Option<&'static str>,
     pub inference_label: SharedString,
     pub remote_hosts: Vec<SharedString>,
     /// Model downloads by catalog id.
@@ -295,7 +320,8 @@ impl AppData {
             settings_category: SettingsCategory::General,
             meeting_focus: None,
             document_focus: None,
-            return_to: None,
+            back_stack: Vec::new(),
+            current_detail: None,
             official_auto_summary_enabled: None,
             official_auto_summary_loading: false,
             official_auto_summary_saving: false,
@@ -313,6 +339,7 @@ impl AppData {
             import_post_processing: false,
             background: Vec::new(),
             toast: None,
+            network_notice: None,
             inference_label,
             remote_hosts,
             downloads: HashMap::new(),
@@ -339,12 +366,39 @@ impl AppData {
             && self.recording.is_active()
         {
             if self.leave_live_after_stop.is_none() {
-                cx.emit(AppEvent::ConfirmLeaveLiveTranscription(section));
+                cx.emit(AppEvent::ConfirmLeaveLiveTranscription(LiveExit::Navigate(
+                    section,
+                )));
             }
             return;
         }
-        self.section = section;
+        if section == Section::LiveTranscription {
+            if self.section != section {
+                self.push_route(PageRoute::Section(section));
+            }
+        } else {
+            self.back_stack.clear();
+            self.current_detail = None;
+            self.section = section;
+        }
         cx.notify();
+    }
+
+    fn push_route(&mut self, route: PageRoute) {
+        let current = self
+            .current_detail
+            .clone()
+            .filter(|detail| detail.section() == self.section)
+            .unwrap_or(PageRoute::Section(self.section));
+        let same_detail = match (&current, &route) {
+            (PageRoute::Meeting(a), PageRoute::Meeting(b)) => a.meeting_id == b.meeting_id,
+            _ => current == route,
+        };
+        if !same_detail {
+            self.back_stack.push(current);
+        }
+        self.section = route.section();
+        self.current_detail = Some(route);
     }
 
     pub fn open_meeting(
@@ -354,13 +408,13 @@ impl AppData {
         at: Option<f64>,
         cx: &mut Context<Self>,
     ) {
-        self.return_to = (self.section == Section::Downloads).then_some(Section::Downloads);
-        self.meeting_focus = Some(MeetingFocus {
+        let focus = MeetingFocus {
             meeting_id,
             tab,
             at,
-        });
-        self.section = Section::Meetings;
+        };
+        self.push_route(PageRoute::Meeting(focus.clone()));
+        self.meeting_focus = Some(focus);
         cx.notify();
     }
 
@@ -372,23 +426,64 @@ impl AppData {
         cx: &mut Context<Self>,
     ) {
         self.open_meeting(meeting_id, tab, at, cx);
-        self.return_to = Some(Section::Ask);
+    }
+
+    pub(crate) fn track_meeting(&mut self, meeting_id: Uuid, tab: MeetingTab) {
+        if self.section == Section::Meetings {
+            self.current_detail = Some(PageRoute::Meeting(MeetingFocus {
+                meeting_id,
+                tab,
+                at: None,
+            }));
+        }
+    }
+
+    pub(crate) fn track_document(&mut self, id: String) {
+        if self.section == Section::Documents {
+            self.push_route(PageRoute::Document(id));
+        }
+    }
+
+    pub(crate) fn finish_live_exit(&mut self, exit: LiveExit, cx: &mut Context<Self>) {
+        match exit {
+            LiveExit::Navigate(section) => self.navigate(section, cx),
+            LiveExit::Back => self.go_back(Section::Meetings, cx),
+        }
+    }
+
+    pub(crate) fn go_back(&mut self, fallback: Section, cx: &mut Context<Self>) {
+        if self.section == Section::LiveTranscription && self.recording.is_active() {
+            if self.leave_live_after_stop.is_none() {
+                cx.emit(AppEvent::ConfirmLeaveLiveTranscription(LiveExit::Back));
+            }
+            return;
+        }
+        let route = self
+            .back_stack
+            .pop()
+            .unwrap_or(PageRoute::Section(fallback));
+        self.meeting_focus = None;
+        self.document_focus = None;
+        self.section = route.section();
+        match &route {
+            PageRoute::Meeting(focus) => self.meeting_focus = Some(focus.clone()),
+            PageRoute::Document(id) => self.document_focus = Some(id.clone()),
+            PageRoute::Section(Section::Meetings) => self.meeting_list_requested = true,
+            _ => {}
+        }
+        self.current_detail = Some(route);
+        cx.notify();
     }
 
     pub fn return_from_meeting(&mut self, cx: &mut Context<Self>) {
-        self.meeting_focus = None;
-        let target = self.return_to.take().unwrap_or(Section::Meetings);
-        if target != Section::Ask {
-            self.meeting_list_requested = true;
-        }
-        self.navigate(target, cx);
+        self.go_back(Section::Meetings, cx);
     }
 
     pub fn open_document(&mut self, document_id: impl Into<String>, cx: &mut Context<Self>) {
         self.meeting_focus = None;
-        self.return_to = Some(Section::Ask);
-        self.document_focus = Some(document_id.into());
-        self.section = Section::Documents;
+        let id = document_id.into();
+        self.push_route(PageRoute::Document(id.clone()));
+        self.document_focus = Some(id);
         cx.notify();
     }
 
@@ -845,7 +940,13 @@ impl AppData {
         if self.settings.model_source == getnotic_core::settings::ModelSource::Local
             && let getnotic_core::settings::TranscriptionProviderConfig::Local { model, .. } =
                 &self.settings.transcription_config.default
-            && !self.models.installed.contains(model)
+            && !self.models.installed.iter().any(|id| {
+                id == if self.settings.r2t2_live_transcription {
+                    getnotic_engine::r2t2::local::ID
+                } else {
+                    model
+                }
+            })
         {
             self.settings_category = SettingsCategory::Models;
             self.navigate(Section::Settings, cx);
@@ -920,7 +1021,7 @@ impl AskScope {
 pub enum AppEvent {
     OpenScopedAsk(AskScope, String),
     /// Navigation away from the live transcription page while recording.
-    ConfirmLeaveLiveTranscription(Section),
+    ConfirmLeaveLiveTranscription(LiveExit),
     ShowLogin,
     StartRecording(getnotic_engine::AudioSource),
     StopRecording,

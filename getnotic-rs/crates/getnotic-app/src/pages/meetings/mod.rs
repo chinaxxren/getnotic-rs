@@ -551,6 +551,8 @@ impl MeetingsPage {
         self.flush_notes(cx);
         self.stop_playback();
         self.selected = Some(id);
+        self.data
+            .update(cx, |data, _| data.track_meeting(id, self.tab));
         self.detail_title_visible = true;
         self.focus_at = None;
         self.playhead = 0.;
@@ -637,6 +639,9 @@ impl MeetingsPage {
             self.find.matches.clear();
         }
         self.tab = tab;
+        if let Some(id) = self.selected {
+            self.data.update(cx, |data, _| data.track_meeting(id, tab));
+        }
         self.update_find_matches();
         self.reveal_focus();
         cx.notify();
@@ -1206,11 +1211,7 @@ impl Page for MeetingsPage {
         }
         let data = self.data.clone();
         Some(
-            Button::new("meeting-back")
-                .outline()
-                .icon(ui::icon(Ico::ArrowLeft, px(16.), cx.lb().text))
-                .tooltip(getnotic_i18n::tr("Back"))
-                .label(getnotic_i18n::tr("Back"))
+            super::back_button("meeting-back", cx.lb().text)
                 .on_click(move |_, _, cx| {
                     data.update(cx, |data, cx| data.return_from_meeting(cx));
                 })

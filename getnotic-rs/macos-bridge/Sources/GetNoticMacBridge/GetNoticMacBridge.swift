@@ -625,23 +625,32 @@ private final class NetworkWatch {
     private let monitor = NWPathMonitor()
     private let lock = NSLock()
     private var status: Int32 = -1
+    private var revision: UInt64 = 0
     private init() {
         monitor.pathUpdateHandler = { [weak self] path in
             guard let self else { return }
             self.lock.lock()
             self.status = path.status == .satisfied ? 1 : 0
+            self.revision &+= 1
             self.lock.unlock()
         }
         monitor.start(queue: DispatchQueue(label: "com.getnotic.network"))
     }
-    func current() -> Int32 {
+    func current() -> (Int32, UInt64) {
         lock.lock(); defer { lock.unlock() }
-        return status
+        return (status, revision)
     }
 }
 
 /// 1 online, 0 offline, -1 until the first path update arrives.
 @_cdecl("getnotic_macos_network_status")
 public func getnotic_macos_network_status() -> Int32 {
-    NetworkWatch.shared.current()
+    NetworkWatch.shared.current().0
+}
+
+@_cdecl("getnotic_macos_network_path")
+public func getnotic_macos_network_path(_ revision: UnsafeMutablePointer<UInt64>) -> Int32 {
+    let (status, value) = NetworkWatch.shared.current()
+    revision.pointee = value
+    return status
 }

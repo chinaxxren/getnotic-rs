@@ -1,5 +1,6 @@
 //! Local link acquisition. No account, remote transcription or remote summary client is used.
 mod diagnostics;
+pub mod site_cookies;
 mod subtitles;
 mod tools;
 use anyhow::{Context, Result, ensure};
@@ -24,6 +25,9 @@ pub enum Failure {
     Cancelled,
     Authentication,
     BrowserAccessDenied,
+    SiteCookiesInvalid,
+    SiteCookiesStorage,
+    SiteCookiesRejected,
     MissingDownloader,
     MissingFfmpeg,
     MissingJavascript,
@@ -39,6 +43,9 @@ impl std::fmt::Display for Failure {
             Self::Cancelled => "Link download cancelled.",
             Self::Authentication => "The website denied the download request. Browser sign-in may help, but the site may still block downloads.",
             Self::BrowserAccessDenied => "The website still denied the download request after retrying with browser sign-in. Signing in again may not resolve this.",
+            Self::SiteCookiesInvalid => "Choose a Netscape cookies.txt file with valid cookies for this site.",
+            Self::SiteCookiesStorage => "Could not access saved site cookies. Check the system credential store.",
+            Self::SiteCookiesRejected => "The saved site cookies expired or the website denied access. Import fresh cookies or remove them.",
             Self::MissingDownloader => "Install yt-dlp to download links, then try again.",
             Self::MissingFfmpeg => "FFmpeg is missing or cannot run. Download or repair FFmpeg and ffprobe, then retry. Subtitle downloads do not need them.",
             Self::MissingJavascript => "This link requires a JavaScript runtime. Install Deno and try again.",
@@ -64,6 +71,7 @@ pub enum Progress {
     MediaPercent(u8),
     MediaProcessing,
     Title(String),
+    StagedAudio(uuid::Uuid),
     Saved(Meeting),
 }
 impl Progress {
@@ -85,7 +93,7 @@ impl Progress {
             }
             Self::Reading | Self::Title(_) => "Reading link information…",
             Self::Subtitles => "Downloading subtitles…",
-            Self::Audio => "Downloading audio…",
+            Self::Audio | Self::StagedAudio(_) => "Downloading audio…",
             Self::Transcribing => "Transcribing on this device…",
             Self::Saving | Self::Saved(_) => "Saving local note…",
             Self::Video => "Downloading video…",
@@ -202,6 +210,52 @@ fn base_command(binary: &Path, cookie: Option<&str>, deno: Option<&Path>) -> Com
         command.args(["--cookies-from-browser", cookie]);
     }
     command
+}
+
+fn download_command(
+    binary: &Path,
+    request: &Request,
+    deno: Option<&Path>,
+    site_cookies: Option<&Path>,
+) -> Command {
+    let mut command = base_command(binary, request.cookie.as_deref(), deno);
+    if let Some(file) = site_cookies {
+        command.arg("--cookies").arg(file);
+    }
+    let url = url::Url::parse(&request.url).ok();
+    if let Some(referer) = url.as_ref().and_then(platform_referer) {
+        command.args(["--referer", referer]);
+    }
+    command
+}
+
+fn platform_referer(url: &url::Url) -> Option<&'static str> {
+    let host = url.host_str()?;
+    for (domain, referer) in [
+        ("zhihu.com", "https://www.zhihu.com/"),
+        ("weibo.com", "https://weibo.com/"),
+        ("weibo.cn", "https://weibo.com/"),
+        ("tiktok.com", "https://www.tiktok.com/"),
+        ("douyin.com", "https://www.douyin.com/"),
+        ("iesdouyin.com", "https://www.douyin.com/"),
+    ] {
+        if host == domain
+            || host
+                .strip_suffix(domain)
+                .is_some_and(|prefix| prefix.ends_with('.'))
+        {
+            return Some(referer);
+        }
+    }
+    None
+}
+
+fn site_cookie_error(err: anyhow::Error, has_site_cookies: bool) -> anyhow::Error {
+    if has_site_cookies && err.downcast_ref::<Failure>() == Some(&Failure::Authentication) {
+        Failure::SiteCookiesRejected.into()
+    } else {
+        err
+    }
 }
 
 fn limited_read(mut pipe: impl Read) -> Vec<u8> {
@@ -453,13 +507,26 @@ pub struct Request {
     pub language: String,
 }
 
-/// Downloads one source and saves it before transcription so a failed model can retry locally.
+#[derive(Debug)]
+pub enum Downloaded {
+    Note(Meeting),
+    Audio { id: uuid::Uuid, title: String },
+}
+
+pub fn staged_audio_path(paths: &getnotic_core::LibraryPaths, id: uuid::Uuid) -> PathBuf {
+    paths
+        .root()
+        .join("link-download-audio")
+        .join(format!("{id}.wav"))
+}
+
+/// Publish usable subtitles immediately; keep audio outside the note library until transcribed.
 pub fn download(
     library: &Library,
     request: &Request,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(Progress),
-) -> Result<Meeting> {
+) -> Result<Downloaded> {
     let binary = tools::resolve(library.paths(), Tool::YtDlp).ok_or(Failure::MissingDownloader)?;
     let ffmpeg = tools::resolve(library.paths(), Tool::Ffmpeg);
     download_with_tools(
@@ -472,6 +539,22 @@ pub fn download(
     )
 }
 
+fn episode_info(info: &Value, feed: bool) -> Result<&Value> {
+    let info = if feed && info["extractor"] == "generic" && info["_type"] == "playlist" {
+        match info["entries"].as_array().map(Vec::as_slice) {
+            Some([episode]) if episode.is_object() => episode,
+            _ => anyhow::bail!("Could not read the first episode from this feed."),
+        }
+    } else {
+        info
+    };
+    ensure!(
+        info["entries"].is_null() && info["is_live"] != true,
+        "Playlists and live streams are not supported."
+    );
+    Ok(info)
+}
+
 fn download_with_tools(
     library: &Library,
     request: &Request,
@@ -479,9 +562,15 @@ fn download_with_tools(
     ffmpeg: Option<&Path>,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(Progress),
-) -> Result<Meeting> {
+) -> Result<Downloaded> {
     let url = validate_url(&request.url)?;
+    let feed = url::Url::parse(&url).is_ok_and(|url| {
+        let path = url.path().to_ascii_lowercase();
+        path.ends_with(".rss") || path.ends_with(".xml")
+    });
     checked(cancel)?;
+    let site_cookies = site_cookies::for_request(request)?;
+    let site_cookies = site_cookies.as_ref();
     let temp = tempfile::Builder::new()
         .prefix(".link-download-")
         .tempdir_in(library.paths().root())
@@ -492,23 +581,34 @@ fn download_with_tools(
         ffmpeg.is_some(),
         deno.is_some()
     ));
-    let mut command = base_command(binary, request.cookie.as_deref(), deno.as_deref());
+    let command = || {
+        let mut command = download_command(
+            binary,
+            request,
+            deno.as_deref(),
+            site_cookies.map(|f| f.path()),
+        );
+        if feed {
+            command.args(["--use-extractors", "generic", "--playlist-items", "1"]);
+        }
+        command
+    };
+    let cookie_error = |err| site_cookie_error(err, site_cookies.is_some());
+    let mut metadata = command();
     progress(Progress::Reading);
-    command.args(["--dump-single-json", "--skip-download", "--", &url]);
+    metadata.args(["--dump-single-json", "--skip-download", "--", &url]);
     let info: Value =
-        serde_json::from_slice(&run("metadata", &mut command, cancel)?).map_err(|err| {
-            download_event(format_args!(
-                "event=metadata_invalid kind={:?} line={} column={}",
-                err.classify(),
-                err.line(),
-                err.column()
-            ));
-            Failure::Download
-        })?;
-    ensure!(
-        info["entries"].is_null() && info["is_live"] != true,
-        "Playlists and live streams are not supported."
-    );
+        serde_json::from_slice(&run("metadata", &mut metadata, cancel).map_err(cookie_error)?)
+            .map_err(|err| {
+                download_event(format_args!(
+                    "event=metadata_invalid kind={:?} line={} column={}",
+                    err.classify(),
+                    err.line(),
+                    err.column()
+                ));
+                Failure::Download
+            })?;
+    let info = episode_info(&info, feed)?;
     let title: String = info["title"]
         .as_str()
         .filter(|s| !s.trim().is_empty())
@@ -521,7 +621,7 @@ fn download_with_tools(
     let mut transcript = None;
     let mut auth_failure = false;
     let mut js_missing = false;
-    let candidates = subtitles::candidates(&info, &request.language);
+    let candidates = subtitles::candidates(info, &request.language);
     download_event(format_args!(
         "event=subtitle_candidates count={}",
         candidates.len()
@@ -535,7 +635,7 @@ fn download_with_tools(
         ));
         progress(Progress::Subtitles);
         let attempt = tempfile::tempdir_in(temp.path()).map_err(|_| Failure::Storage)?;
-        let mut command = base_command(binary, request.cookie.as_deref(), deno.as_deref());
+        let mut command = command();
         command
             .args([
                 "--skip-download",
@@ -589,7 +689,7 @@ fn download_with_tools(
     }
     let mut audio = None;
     if transcript.is_none() {
-        if auth_failure && request.cookie.is_none() {
+        if auth_failure && request.cookie.is_none() && site_cookies.is_none() {
             return Err(Failure::Authentication.into());
         }
         if js_missing {
@@ -602,7 +702,7 @@ fn download_with_tools(
         let ffmpeg = ffmpeg.ok_or(Failure::MissingFfmpeg)?;
         verify_ffmpeg(ffmpeg, cancel)?;
         progress(Progress::Audio);
-        let mut command = base_command(binary, request.cookie.as_deref(), deno.as_deref());
+        let mut command = command();
         media_progress_args(&mut command)
             .args(["-f", "bestaudio/best", "--ffmpeg-location"])
             .arg(ffmpeg.parent().unwrap())
@@ -616,7 +716,7 @@ fn download_with_tools(
             ])
             .arg(temp.path().join("audio.%(ext)s"))
             .args(["--", &url]);
-        run_media("audio", &mut command, cancel, progress)?;
+        run_media("audio", &mut command, cancel, progress).map_err(cookie_error)?;
         let path = temp.path().join("audio.wav");
         ensure!(
             path.is_file() && fs::metadata(&path)?.len() > 44,
@@ -625,16 +725,25 @@ fn download_with_tools(
         audio = Some(path);
     }
     checked(cancel)?;
+    if let Some(audio) = audio {
+        let id = uuid::Uuid::new_v4();
+        let path = staged_audio_path(library.paths(), id);
+        fs::create_dir_all(path.parent().unwrap()).map_err(|_| Failure::Storage)?;
+        fs::rename(audio, path).map_err(|_| Failure::Storage)?;
+        progress(Progress::StagedAudio(id));
+        return Ok(Downloaded::Audio { id, title });
+    }
     progress(Progress::Saving);
     let meeting = save_download(
         library,
         &title,
         temp.path(),
         transcript.as_ref(),
-        audio.as_deref(),
+        None,
+        cancel,
     )?;
     progress(Progress::Saved(meeting.clone()));
-    Ok(meeting)
+    Ok(Downloaded::Note(meeting))
 }
 
 fn save_download(
@@ -643,7 +752,12 @@ fn save_download(
     source: &Path,
     transcript: Option<&Transcript>,
     audio: Option<&Path>,
+    cancel: &AtomicBool,
 ) -> Result<Meeting> {
+    checked(cancel)?;
+    let transcript = transcript
+        .filter(|t| has_content(t))
+        .context("No speech was found in the downloaded audio.")?;
     let now = chrono::Utc::now();
     // Bound the folder component by Unicode characters; keep the full display title.
     let folder_title: String = title.chars().take(48).collect();
@@ -656,27 +770,36 @@ fn save_download(
     let folder = library.meeting_dir(&meeting);
     let result = (|| {
         if let Some(audio) = audio {
-            fs::rename(audio, folder.join("system.wav"))?;
+            fs::copy(audio, folder.join("system.wav"))?;
             meeting.has_system_track = true;
             meeting.recorded_duration = getnotic_audio::read_info(&folder.join("system.wav"))
                 .ok()
                 .map(|info| info.duration_seconds());
         }
-        for subtitle in files_with_extension(source, &["vtt", "json3", "srt"])? {
-            fs::rename(&subtitle, folder.join(subtitle.file_name().unwrap()))?;
+        if audio.is_none() {
+            for subtitle in files_with_extension(source, &["vtt", "json3", "srt"])? {
+                fs::rename(&subtitle, folder.join(subtitle.file_name().unwrap()))?;
+            }
         }
-        if let Some(transcript) = transcript {
-            library.save_transcript(&meeting, transcript)?;
+        checked(cancel)?;
+        library.save_transcript(&meeting, transcript)?;
+        if meeting.recorded_duration.is_none() {
             meeting.recorded_duration = transcript.segments.last().map(|s| s.end);
         }
         library.save_meeting(&meeting)?;
         library.reindex_meeting(&meeting)?;
         anyhow::Ok(())
     })();
-    if result.is_err() {
+    if let Err(error) = result {
         let _ = library.delete_meeting(&meeting);
         let _ = fs::remove_dir_all(folder);
-        return Err(Failure::Storage.into());
+        return Err(
+            if error.downcast_ref::<Failure>() == Some(&Failure::Cancelled) {
+                error
+            } else {
+                Failure::Storage.into()
+            },
+        );
     }
     Ok(meeting)
 }
@@ -708,10 +831,66 @@ pub fn transcribe(
     checked(cancel)?;
     if library
         .transcript(meeting)?
-        .is_some_and(|t| !t.segments.is_empty())
+        .is_some_and(|t| has_content(&t))
     {
         return queue_processing(library, meeting, settings, translation_target);
     }
+    let audio = library
+        .audio(meeting)
+        .system
+        .context("Downloaded audio is unavailable.")?;
+    let transcript = transcribe_audio(library, &audio, settings, cancel, progress)?;
+    progress(Progress::Saving);
+    library
+        .save_transcript(meeting, &transcript)
+        .map_err(|_| Failure::Storage)?;
+    library
+        .reindex_meeting(meeting)
+        .map_err(|_| Failure::Storage)?;
+    queue_processing(library, meeting, settings, translation_target)
+}
+
+pub fn transcribe_staged(
+    library: &Library,
+    id: uuid::Uuid,
+    title: &str,
+    settings: &Settings,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<Meeting> {
+    let audio = staged_audio_path(library.paths(), id);
+    let transcript = transcribe_audio(library, &audio, settings, cancel, progress)?;
+    checked(cancel)?;
+    progress(Progress::Saving);
+    let meeting = save_download(
+        library,
+        title,
+        audio.parent().unwrap(),
+        Some(&transcript),
+        Some(&audio),
+        cancel,
+    )?;
+    let _ = fs::remove_file(audio);
+    progress(Progress::Saved(meeting.clone()));
+    Ok(meeting)
+}
+
+fn has_content(transcript: &Transcript) -> bool {
+    transcript
+        .segments
+        .iter()
+        .any(|segment| !segment.text.trim().is_empty())
+}
+
+fn transcribe_audio(
+    library: &Library,
+    audio: &Path,
+    settings: &Settings,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<Transcript> {
+    checked(cancel)?;
+    ensure!(audio.is_file(), "Downloaded audio is unavailable.");
     let models = transcription_models(settings);
     let missing: Vec<_> = models
         .iter()
@@ -734,10 +913,6 @@ pub fn transcribe(
         getnotic_speech::Transcriber::load(library.paths(), transcription_model(settings), threads)
             .map_err(|_| Failure::Transcription)?;
     let done = AtomicBool::new(false);
-    let audio = library
-        .audio(meeting)
-        .system
-        .context("Downloaded audio is unavailable.")?;
     let options = getnotic_speech::TranscribeOptions {
         diarize: true,
         language: Some(settings.transcription_language.clone())
@@ -754,24 +929,17 @@ pub fn transcribe(
                 std::thread::sleep(Duration::from_millis(100));
             }
         });
-        let result = transcriber.transcribe_meeting(None, Some(&audio), &options, &mut |_| {});
+        let result = transcriber.transcribe_meeting(None, Some(audio), &options, &mut |_| {});
         done.store(true, Ordering::Relaxed);
         result
     });
     checked(cancel)?;
     let transcript = transcript.map_err(|_| Failure::Transcription)?;
     ensure!(
-        !transcript.segments.is_empty(),
+        has_content(&transcript),
         "No speech was found in the downloaded audio."
     );
-    progress(Progress::Saving);
-    library
-        .save_transcript(meeting, &transcript)
-        .map_err(|_| Failure::Storage)?;
-    library
-        .reindex_meeting(meeting)
-        .map_err(|_| Failure::Storage)?;
-    queue_processing(library, meeting, settings, translation_target)
+    Ok(transcript)
 }
 
 /// Offline link imports need their own models even when live transcription is remote.
@@ -903,6 +1071,7 @@ pub fn save_video(
     checked(cancel)?;
     let binary = tools::resolve(paths, Tool::YtDlp).ok_or(Failure::MissingDownloader)?;
     let ffmpeg = tools::resolve(paths, Tool::Ffmpeg).ok_or(Failure::MissingFfmpeg)?;
+    let site_cookies = site_cookies::for_request(request)?;
     verify_ffmpeg(&ffmpeg, cancel)?;
     let temp = tempfile::tempdir_in(
         destination
@@ -914,7 +1083,12 @@ pub fn save_video(
         "event=tools_resolved ffmpeg_available=true deno_available={}",
         deno.is_some()
     ));
-    let mut command = base_command(&binary, request.cookie.as_deref(), deno.as_deref());
+    let mut command = download_command(
+        &binary,
+        request,
+        deno.as_deref(),
+        site_cookies.as_ref().map(|f| f.path()),
+    );
     media_progress_args(&mut command)
         .args(["--ffmpeg-location"])
         .arg(ffmpeg.parent().unwrap())
@@ -929,7 +1103,8 @@ pub fn save_video(
         ])
         .arg(temp.path().join("video.%(ext)s"))
         .args(["--", &url]);
-    run_media("video", &mut command, cancel, progress)?;
+    run_media("video", &mut command, cancel, progress)
+        .map_err(|err| site_cookie_error(err, site_cookies.is_some()))?;
     checked(cancel)?;
     let mut source = fs::File::open(temp.path().join("video.mp4"))?;
     let mut output = fs::OpenOptions::new()
@@ -981,6 +1156,38 @@ mod tests {
             assert!(media_progress(line).is_none());
         }
     }
+    #[test]
+    fn media_referer_is_fixed_and_scoped_to_supported_hosts() {
+        for (host, expected) in [
+            ("m.weibo.cn", Some("https://weibo.com/")),
+            ("zhuanlan.zhihu.com", Some("https://www.zhihu.com/")),
+            ("vm.tiktok.com", Some("https://www.tiktok.com/")),
+            ("v.douyin.com", Some("https://www.douyin.com/")),
+            ("notzhihu.com", None),
+            ("weibo.com.example.org", None),
+        ] {
+            let url = url::Url::parse(&format!("https://{host}/item?secret=fixture")).unwrap();
+            assert_eq!(platform_referer(&url), expected);
+        }
+    }
+
+    #[test]
+    fn feed_selection_requires_one_non_live_episode() {
+        let feed = serde_json::json!({"_type":"playlist", "extractor":"generic", "entries":[{"title":"Episode"}]});
+        assert_eq!(episode_info(&feed, true).unwrap()["title"], "Episode");
+        assert!(episode_info(&feed, false).is_err());
+        for entries in [
+            serde_json::json!([]),
+            serde_json::json!([null]),
+            serde_json::json!([{}, {}]),
+            serde_json::json!([{"is_live":true}]),
+        ] {
+            let mut invalid = feed.clone();
+            invalid["entries"] = entries;
+            assert!(episode_info(&invalid, true).is_err());
+        }
+    }
+
     #[test]
     #[ignore = "requires installed yt-dlp and FFmpeg; uses only a loopback fixture server"]
     fn installed_tools_download_subtitles_audio_and_video() {
@@ -1061,6 +1268,8 @@ mod tests {
                 let (mime, body) = match path {
                     "/fixture.mp4" | "/fixture.wav" => (if with_media { "video/mp4" } else { "audio/wav" }, media.clone()),
                     "/sub.vtt" => ("text/vtt", b"WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nLocal fixture captions\n".to_vec()),
+                    "/podcast.xml" => ("application/rss+xml", format!(r#"<rss version="2.0"><channel><title>Feed</title><item><title>First episode</title><enclosure url="http://{address}/fixture.mp4" type="audio/mp4"/></item><item><title>Second episode</title><enclosure url="http://{address}/must-not-fetch.mp4" type="audio/mp4"/></item></channel></rss>"#).into_bytes()),
+                    "/must-not-fetch.mp4" => panic!("feed requested a second episode"),
                     _ => ("text/html", format!(r#"<!doctype html><title>Local fixture</title><video controls src="/fixture.{}">{}</video>"#, if with_media { "mp4" } else { "wav" }, if path == "/subtitles" { r#"<track kind="subtitles" src="/sub.vtt" srclang="en" label="English">"# } else { "" }).into_bytes()),
                 };
                 let header = format!(
@@ -1083,9 +1292,12 @@ mod tests {
                 cookie: None,
                 language: "en".into(),
             };
-            let meeting =
+            let Downloaded::Note(meeting) =
                 download_with_tools(&library, &request, &binary, None, &cancelled, &mut |_| {})
-                    .unwrap();
+                    .unwrap()
+            else {
+                panic!("expected subtitle note")
+            };
             assert_eq!(
                 library.transcript(&meeting).unwrap().unwrap().segments[0].text,
                 "Local fixture captions"
@@ -1100,7 +1312,7 @@ mod tests {
                 cookie: None,
                 language: "en".into(),
             };
-            let meeting = download_with_tools(
+            let Downloaded::Audio { id, .. } = download_with_tools(
                 &library,
                 &request,
                 &binary,
@@ -1108,10 +1320,31 @@ mod tests {
                 &cancelled,
                 &mut |_| {},
             )
-            .unwrap();
-            let info = getnotic_audio::read_info(&library.audio(&meeting).system.unwrap()).unwrap();
+            .unwrap() else {
+                panic!("expected staged audio")
+            };
+            assert_eq!(library.list_all_meetings().unwrap().len(), 1);
+            let info = getnotic_audio::read_info(&staged_audio_path(library.paths(), id)).unwrap();
             assert_eq!((info.sample_rate, info.channels), (16_000, 1));
             assert!(info.duration_seconds() > 0.9);
+            let feed = Request {
+                url: format!("http://{address}/podcast.xml"),
+                cookie: None,
+                language: "en".into(),
+            };
+            let Downloaded::Audio { id, title } = download_with_tools(
+                &library,
+                &feed,
+                &binary,
+                Some(&ffmpeg),
+                &cancelled,
+                &mut |_| {},
+            )
+            .unwrap() else {
+                panic!("expected staged episode audio")
+            };
+            assert_eq!(title, "First episode");
+            assert!(staged_audio_path(library.paths(), id).is_file());
             let destination = dir.path().join("export.mp4");
             let mut progress = Vec::new();
             save_video(
@@ -1199,7 +1432,7 @@ fi
             language: "en".into(),
         };
         let mut stages = Vec::new();
-        let meeting = download_with_tools(
+        let Downloaded::Note(meeting) = download_with_tools(
             &library,
             &request,
             &binary,
@@ -1207,7 +1440,9 @@ fi
             &AtomicBool::new(false),
             &mut |p| stages.push(p),
         )
-        .unwrap();
+        .unwrap() else {
+            panic!("expected subtitle note")
+        };
         assert!(meeting.getnotic_meeting_id().is_none());
         assert_eq!(meeting.app_name, APP_NAME);
         assert!(library.notes(&meeting).unwrap().is_empty());
@@ -1250,7 +1485,7 @@ fi
         let paths = getnotic_core::LibraryPaths::new(dir.path().join("library"));
         let library = Library::open(paths.clone()).unwrap();
         let binary = fake_downloader(dir.path(), true, false);
-        let meeting = download_with_tools(
+        let Downloaded::Note(meeting) = download_with_tools(
             &library,
             &Request {
                 url: "https://example.com/video".into(),
@@ -1262,7 +1497,9 @@ fi
             &AtomicBool::new(false),
             &mut |_| {},
         )
-        .unwrap();
+        .unwrap() else {
+            panic!("expected subtitle note")
+        };
         let settings = Settings {
             auto_summarize: true,
             live_translation: false,
@@ -1434,7 +1671,7 @@ fi
             result.unwrap_err().downcast_ref::<Failure>(),
             Some(&Failure::MissingFfmpeg)
         );
-        let meeting = download_with_tools(
+        let Downloaded::Audio { id, title } = download_with_tools(
             &library,
             &request,
             &binary,
@@ -1442,16 +1679,20 @@ fi
             &cancelled,
             &mut |_| {},
         )
-        .unwrap();
+        .unwrap() else {
+            panic!("expected staged audio")
+        };
         let settings = Settings::default();
         let calls = fs::read_to_string(dir.path().join("yt-dlp.log")).unwrap();
         for _ in 0..2 {
-            let result = transcribe(&library, &meeting, &settings, None, &cancelled, &mut |_| {});
+            let result =
+                transcribe_staged(&library, id, &title, &settings, &cancelled, &mut |_| {});
             assert_eq!(
                 result.unwrap_err().downcast_ref::<Failure>(),
                 Some(&Failure::MissingModel)
             );
-            assert!(library.audio(&meeting).system.unwrap().is_file());
+            assert!(staged_audio_path(library.paths(), id).is_file());
+            assert!(library.list_all_meetings().unwrap().is_empty());
         }
         assert_eq!(
             fs::read_to_string(dir.path().join("yt-dlp.log")).unwrap(),
@@ -1480,10 +1721,52 @@ fi
             }],
             ..Default::default()
         };
-        let meeting = save_download(&library, &title, &source, Some(&transcript), None).unwrap();
+        let meeting = save_download(
+            &library,
+            &title,
+            &source,
+            Some(&transcript),
+            None,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         assert_eq!(meeting.title, title);
         assert_eq!(library.transcript(&meeting).unwrap(), Some(transcript));
         assert!(library.notes(&meeting).unwrap().is_empty());
+    }
+
+    #[test]
+    fn downloaded_audio_without_transcript_does_not_publish_a_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let library =
+            Library::open(getnotic_core::LibraryPaths::new(dir.path().join("library"))).unwrap();
+        let audio = dir.path().join("audio.wav");
+        fs::write(&audio, b"fixture").unwrap();
+        let cancel = AtomicBool::new(false);
+        assert!(
+            save_download(
+                &library,
+                "Unfinished",
+                dir.path(),
+                None,
+                Some(&audio),
+                &cancel
+            )
+            .is_err()
+        );
+        assert!(
+            save_download(
+                &library,
+                "Unfinished",
+                dir.path(),
+                Some(&Transcript::default()),
+                Some(&audio),
+                &cancel
+            )
+            .is_err()
+        );
+        assert!(library.list_all_meetings().unwrap().is_empty());
+        assert!(audio.is_file());
     }
 
     #[cfg(unix)]
@@ -1546,6 +1829,25 @@ fi
         assert!(
             args.windows(2)
                 .any(|p| p == ["--cookies-from-browser", "chrome:Profile 1"])
+        );
+
+        let request = Request {
+            url: "https://example.test".into(),
+            cookie: None,
+            language: "en".into(),
+        };
+        let command = download_command(
+            Path::new("yt-dlp"),
+            &request,
+            None,
+            Some(Path::new("site.txt")),
+        );
+        let args: Vec<_> = command.get_args().collect();
+        assert!(args.windows(2).any(|p| p == ["--cookies", "site.txt"]));
+        assert!(!args.iter().any(|arg| *arg == "--cookies-from-browser"));
+        assert_eq!(
+            site_cookie_error(Failure::Authentication.into(), true).downcast_ref(),
+            Some(&Failure::SiteCookiesRejected)
         );
     }
     #[test]

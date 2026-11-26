@@ -13,8 +13,9 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _,
-    Render, SharedString, Styled as _, Subscription, Window, div, px, rgb,
+    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
+    px, rgb,
 };
 
 use super::Page;
@@ -265,7 +266,9 @@ impl WikiPageView {
         let show_audio = self.show_audio;
         let show_text = self.show_text;
         self.filter_task = Some(cx.spawn(async move |this, cx| {
-            smol::Timer::after(std::time::Duration::from_millis(120)).await;
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(120))
+                .await;
             let (visible_sources, edges) = cx
                 .background_spawn(async move {
                     let detailed =
@@ -947,6 +950,7 @@ impl Render for WikiPageView {
                     .w(px(300.))
                     .child(
                         div()
+                            .occlude()
                             .p(px(3.))
                             .rounded(px(9.))
                             .bg(theme.window)
@@ -1365,11 +1369,69 @@ fn graph_detail_label(level: u8) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        GraphGroup, NoteSource, graph_data, graph_detail_visible, graph_display_relationships,
-        graph_ego_visible, graph_groups, graph_overview_visible, graph_relationships,
-        push_unique_text, title_mentioned,
-    };
+    use super::*;
+    use gpui_kit::Focusable as _;
+
+    #[gpui::test]
+    fn search_keeps_focus_above_the_graph(cx: &mut gpui_kit::TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let library =
+            getnotic_core::Library::open(getnotic_core::LibraryPaths::new(root.path())).unwrap();
+        let data = cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(crate::theme::LbTheme(crate::theme::Palette::light()));
+            cx.new(|_| AppData::new(library, getnotic_core::Settings::default()))
+        });
+        let mut wiki = None;
+        let window = cx.add_window(|window, cx| {
+            let page = cx.new(|cx| {
+                let mut page = WikiPageView::new(data.clone(), window, cx);
+                let sources = vec![NoteSource {
+                    id: "note:1".into(),
+                    title: "Meeting notes".into(),
+                    content: "项目会议".into(),
+                    kind: "text",
+                    links: Vec::new(),
+                }];
+                page.graph.update(cx, |graph, cx| {
+                    graph.set_data(graph_data(&sources, &[], &[]), cx)
+                });
+                page.sources = Arc::new(sources.clone());
+                page.visible_sources = sources;
+                page
+            });
+            wiki = Some(page.clone());
+            gpui_kit::component::Root::new(page, window, cx)
+        });
+        let mut view = gpui::VisualTestContext::from_window(window.into(), cx);
+        let wiki = wiki.unwrap();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        view.simulate_click(gpui_kit::point(px(90.), px(32.)), Default::default());
+        view.update(|window, cx| {
+            assert!(
+                wiki.read(cx)
+                    .search
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+            );
+        });
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        view.simulate_input("会议");
+        view.background_executor
+            .advance_clock(std::time::Duration::from_millis(120));
+        view.run_until_parked();
+        view.update(|window, cx| {
+            assert_eq!(wiki.read(cx).search.read(cx).value().as_ref(), "会议");
+            assert_eq!(wiki.read(cx).graph.read(cx).node_count(), 1);
+            window.draw(cx).clear(cx);
+        });
+        view.simulate_input("无匹配");
+        view.background_executor
+            .advance_clock(std::time::Duration::from_millis(120));
+        view.run_until_parked();
+        view.update(|_, cx| assert_eq!(wiki.read(cx).graph.read(cx).node_count(), 0));
+    }
 
     #[test]
     fn merged_note_parts_skip_empty_and_exact_duplicates() {

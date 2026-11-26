@@ -68,6 +68,7 @@ impl Client {
         Ok(Self {
             agent: ureq::Agent::new_with_config(
                 ureq::Agent::config_builder()
+                    .middleware(getnotic_ai::network::observe)
                     .max_redirects(0)
                     .http_status_as_error(false)
                     .timeout_global(Some(Duration::from_secs(8)))

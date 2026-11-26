@@ -299,8 +299,9 @@ pub struct SummaryClient {
 
 impl SummaryClient {
     pub fn new(base_url: &str, token: &str) -> Self {
-        let mut config =
-            ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(120)));
+        let mut config = ureq::Agent::config_builder()
+            .middleware(crate::network::observe)
+            .timeout_global(Some(Duration::from_secs(120)));
         if bypass_server_proxy(base_url) {
             config = config.proxy(None);
         }

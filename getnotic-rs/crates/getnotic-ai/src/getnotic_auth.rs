@@ -1,6 +1,7 @@
 //! GetNotic QR login transport. UI owns presentation and polling cadence.
 
 use anyhow::{Context, Result, bail};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
 use std::time::{Duration, Instant};
 
@@ -49,6 +50,57 @@ struct ApiResponse<T> {
     #[serde(default)]
     message: Option<String>,
     data: Option<T>,
+}
+
+/// Unverified JWT metadata used only to decide whether to attempt a refresh.
+pub fn has_expiry(token: &str) -> bool {
+    jwt_claims(token).is_some_and(|claims| claims.contains_key("exp"))
+}
+
+fn jwt_claims(token: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let (header, rest) = token.split_once('.')?;
+    let (claims, signature) = rest.split_once('.')?;
+    if header.is_empty() || signature.is_empty() || signature.contains('.') {
+        return None;
+    }
+    serde_json::from_slice(&URL_SAFE_NO_PAD.decode(claims).ok()?).ok()
+}
+
+pub fn refresh_token(base_url: &str, token: &str) -> Result<String> {
+    let base = url::Url::parse(base_url).context("invalid GetNotic refresh URL")?;
+    anyhow::ensure!(
+        base.scheme() == "https"
+            || (base.scheme() == "http" && getnotic_core::access::is_loopback_url(base.as_str())),
+        "GetNotic token refresh requires HTTPS or a loopback server"
+    );
+    let response = crate::http::agent(base_url, Duration::from_secs(5))
+        .post(format!(
+            "{}/api2/auth/refresh-token",
+            base_url.trim_end_matches('/')
+        ))
+        .send_json(serde_json::json!({ "token": token }))
+        .map_err(|_| anyhow::anyhow!("GetNotic token refresh request failed"))?;
+    anyhow::ensure!(
+        response.status().is_success(),
+        "GetNotic token refresh returned HTTP {}",
+        response.status().as_u16()
+    );
+    #[derive(Deserialize)]
+    struct RefreshedToken {
+        token: String,
+    }
+    let envelope: ApiResponse<RefreshedToken> = response
+        .into_body()
+        .with_config()
+        .limit(64 * 1024)
+        .read_json()
+        .map_err(|_| anyhow::anyhow!("invalid GetNotic token refresh response"))?;
+    anyhow::ensure!(envelope.success, "GetNotic token refresh was rejected");
+    envelope
+        .data
+        .map(|data| data.token)
+        .filter(|token| jwt_claims(token).is_some_and(|claims| !claims.contains_key("exp")))
+        .context("GetNotic did not return a permanent token")
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -110,7 +162,8 @@ pub fn create_qr(base_url: &str, device_info: &str) -> Result<QrSession> {
         "device_info": device_info
         ,"client_ip": ""
     });
-    let response = ureq::post(&url)
+    let response = crate::network::default_agent()
+        .post(&url)
         .header("Accept", "application/json")
         .header("Content-Type", "application/json")
         .send_json(device_info)
@@ -138,7 +191,8 @@ pub fn poll_qr(base_url: &str, session_id: &str) -> Result<QrStatus> {
         base_url.trim_end_matches('/'),
         session_id
     );
-    let response = ureq::get(&url)
+    let response = crate::network::default_agent()
+        .get(&url)
         .header("Accept", "application/json")
         .call()
         .context("polling GetNotic QR login")?;
@@ -160,6 +214,65 @@ pub fn poll_qr(base_url: &str, session_id: &str) -> Result<QrStatus> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn refresh_accepts_only_a_permanent_jwt_from_the_auth_endpoint() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::time::Duration;
+
+        const OLD: &str = "header.eyJleHAiOjF9.signature";
+        const PERMANENT: &str = "header.e30.signature";
+        assert!(super::has_expiry(OLD));
+        assert!(!super::has_expiry(PERMANENT));
+        assert!(super::refresh_token("http://example.test", OLD).is_err());
+        for returned in [PERMANENT, OLD, "invalid"] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let server = std::thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut request = BufReader::new(stream);
+                let mut line = String::new();
+                request.read_line(&mut line).unwrap();
+                assert_eq!(line, "POST /api2/auth/refresh-token HTTP/1.1\r\n");
+                let mut length = 0;
+                loop {
+                    line.clear();
+                    assert_ne!(request.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                request.read_exact(&mut body).unwrap();
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+                    serde_json::json!({ "token": OLD })
+                );
+                let body =
+                    serde_json::json!({"success":true,"data":{"token":returned}}).to_string();
+                write!(
+                    request.get_mut(),
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            });
+            let result = super::refresh_token(&base, OLD);
+            server.join().unwrap();
+            if returned == PERMANENT {
+                assert_eq!(result.unwrap(), PERMANENT);
+            } else {
+                assert!(result.is_err());
+            }
+        }
+    }
+
     #[test]
     fn rejects_path_injection_session() {
         assert!(super::poll_qr("https://example.test", "a/b").is_err());

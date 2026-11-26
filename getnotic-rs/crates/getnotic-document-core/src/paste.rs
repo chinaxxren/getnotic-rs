@@ -5,6 +5,8 @@ use crate::model::*;
 use html5ever::tendril::TendrilSink;
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
 
+mod web_platforms;
+
 pub fn html_to_blocks(html: &str) -> Vec<Block> {
     let Ok(dom) = html5ever::parse_document(RcDom::default(), Default::default())
         .from_utf8()
@@ -20,6 +22,406 @@ pub fn html_to_blocks(html: &str) -> Vec<Block> {
         reparse_markdown(&mut out);
     }
     out
+}
+
+/// Extract page content without applying clipboard-specific Markdown reparsing.
+pub fn web_document(html: &str, source: &url::Url) -> Option<Document> {
+    let dom = html5ever::parse_document(RcDom::default(), Default::default()).one(html);
+    let body = find(&dom.document, "body")?;
+    fn text(node: &Handle) -> String {
+        match &node.data {
+            NodeData::Text { contents } => contents.borrow().to_string(),
+            _ => node.children.borrow().iter().map(text).collect(),
+        }
+    }
+    fn clean(node: &Handle, source: &url::Url, depth: usize) -> bool {
+        if depth > 80 {
+            return false;
+        }
+        if let NodeData::Element { name, attrs, .. } = &node.data {
+            // WeChat hides the article until its client-side scripts initialize.
+            let wechat_article = depth == 0
+                && source.host_str() == Some("mp.weixin.qq.com")
+                && attr(node, "id").as_deref() == Some("js_content");
+            let styles = style(node);
+            let hidden_style = if wechat_article {
+                styles
+                    .iter()
+                    .any(|(key, value)| key == "display" && value.starts_with("none"))
+            } else {
+                hidden(&styles)
+            };
+            if matches!(
+                name.local.as_ref(),
+                "script"
+                    | "style"
+                    | "noscript"
+                    | "template"
+                    | "nav"
+                    | "footer"
+                    | "aside"
+                    | "form"
+                    | "input"
+                    | "button"
+                    | "select"
+                    | "textarea"
+                    | "iframe"
+                    | "svg"
+                    | "object"
+                    | "embed"
+                    | "video"
+                    | "audio"
+            ) || attr(node, "hidden").is_some()
+                || attr(node, "aria-hidden").as_deref() == Some("true")
+                || matches!(
+                    attr(node, "role").as_deref(),
+                    Some("navigation" | "banner" | "contentinfo" | "complementary" | "dialog")
+                )
+                || hidden_style
+                || ["id", "class"]
+                    .into_iter()
+                    .filter_map(|key| attr(node, key))
+                    .any(|value| {
+                        value.split_whitespace().any(|token| {
+                            let token = token.to_ascii_lowercase().replace('_', "-");
+                            matches!(
+                                token.as_str(),
+                                "comments"
+                                    | "comment-section"
+                                    | "related"
+                                    | "related-posts"
+                                    | "related-articles"
+                                    | "recommendations"
+                                    | "social-share"
+                                    | "share-buttons"
+                                    | "advertisement"
+                                    | "ads"
+                                    | "cookie-banner"
+                                    | "newsletter-signup"
+                            )
+                        })
+                    })
+            {
+                return false;
+            }
+            let mut attrs = attrs.borrow_mut();
+            if name.local.as_ref() == "img"
+                && let Some(lazy) = attrs
+                    .iter()
+                    .find(|a| {
+                        matches!(a.name.local.as_ref(), "data-src" | "data-original")
+                            && !a.value.trim().is_empty()
+                    })
+                    .cloned()
+            {
+                if let Some(src) = attrs.iter_mut().find(|a| a.name.local.as_ref() == "src") {
+                    if src.value.trim().is_empty() || src.value.starts_with("data:") {
+                        src.value = lazy.value;
+                    }
+                } else {
+                    let mut src = lazy;
+                    src.name.local = html5ever::local_name!("src");
+                    attrs.push(src);
+                }
+            }
+            attrs.retain_mut(|a| match a.name.local.as_ref() {
+                "href" | "src" => {
+                    if name.local.as_ref() == "img"
+                        && a.name.local.as_ref() == "src"
+                        && ["data:image/jpeg;base64,", "data:image/png;base64,"]
+                            .iter()
+                            .any(|prefix| {
+                                a.value.strip_prefix(prefix).is_some_and(|data| {
+                                    !data.is_empty()
+                                        && data.len() <= 600_000
+                                        && data.bytes().all(|b| {
+                                            b.is_ascii_alphanumeric()
+                                                || matches!(b, b'+' | b'/' | b'=')
+                                        })
+                                })
+                            })
+                    {
+                        return true;
+                    }
+                    if let Ok(mut url) = source.join(&a.value)
+                        && matches!(url.scheme(), "http" | "https")
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                    {
+                        if name.local.as_ref() == "img" && a.name.local.as_ref() == "src" {
+                            normalize_web_image_url(&mut url);
+                        } else {
+                            url.set_query(None);
+                        }
+                        a.value = url.as_str().into();
+                        return true;
+                    }
+                    false
+                }
+                "colspan" | "rowspan" => a.value.parse::<u8>().is_ok_and(|n| (1..=8).contains(&n)),
+                "alt" | "title" | "role" => true,
+                "data-article-part" => matches!(a.value.as_ref(), "title" | "body" | "cover"),
+                "class" => name.local.as_ref() == "code" && a.value.starts_with("language-"),
+                _ => false,
+            });
+        }
+        node.children
+            .borrow_mut()
+            .retain(|child| clean(child, source, depth + 1));
+        true
+    }
+    // Clipboard tables expand to dense grids, so bound untrusted HTML first.
+    let mut stack = vec![(body.clone(), 0)];
+    let (mut nodes, mut cells, mut rows) = (0, 0, 0);
+    while let Some((node, depth)) = stack.pop() {
+        nodes += 1;
+        match tag(&node).as_deref() {
+            Some("tr") => rows += 1,
+            Some("td" | "th") => cells += 1,
+            Some("input")
+                if attr(&node, "type").is_some_and(|v| v.eq_ignore_ascii_case("password")) =>
+            {
+                return None;
+            }
+            _ => {}
+        }
+        if depth > 80 || nodes > 25_000 || rows > 250 || cells > 2_500 {
+            return None;
+        }
+        stack.extend(
+            node.children
+                .borrow()
+                .iter()
+                .map(|child| (child.clone(), depth + 1)),
+        );
+    }
+    let tab_title = find(&dom.document, "title")
+        .map(|node| text(&node))
+        .unwrap_or_default();
+    let metadata = |key: &str| {
+        find(&dom.document, "head").and_then(|head| {
+            head.children
+                .borrow()
+                .iter()
+                .filter(|node| tag(node).as_deref() == Some("meta"))
+                .find_map(|node| {
+                    (attr(node, "property").as_deref() == Some(key)
+                        || attr(node, "name").as_deref() == Some(key))
+                    .then(|| attr(node, "content"))
+                    .flatten()
+                    .filter(|s| !s.trim().is_empty())
+                })
+        })
+    };
+    let metadata_title = metadata("og:title");
+    let wechat = source.host_str() == Some("mp.weixin.qq.com");
+    let wechat_body = if wechat {
+        let node = web_platforms::find_node(&body, |node| {
+            attr(node, "id").as_deref() == Some("js_content")
+                || has_own_class(node, "rich_media_content")
+        })?;
+        Some(clean(&node, source, 0).then_some(node)?)
+    } else {
+        None
+    };
+    let wechat_title = wechat
+        .then(|| {
+            web_platforms::find_node(&body, |node| {
+                attr(node, "id").as_deref() == Some("activity-name")
+                    || has_own_class(node, "rich_media_title")
+            })
+        })
+        .flatten();
+    if matches!(
+        source.host_str(),
+        Some("www.xiaohongshu.com" | "xiaohongshu.com")
+    ) {
+        return web_platforms::xiaohongshu(html, source, metadata);
+    }
+    let x_page = matches!(source.host_str(), Some("x.com" | "twitter.com"));
+    let (mut x_title, mut x_body, mut x_cover) = (None, None, None);
+    if x_page {
+        let (mut article_header, mut sign_in) = (false, false);
+        let mut nodes = vec![body.clone()];
+        while let Some(node) = nodes.pop() {
+            match attr(&node, "data-article-part").as_deref() {
+                Some("title") if x_title.is_none() => x_title = Some(node.clone()),
+                Some("cover") if x_cover.is_none() => x_cover = Some(node.clone()),
+                Some("body") if x_body.is_none() => {
+                    x_body = Some(node);
+                    continue;
+                }
+                _ => {}
+            }
+            article_header |=
+                tag(&node).as_deref() == Some("h2") && text(&node).trim() == "Article";
+            sign_in |= attr(&node, "href").is_some_and(|href| {
+                source.join(&href).is_ok_and(|url| {
+                    url.host_str() == source.host_str()
+                        && matches!(
+                            url.path(),
+                            "/i/jf/onboarding/web" | "/i/flow/login" | "/login"
+                        )
+                })
+            });
+            nodes.extend(node.children.borrow().iter().rev().cloned());
+        }
+        if x_body.is_none() && (x_title.is_some() || (article_header && sign_in)) {
+            return None;
+        }
+        // X sends explicit article parts inside a hidden streaming container.
+        for part in [&mut x_body, &mut x_title, &mut x_cover] {
+            if part.as_ref().is_some_and(|node| !clean(node, source, 0)) {
+                *part = None;
+            }
+        }
+    }
+    if x_page
+        && x_body.is_none()
+        && let Some((post, post_text)) = web_platforms::x_post(&body, source)
+        && clean(&post, source, 0)
+        && let Some(doc) = web_platforms::x_document(&post, &post_text, source)
+    {
+        return Some(doc);
+    }
+    if x_body.is_none() && wechat_body.is_none() {
+        clean(&body, source, 0);
+    }
+    let main = find(&body, "main");
+    let mut nodes = vec![main.clone().unwrap_or_else(|| body.clone())];
+    let mut best = None;
+    let mut best_size = 0;
+    while let Some(node) = nodes.pop() {
+        if tag(&node).as_deref() == Some("article")
+            || attr(&node, "role").as_deref() == Some("article")
+        {
+            let size = text(&node).trim().chars().count();
+            if size > best_size {
+                best = Some(node.clone());
+                best_size = size;
+            }
+            continue;
+        }
+        nodes.extend(node.children.borrow().iter().rev().cloned());
+    }
+    if main.is_none() && best.is_none() {
+        body.children
+            .borrow_mut()
+            .retain(|n| tag(n).as_deref() != Some("header"));
+    }
+    let x_article = x_body.is_some();
+    let root = x_body.or(wechat_body).or(best).or(main).unwrap_or(body);
+    let mut heading = x_title.or(wechat_title).or_else(|| find(&root, "h1"));
+    if heading.is_none() && tag(&root).as_deref() == Some("article") {
+        heading = root
+            .parent
+            .take()
+            .and_then(|parent| {
+                let result = parent.upgrade().and_then(|node| find(&node, "h1"));
+                root.parent.set(Some(parent));
+                result
+            })
+            .filter(|node| {
+                metadata_title
+                    .as_ref()
+                    .is_none_or(|title| title.trim() == text(node).trim())
+            });
+    }
+    let heading_title = heading
+        .as_ref()
+        .map(text)
+        .filter(|title| !title.trim().is_empty());
+    let title = heading_title.or(metadata_title).unwrap_or(tab_title);
+    let mut blocks = vec![];
+    container(&root, &Ctx::default(), &mut blocks);
+    if let Some(index) = blocks.iter().position(|block| {
+        matches!(block.kind, BlockKind::Heading { level: 1, .. })
+            && block.text.text.trim() == title.trim()
+    }) {
+        blocks.remove(index);
+    }
+    let mut doc = Document {
+        blocks,
+        ..Default::default()
+    };
+    if doc.plain_text().trim().is_empty() {
+        return None;
+    }
+    if x_article && let Some(cover) = x_cover {
+        let mut blocks = Vec::new();
+        node(
+            &cover,
+            &Ctx::default(),
+            &mut blocks,
+            &mut RichText::default(),
+        );
+        let body_images = doc.asset_sources();
+        doc.blocks.splice(0..0, blocks.into_iter().filter(|block| {
+            matches!(&block.kind, BlockKind::Image { src, .. } if !body_images.contains(src))
+        }));
+    }
+    let images = doc.asset_sources();
+    if let Some(mut image) = metadata("og:image")
+        .or_else(|| metadata("twitter:image"))
+        .and_then(|url| source.join(&url).ok())
+        .filter(|url| {
+            url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
+        })
+    {
+        normalize_web_image_url(&mut image);
+        // X can put the post photo in metadata while the article only contains avatars.
+        let missing = images.is_empty()
+            || (x_page
+                && image.host_str() == Some("pbs.twimg.com")
+                && image.path().starts_with("/media/")
+                && !images
+                    .iter()
+                    .any(|src| src.starts_with("https://pbs.twimg.com/media/")));
+        if missing {
+            doc.blocks.push(Block::new(
+                BlockKind::Image {
+                    src_kind: "src".into(),
+                    src: image.into(),
+                    width: None,
+                    height: None,
+                    caption: metadata("og:image:alt"),
+                    crop: None,
+                },
+                RichText::default(),
+            ));
+        }
+    }
+    let title: String = title
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(200)
+        .collect();
+    doc.title = RichText::plain(if title.is_empty() {
+        source.host_str().unwrap_or("Web page")
+    } else {
+        &title
+    });
+    Some(doc)
+}
+
+/// Keep only the fixed public CDN image variant, never page-provided query values.
+pub fn normalize_web_image_url(url: &mut url::Url) {
+    url.set_query(None);
+    url.set_fragment(None);
+    if url.scheme() == "https"
+        && url.host_str() == Some("pbs.twimg.com")
+        && url.port().is_none()
+        && url.path().strip_prefix("/media/").is_some_and(|id| {
+            !id.is_empty()
+                && id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        })
+    {
+        url.set_query(Some("format=jpg&name=large"));
+    }
 }
 
 fn has_class(n: &Handle, class: &str) -> bool {
@@ -162,6 +564,7 @@ const BLOCK: &[&str] = &[
 struct Ctx {
     marks: Marks,
     align: Option<Align>,
+    preserve_lines: bool,
 }
 
 fn tag(n: &Handle) -> Option<String> {
@@ -356,7 +759,13 @@ fn container(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>) {
 
 fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
     match &n.data {
-        NodeData::Text { contents } => push_text(para, &contents.borrow(), &ctx.marks),
+        NodeData::Text { contents } => {
+            if ctx.preserve_lines {
+                para.push(&contents.borrow(), ctx.marks.clone());
+            } else {
+                push_text(para, &contents.borrow(), &ctx.marks);
+            }
+        }
         NodeData::Element { .. } => {
             let t = tag(n).unwrap_or_default();
             let st = style(n);
@@ -735,7 +1144,7 @@ fn image(n: &Handle) -> Option<Block> {
             src,
             width: None,
             height: None,
-            caption: None,
+            caption: attr(n, "alt").filter(|s| !s.trim().is_empty()),
             crop: None,
         },
         RichText::default(),
@@ -1601,6 +2010,157 @@ mod tests {
     use super::html_to_blocks;
     use crate::docxml;
     use crate::model::{Document, RichText};
+
+    #[test]
+    fn web_capture_preserves_remote_images_as_image_blocks() {
+        let base = url::Url::parse("https://example.test/story").unwrap();
+        let doc = super::web_document(
+            r#"<article><p>Story</p><a href="/gallery"><img src="https://cdn.example.test/photo.png?token=private" alt="Photo"></a></article>"#,
+            &base,
+        ).unwrap();
+        assert!(doc.blocks.iter().any(|b| matches!(&b.kind,
+            crate::model::BlockKind::Image { src, caption: Some(caption), .. }
+                if src == "https://cdn.example.test/photo.png" && caption == "Photo")));
+    }
+
+    #[test]
+    fn web_capture_selects_x_article_and_rejects_login_shell() {
+        let url = url::Url::parse("https://x.com/example/status/123").unwrap();
+        let shell = r#"<main><h2>Article</h2><a href="/i/jf/onboarding/web?mode=login">Log in</a>
+            <h2>Conversation</h2><article><p>Unrelated recommended post</p></article></main>"#;
+        let html = format!(
+            r#"<meta property="og:title" content="Generic preview">{shell}
+            <section><a data-article-part="cover"><img src="https://pbs.twimg.com/media/cover"></a>
+            <h1 data-article-part="title">Original title</h1>
+            <div data-article-part="body"><h3>Section heading</h3><p>Original paragraph.</p>
+            <img src="https://pbs.twimg.com/media/inline"></div></section>"#
+        );
+        let doc = super::web_document(&html, &url).unwrap();
+        assert_eq!(doc.title.text, "Original title");
+        assert_eq!(
+            crate::docxml::parse(&crate::docxml::serialize(&doc))
+                .unwrap()
+                .title
+                .text,
+            "Original title"
+        );
+        assert_eq!(doc.plain_text(), "Section heading\nOriginal paragraph.");
+        let images = doc.asset_sources();
+        assert_eq!(images.len(), 2);
+        assert!(images[0].contains("/media/cover?"));
+        assert!(images[1].contains("/media/inline?"));
+
+        let shell = format!(
+            r#"<meta property="og:image" content="https://pbs.twimg.com/media/cover">{shell}"#
+        );
+        assert!(super::web_document(&shell, &url).is_none());
+    }
+
+    #[test]
+    fn web_capture_keeps_metadata_photo_and_lazy_article_images() {
+        let base = url::Url::parse("https://x.com/example/status/123").unwrap();
+        let doc = super::web_document(r#"
+            <meta property="og:image" content="https://pbs.twimg.com/media/fixture?format=webp&amp;name=large">
+            <article><p>Original text</p><img src="https://pbs.twimg.com/profile_images/avatar.png">
+            <img data-src="/secondary.png?token=private" alt="Secondary"></article>
+        "#, &base).unwrap();
+        assert_eq!(
+            doc.asset_sources(),
+            vec![
+                "https://pbs.twimg.com/profile_images/avatar.png",
+                "https://x.com/secondary.png",
+                "https://pbs.twimg.com/media/fixture?format=jpg&name=large",
+            ]
+        );
+    }
+
+    #[test]
+    fn web_capture_normalizes_public_x_media_without_copying_queries() {
+        let base = url::Url::parse("https://x.com/example/status/123").unwrap();
+        let doc = super::web_document(
+            r#"<article><p>Text</p><img src="https://pbs.twimg.com/media/fixture_1?token=private&amp;format=png#fragment"><img src="https://cdn.example.test/photo.png?token=private"></article>"#,
+            &base,
+        ).unwrap();
+        assert_eq!(
+            doc.asset_sources(),
+            [
+                "https://pbs.twimg.com/media/fixture_1?format=jpg&name=large",
+                "https://cdn.example.test/photo.png"
+            ]
+        );
+    }
+
+    #[test]
+    fn web_capture_prefers_article_title_and_keeps_embedded_images() {
+        let base = url::Url::parse("https://example.test/story").unwrap();
+        let doc = super::web_document(r#"
+            <title>Example News</title><main><h1>Example News</h1>
+            <article><header><h1>Actual story</h1></header><p>Original article.</p>
+            <figure><img src="data:image/png;base64,aW1hZ2U=" alt="Photo"><figcaption>Photo credit</figcaption></figure>
+            <div class="related-posts">Related news</div><section id="comments">Reader comments</section>
+            </article><div>Homepage recommendations</div></main>
+        "#, &base).unwrap();
+        assert_eq!(doc.title.text, "Actual story");
+        assert!(doc.blocks.iter().any(|b| matches!(&b.kind, crate::model::BlockKind::Image { src, .. } if src == "data:image/png;base64,aW1hZ2U=")));
+        let text = doc.plain_text();
+        assert!(text.contains("Original article."));
+        for unwanted in [
+            "Actual story",
+            "Related news",
+            "Reader comments",
+            "Homepage recommendations",
+        ] {
+            assert!(!text.contains(unwanted), "{text}");
+        }
+    }
+
+    #[test]
+    fn web_capture_exports_original_article_without_page_chrome() {
+        let base = url::Url::parse("https://example.test/docs/page").unwrap();
+        let doc = super::web_document(
+            r#"
+            <title>Example documentation</title><nav>Menu text</nav>
+            <main><h2>Getting started</h2><p>Keep this original paragraph.
+            <a href="../reference?secret=1">Reference</a></p>
+            <img src="/figure.png?secret=1" alt="Figure">
+            <pre><code class="language-rust">let value = 42;</code></pre>
+            <table><tr><th>Name</th></tr><tr><td>Example</td></tr></table>
+            <p hidden>Hidden text</p><script>alert(1)</script></main><footer>Footer text</footer>
+        "#,
+            &base,
+        )
+        .unwrap();
+        let md = crate::markdown::export(
+            &doc,
+            &crate::markdown::Options {
+                assets: Some("assets"),
+                ..Default::default()
+            },
+        )
+        .text;
+        for expected in [
+            "Getting started",
+            "Keep this original paragraph.",
+            "https://example.test/reference",
+            "https://example.test/figure.png",
+            "let value = 42;",
+            "| Name |",
+        ] {
+            assert!(md.contains(expected), "Missing {expected}: {md}");
+        }
+        for dropped in [
+            "Menu text",
+            "Hidden text",
+            "Footer text",
+            "alert(1)",
+            "secret=1",
+        ] {
+            assert!(!md.contains(dropped));
+        }
+        assert!(
+            super::web_document("<main><form><input type=password></form></main>", &base).is_none()
+        );
+    }
 
     fn xml(html: &str) -> String {
         docxml::serialize(&Document {

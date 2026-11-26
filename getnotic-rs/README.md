@@ -1,5 +1,7 @@
 # GetNotic for Linux and Windows
 
+[简体中文](README.zh-CN.md)
+
 A native Rust meeting transcription app built with [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui)
 and [GPUI Kit](https://github.com/longbridge/gpui-kit). It records meetings, streams PCM audio to GetNotic
 for real-time transcription, falls back to local speech models, and stores transcripts and summaries locally.
@@ -308,6 +310,18 @@ pause/resume and stop path. The common capture mixer combines microphone and sys
 sound before streaming; the local recognizer currently labels the mixed stream as one
 unknown speaker, rather than inferring microphone/system identity from separate WAVs.
 
+The desktop app checks the operating system's network status and path about
+once a second, including when no recording is active. The main window and
+recording HUD display network changes, disconnection, and recovery. Existing
+HTTP requests for official APIs, web pages, remote inference, model downloads,
+and update feeds also report connection failures, timeouts, and successful
+responses that take at least three seconds to return headers.
+
+While recording in Official mode, a Ping on the existing transcription
+WebSocket every five seconds checks for slow or missing replies. Local
+recording continues, and a closed transcription session requires a new
+connection.
+
 The remote live option uses Deepgram Nova-3 over a secure WebSocket. In Settings
 → Models → Live transcription model → Remote, save a Deepgram API key before
 recording. Groq is also available under Remote. It sends roughly four-second
@@ -316,6 +330,14 @@ For a non-English source and English target, Groq translates the same clip into
 English; other targets use the on-device translation model. Deepgram always uses
 on-device translation. Older batch settings must be saved again. Neither service
 receives stored audio for batch transcription or retry.
+
+**Confucius4-R2T2 · llama.cpp** is available under Settings → Models → Live
+transcription model → Local on platforms with a bundled llama.cpp runtime.
+Select it and click **Download** to install the quantized GGUF model and its
+multimodal projector. It uses the existing llama.cpp runtime; no Python, uv,
+or MLX environment is installed. Recording stays local. File transcription
+and recovery still use the selected offline ASR model.
+
 When the local batch transcriber runs, it can group voices within each track
 using the installed speaker model. Microphone input alone never identifies a voice as yours.
 
@@ -330,31 +352,7 @@ re-decode the entire recording on every frame. The pinned sherpa runtime still u
 this change does not enable or claim a validated GPU ASR speedup.
 
 Local translation has its own model, independently of the summary model.
-Settings → Models → Translation model always offers its selector, verified download
-and installation status, regardless of the selected transcription provider:
-
-| Translation model | Download | Local engine |
-| --- | --- | --- |
-| Hy-MT2 1.8B Q4_K_M (default) | 1.13 GB | llama.cpp |
-| NLLB-200 distilled 600M INT8 | 642.5 MB | CTranslate2, CPU |
-| NLLB-200 distilled 1.3B INT8 | 1.40 GB | CTranslate2, CPU |
-
-NLLB uses pinned community/OpenNMT CTranslate2 exports of Meta's models. Every
-required file is size- and SHA-256-verified; partial downloads are not installed
-models. Its CPU runtime and Hugging Face tokenizer are compiled into the Rust app,
-so it needs no Python, extra server, or llama.cpp download. NLLB's CC-BY-NC-4.0
-license restricts use to non-commercial purposes. It translates sentences without
-Hy-MT2's glossary/history prompts. Source and target codes map to FLORES language
-tokens, including simplified/traditional Chinese. Auto source language uses local
-text detection; uncertain short text reports an error and requires an explicit
-source language. Input over 512 tokens is rejected, and output without EOS is
-retained as pending work. Cancellation is checked on each decoded token; native
-model load and the encoder cannot be interrupted mid-call. Each session holds its
-NLLB model until its worker exits, so concurrent sessions add memory use.
-
-Existing settings gain `translationModelId` without changing
-the summary provider or its model. GetNotic's official WebSocket returns its own
-translations; the Deepgram connection uses the local translation model.
+Settings → Models → Translation model offers Hy-MT2 and Apple Translation where available.
 
 On macOS 26 or later, Settings → Models offers **Apple Speech** for local real-time
 transcription on supported Macs and **Apple Translation** as a separate local
@@ -399,13 +397,7 @@ GETNOTIC_MT_TEST_ROOT=/path/to/test-library GETNOTIC_PORT_OFFSET=1000 \
 cargo test -p getnotic-engine installed_hy_mt_translates_both_directions_over_the_shared_socket -- --ignored --nocapture
 ```
 
-For both NLLB exports, put the four pinned files for each model in
-`models/nllb-200-600m-int8/` and `models/nllb-200-1.3b-int8/`, and use the same
-`GETNOTIC_MT_TEST_ROOT` with the test filter
-`installed_nllb_models_translate_both_directions_over_the_shared_socket`.
-NLLB verifies these files before loading and starts no llama.cpp role.
-
-The Hy-MT2 test prepares its pinned runtime if absent. Both tests use synthetic ASR
+The Hy-MT2 test prepares its pinned runtime if absent. The test uses synthetic ASR
 with real Chinese ↔ English translation and verify result pairing and role isolation.
 They are not ASR accuracy benchmarks or broad translation-quality evaluations.
 
@@ -455,9 +447,6 @@ accuracy against a labeled fixture.
 ## Build from source
 
 Requires Rust 1.99.1 (pinned in `rust-toolchain.toml`), CMake and a C++17 compiler.
-The pinned `ct2rs-sys` crate builds CTranslate2 with its CPU RUY backend statically;
-no system CTranslate2 installation or CUDA toolkit is needed.
-
 ```bash
 # Ubuntu/Debian build dependencies
 sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libvulkan1 libfontconfig-dev \
@@ -501,7 +490,7 @@ cargo run -p getnotic-engine --example process_meeting -- <library> mic.wav syst
 
 ## Local link downloads
 
-In Feature menu → **Downloaded Notes**, click **Add downloads** and paste one
+In Feature menu → **Web Notes**, click **Add downloads**, keep **Audio and video** selected, and paste one
 HTTP(S) video or audio link per line. Click **Download** to start the queue or
 add to it. Invalid lines stay in the dialog's draft for correction. The list shows
 each title, status, and time. Use **More actions → Download details** for the full
@@ -516,8 +505,10 @@ Local Notes → **Link Download** opens the same page. Official Notes keeps its
 existing **Upload File** workflow. The page downloads
 usable subtitles first (preferred language, manual before automatic), falling
 back to audio and local transcription. It never calls the official import API.
-Downloaded sources stay with the note; failed local transcription can be retried
-without downloading again. The page also offers an explicit **Save video…**
+Usable captions create a note immediately. Audio without captions is staged outside
+the note library until transcription produces text. You can retry from the staged
+audio without downloading it again; removing the task deletes its staged audio.
+The page also offers an explicit **Save video…**
 action in the row's **More actions** menu after creating the note, without overwriting an existing file.
 
 Use **Install and continue** when a link needs a missing tool. On macOS,
@@ -547,11 +538,11 @@ provider. Pending work survives restart. For an older downloaded note, **Generat
 summary / Retry** also prepares any missing translation tasks without downloading the
 video again.
 
-**Use default browser sign-in if needed** is checked by default in **Add downloads**.
-Downloads first run without cookies. After a login/access failure, a link submitted
-with that option gets one automatic retry using the system default browser's recent
-profile, never a browser picker or a fallback scan. A later retry without a current
-grant can still explicitly authorize browser use in the failure details.
+Media downloads first run without cookies. After a login/access failure, a media
+link submitted from **Add downloads** may retry once using the system default
+browser's recent profile while the download page remains open. Extension-submitted
+media links and later retries without a current grant can authorize browser use
+from the failure details. Web tasks never read browser cookies.
 Supported handlers are Chrome, Chromium, Edge, Brave, Firefox and
 Safari (macOS). Chromium uses `Local State`; Firefox uses session activity, not
 profile-folder modification times. Safari uses cookie-store activity as a heuristic.
@@ -565,7 +556,42 @@ For troubleshooting, search the library's `logs/getnotic.log` for
 the failed stage, subprocess outcome, and browser sign-in retries. The log stores
 known error indicators such as `http_403` or `cookie_decryption`, not raw helper output.
 User yt-dlp configuration and plugins are disabled. Playlists and live streams
-are not supported. Keep yt-dlp current as websites change.
+are not supported. An explicit `.rss` or `.xml` podcast URL imports the first
+episode listed by the feed. Individual episode and direct audio links also use
+the media queue. Keep yt-dlp current as websites change.
+
+Media links from Bilibili, YouTube, Douyin, TikTok, Weibo, Zhihu, X and
+Xiaohongshu use the desktop yt-dlp and local transcription pipeline. The queue
+tries available subtitles before downloading audio for transcription.
+Douyin, TikTok, Weibo and Zhihu use fixed platform referers when calling yt-dlp.
+Availability depends on the installed extractor and the site's response.
+
+For repeat media downloads from an HTTPS site, use the task's **More → Import site cookies…**
+and select a Netscape `cookies.txt` file. GetNotic stores one credential per hostname in
+the system credential store and reuses it for later media tasks for that hostname, including
+links submitted by the extension. Import again to replace it, or use **Remove site cookies**
+to stop reuse. This does not change web-page capture or give the extension access to browser cookies.
+
+### Web pages
+
+Select **Web page** in the same dialog and paste one link per line. Web tasks can
+reuse a `cookies.txt` file explicitly imported via **More → Import site cookies…**.
+Cookies accompany HTML requests only to the original HTTPS origin. The main content becomes a text note;
+its task menu opens the note, exports Markdown, or runs **Organize Markdown**
+to repair recognizable Markdown syntax captured as plain text. The built-in local
+text model removes obvious page clutter and can fill a missing title. If the model
+is unavailable, formatting repairs can still be saved. Results go into a separate
+note without redownloading images. Export Markdown to write the result to a file.
+Web tasks do not translate or summarize.
+
+The desktop extractor selects the WeChat article container, preserves X post
+line breaks and images, and reads Xiaohongshu's embedded data for the requested
+note. Xiaohongshu metadata-only results are labeled as previews.
+
+The optional [browser extension](browser-capture/README.md) submits only the current
+URL for either task type. The desktop app fetches the page, extracts the article
+and stores downloaded images as local assets. Browser sign-in does not carry over
+to web capture. The desktop app can still import a separately saved HTML file.
 
 ## Interface languages
 

@@ -139,7 +139,13 @@ impl Writer<'_> {
                 }
                 None => String::new(),
             },
-            BlockKind::Table(t) => table(t, &mut |f| self.file_link(f)),
+            BlockKind::Table(t) => table(t, |block| {
+                if matches!(block.kind, BlockKind::Image { .. }) {
+                    self.block(block, 0)
+                } else {
+                    inline(&block.text, &mut |f| self.file_link(f))
+                }
+            }),
             BlockKind::Grid | BlockKind::Column { .. } => self.blocks(&b.children),
             // An add-on block: Markdown has nothing for it.
             BlockKind::Countdown(_) => String::new(),
@@ -214,13 +220,13 @@ impl Writer<'_> {
     }
 }
 
-fn table(t: &Table, files: &mut impl FnMut(&FileBlock) -> Option<String>) -> String {
+fn table(t: &Table, mut render_block: impl FnMut(&Block) -> String) -> String {
     let cols = t.rows.iter().map(|r| r.len()).max().unwrap_or(0).max(1);
     let mut cell = |c: &TableCell| {
         let parts: Vec<String> = c
             .blocks
             .iter()
-            .map(|b| inline(&b.text, files))
+            .map(&mut render_block)
             .filter(|s| !s.is_empty())
             .collect();
         parts.join("<br>").replace('|', "\\|")
@@ -490,7 +496,7 @@ mod tests {
             rows: vec![vec![cell("a"), cell("b|c")], vec![cell("1")]],
         };
         assert_eq!(
-            table(&t, &mut |_| None),
+            table(&t, |block| inline(&block.text, &mut |_| None)),
             "| a | b\\|c |\n| --- | --- |\n| 1 |  |"
         );
     }

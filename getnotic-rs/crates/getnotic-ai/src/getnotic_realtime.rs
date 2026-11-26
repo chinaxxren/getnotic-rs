@@ -5,7 +5,7 @@
 
 use std::net::TcpStream;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -320,6 +320,10 @@ fn transcription_from(fields: &serde_json::Value) -> Result<Transcription> {
 
 pub struct GetNoticSession {
     socket: Socket,
+    probe: Option<(Instant, [u8; 8])>,
+    last_probe: Instant,
+    probe_id: u64,
+    slow: bool,
 }
 
 /// A read that ended at the socket's read timeout rather than failing.
@@ -412,7 +416,13 @@ impl GetNoticSession {
                 connection_error_detail(&error),
             )
         })?;
-        Ok(Self { socket })
+        Ok(Self {
+            socket,
+            probe: None,
+            last_probe: Instant::now(),
+            probe_id: 0,
+            slow: false,
+        })
     }
 
     /// Allows a realtime loop to poll incoming events without blocking audio.
@@ -502,6 +512,26 @@ impl GetNoticSession {
             .context("send getnotic audio")
     }
 
+    /// Measure the current transcription socket without sending any audio.
+    pub fn probe_connection(&mut self) -> Result<bool> {
+        if self
+            .probe
+            .is_some_and(|(sent, _)| sent.elapsed() >= Duration::from_secs(3))
+        {
+            self.slow = true;
+        }
+        if self.last_probe.elapsed() >= Duration::from_secs(5) {
+            self.probe_id = self.probe_id.wrapping_add(1);
+            let id = self.probe_id.to_be_bytes();
+            self.last_probe = Instant::now();
+            self.socket
+                .send(Message::Ping(id.to_vec()))
+                .context("checking transcription connection")?;
+            self.probe = Some((self.last_probe, id));
+        }
+        Ok(self.slow)
+    }
+
     pub fn recv(&mut self) -> Result<ServerEvent> {
         loop {
             match self.socket.read().context("read getnotic message")? {
@@ -522,6 +552,14 @@ impl GetNoticSession {
             match self.socket.read() {
                 Ok(Message::Text(text)) => return parse_server_event(text.as_bytes()).map(Some),
                 Ok(Message::Binary(bytes)) => return parse_server_event(&bytes).map(Some),
+                Ok(Message::Pong(payload)) => {
+                    if let Some((sent, id)) = self.probe
+                        && payload.as_slice() == id
+                    {
+                        self.slow = sent.elapsed() >= Duration::from_millis(800);
+                        self.probe = None;
+                    }
+                }
                 Ok(Message::Close(frame)) => bail!("getnotic WebSocket closed: {frame:?}"),
                 Ok(_) => continue,
                 Err(err) if is_read_timeout(&err) => return Ok(None),
@@ -632,6 +670,45 @@ impl GetNoticSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_pong_warns_and_matching_pong_clears_the_warning() {
+        use tungstenite::protocol::Role;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        for stream in [&tcp, &peer] {
+            stream
+                .set_read_timeout(Some(Duration::from_secs(1)))
+                .unwrap();
+        }
+        let mut peer = WebSocket::from_raw_socket(peer, Role::Server, None);
+        let mut session = GetNoticSession {
+            socket: WebSocket::from_raw_socket(MaybeTlsStream::Plain(tcp), Role::Client, None),
+            probe: Some((Instant::now() - Duration::from_secs(3), [0; 8])),
+            last_probe: Instant::now() - Duration::from_secs(5),
+            probe_id: 0,
+            slow: false,
+        };
+        assert!(session.probe_connection().unwrap());
+        assert_eq!(
+            peer.read().unwrap(),
+            Message::Ping(1u64.to_be_bytes().to_vec())
+        );
+        peer.send(Message::Pong(0u64.to_be_bytes().to_vec()))
+            .unwrap();
+        peer.send(Message::Text(r#"{"type":"started"}"#.into()))
+            .unwrap();
+        session.recv_nonblocking().unwrap();
+        assert!(session.probe_connection().unwrap());
+        peer.send(Message::Pong(1u64.to_be_bytes().to_vec()))
+            .unwrap();
+        peer.send(Message::Text(r#"{"type":"started"}"#.into()))
+            .unwrap();
+        session.recv_nonblocking().unwrap();
+        assert!(!session.probe_connection().unwrap());
+    }
 
     #[test]
     fn connection_failures_are_not_mislabeled_as_url_validation() {

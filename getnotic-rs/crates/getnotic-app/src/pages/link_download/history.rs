@@ -8,6 +8,7 @@ use uuid::Uuid;
 #[derive(Serialize, Deserialize)]
 enum Outcome {
     Interrupted,
+    NeedsBrowser,
     Failed(Option<Failure>),
     Cancelled,
     Completed,
@@ -20,6 +21,12 @@ struct Entry {
     translation_target: Option<String>,
     outcome: Outcome,
     note_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    staged_audio: Option<Uuid>,
+    #[serde(default)]
+    web: bool,
+    #[serde(default)]
+    document: Option<String>,
     video: Option<PathBuf>,
     video_saved: bool,
     title: Option<String>,
@@ -54,6 +61,7 @@ impl History {
             let url = download::validate_url(&entry.url)?;
             let status = match entry.outcome {
                 Outcome::Interrupted => Status::Interrupted,
+                Outcome::NeedsBrowser => Status::NeedsBrowser,
                 Outcome::Failed(kind) => {
                     Status::Failed(kind, kind.unwrap_or(Failure::Download).to_string())
                 }
@@ -66,6 +74,11 @@ impl History {
                 translation_target: entry.translation_target,
                 status,
                 saved: entry.note_id.and_then(|id| notes.get(&id).cloned()),
+                staged_audio: entry
+                    .staged_audio
+                    .filter(|id| download::staged_audio_path(library.paths(), *id).is_file()),
+                web: entry.web,
+                document: entry.document,
                 allow_browser_fallback: false,
                 cookie: None,
                 video: entry.video,
@@ -83,17 +96,26 @@ impl History {
             .tasks
             .iter()
             .map(|task| Entry {
-                url: task.url.clone(),
+                url: if task.web {
+                    super::web::safe_source(url::Url::parse(&task.url).expect("validated URL"))
+                        .to_string()
+                } else {
+                    task.url.clone()
+                },
                 translation_target: task.translation_target.clone(),
                 outcome: match task.status {
                     Status::Queued | Status::Working(..) | Status::Interrupted => {
                         Outcome::Interrupted
                     }
                     Status::Failed(kind, _) => Outcome::Failed(kind),
+                    Status::NeedsBrowser => Outcome::NeedsBrowser,
                     Status::Cancelled => Outcome::Cancelled,
                     Status::Completed => Outcome::Completed,
                 },
                 note_id: task.saved.as_ref().map(|note| note.id),
+                staged_audio: task.staged_audio,
+                web: task.web,
+                document: task.document.clone(),
                 video: task.video.clone(),
                 video_saved: task.video_saved,
                 title: task
@@ -116,6 +138,61 @@ impl History {
 mod tests {
     use super::*;
     use getnotic_core::{LibraryPaths, Meeting};
+
+    #[test]
+    fn staged_audio_survives_history_reload_without_a_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(LibraryPaths::new(dir.path())).unwrap();
+        let history = History::new(&library);
+        let id = Uuid::new_v4();
+        let audio = download::staged_audio_path(library.paths(), id);
+        std::fs::create_dir_all(audio.parent().unwrap()).unwrap();
+        std::fs::write(&audio, b"fixture").unwrap();
+        let mut queue = Queue::default();
+        queue.add("https://a.test/media", "zh", false);
+        queue.tasks[0].status = Status::Working("Transcribing".into(), None);
+        queue.tasks[0].staged_audio = Some(id);
+        history.save(&queue).unwrap();
+
+        let mut restored = history.load(&library).unwrap();
+        assert!(matches!(restored.tasks[0].status, Status::Interrupted));
+        assert!(restored.tasks[0].saved.is_none());
+        assert_eq!(restored.tasks[0].staged_audio, Some(id));
+        assert!(library.list_all_meetings().unwrap().is_empty());
+        restored.retry(0);
+        assert_eq!(restored.next(), Some(0));
+        std::fs::remove_file(audio).unwrap();
+        assert!(
+            history.load(&library).unwrap().tasks[0]
+                .staged_audio
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn web_history_omits_query_and_waiting_tasks_do_not_block_media() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(LibraryPaths::new(dir.path())).unwrap();
+        let history = History::new(&library);
+        let mut queue = Queue::default();
+        queue.add_links("https://example.test/page?secret=value", None, true);
+        queue.add("https://example.test/page?secret=value", "zh", false);
+        assert_eq!(queue.tasks.len(), 2);
+        queue.tasks[0].status = Status::NeedsBrowser;
+        assert_eq!(queue.next(), Some(1));
+        assert!(queue.tasks[0].translation_target.is_none());
+        queue.tasks[1].url = "https://example.test/media".into();
+        history.save(&queue).unwrap();
+        assert!(
+            !std::fs::read_to_string(&history.0)
+                .unwrap()
+                .contains("secret=value")
+        );
+        let restored = history.load(&library).unwrap();
+        assert!(restored.tasks[0].web && !restored.tasks[0].allow_browser_fallback);
+        assert!(matches!(restored.tasks[0].status, Status::NeedsBrowser));
+        assert!(!restored.tasks[1].web);
+    }
 
     #[test]
     fn history_restores_results_and_interrupted_work_without_browser_access() {

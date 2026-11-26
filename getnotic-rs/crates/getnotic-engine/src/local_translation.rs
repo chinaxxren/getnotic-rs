@@ -45,27 +45,6 @@ pub(super) fn prepare(
         #[cfg(not(target_os = "macos"))]
         return Box::new(|_| anyhow::bail!("Apple Translation requires macOS 26 or later."));
     }
-    if let Some(model) = getnotic_ai::nllb_models::entry(&settings.translation_model_id) {
-        let options = options.clone();
-        return Box::new(move |cancel| {
-            let translator =
-                getnotic_ai::nllb::Translator::load(shared.library.paths(), model, &cancel)?;
-            Ok(Box::new(move |text: &str| {
-                sentences(text)
-                    .into_iter()
-                    .map(|sentence| {
-                        translator.translate(
-                            sentence,
-                            &options.source_language,
-                            &options.target_language,
-                            &cancel,
-                        )
-                    })
-                    .collect::<Result<Vec<_>>>()
-                    .map(|parts| parts.join(" "))
-            }) as Translate)
-        });
-    }
     settings.summarizer_backend = getnotic_core::settings::SummarizerBackend::BuiltIn;
     settings.built_in_model_id = settings.translation_model_id.clone();
     let options = options.clone();

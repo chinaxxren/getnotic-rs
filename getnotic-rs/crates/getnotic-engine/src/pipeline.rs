@@ -354,23 +354,21 @@ impl Inner {
             {
                 None
             } else {
-                crate::secrets::getnotic_token()
-                    .zip(crate::secrets::getnotic_user_id())
-                    .map(|(bearer_token, user_id)| {
-                        let websocket_url = getnotic_core::config::Config::global().websocket_url();
-                        getnotic_ai::getnotic_realtime::GetNoticConfig {
-                            websocket_url,
-                            bearer_token,
-                            user_id,
-                            language: Some(settings.transcription_language.clone())
-                                .filter(|v| v != "auto" && !v.is_empty()),
-                            target_language: None,
-                            sample_rate: 16_000,
-                            channels: 1,
-                            format: "pcm_s16le".into(),
-                            session_uuid: None,
-                        }
-                    })
+                crate::secrets::refresh_getnotic_login().map(|(bearer_token, user_id)| {
+                    let websocket_url = getnotic_core::config::Config::global().websocket_url();
+                    getnotic_ai::getnotic_realtime::GetNoticConfig {
+                        websocket_url,
+                        bearer_token,
+                        user_id,
+                        language: Some(settings.transcription_language.clone())
+                            .filter(|v| v != "auto" && !v.is_empty()),
+                        target_language: None,
+                        sample_rate: 16_000,
+                        channels: 1,
+                        format: "pcm_s16le".into(),
+                        session_uuid: None,
+                    }
+                })
             };
             if let Some(config) = remote_config {
                 self.stage(

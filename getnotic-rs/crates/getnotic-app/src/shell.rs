@@ -21,13 +21,13 @@ use crate::pages::{
     settings::SettingsPage,
     wiki::WikiPageView,
 };
-use crate::state::{AppData, AskScope, BackgroundKind, RecordingState, Section};
+use crate::state::{AppData, AskScope, BackgroundKind, LiveExit, RecordingState, Section};
 use crate::theme::{LbThemeExt as _, metric, ty};
 use crate::ui::{self, Ico, echo};
 
 fn confirm_leave_live_transcription(
     data: Entity<AppData>,
-    target: Section,
+    target: LiveExit,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -57,7 +57,7 @@ fn confirm_leave_live_transcription(
                                     window.close_dialog(cx);
                                     data.update(cx, |data, cx| {
                                         if !data.recording.is_active() {
-                                            data.navigate(target, cx);
+                                            data.finish_live_exit(target, cx);
                                         } else if data.leave_live_after_stop.is_none() {
                                             data.leave_live_after_stop = Some(target);
                                             data.stop_recording(cx);
@@ -272,7 +272,6 @@ impl Workspace {
                 data.update(cx, |data, cx| {
                     data.meeting_focus = None;
                     data.document_focus = None;
-                    data.return_to = None;
                     if target == Section::Meetings {
                         data.meeting_list_requested = true;
                     }
@@ -337,7 +336,6 @@ impl Workspace {
                                 this.data.update(cx, |data, cx| {
                                     data.meeting_focus = None;
                                     data.document_focus = None;
-                                    data.return_to = None;
                                     data.meeting_list_requested = true;
                                     data.navigate(Section::Meetings, cx);
                                 });
@@ -443,7 +441,6 @@ impl Workspace {
                                 this.data.update(cx, |data, cx| {
                                     data.meeting_focus = None;
                                     data.document_focus = None;
-                                    data.return_to = None;
                                     data.navigate(Section::Documents, cx);
                                 });
                             }))
@@ -576,7 +573,7 @@ impl Workspace {
                                 "sidebar-downloads",
                                 Ico::Download,
                                 e.secondary,
-                                getnotic_i18n::tr("Downloaded Notes"),
+                                getnotic_i18n::tr("Web Notes"),
                                 section == Section::Downloads,
                             )
                             .w_auto()
@@ -942,6 +939,7 @@ impl Render for Workspace {
         let lb = cx.lb().clone();
         let login = self.login.clone();
         let toast = self.render_toast(cx);
+        let network_notice = self.data.read(cx).network_notice.map(getnotic_i18n::tr);
         let sidebar_open = self.sidebar_open;
         let source = match section {
             Section::Documents => self
@@ -1004,6 +1002,16 @@ impl Render for Workspace {
                     .min_w_0()
                     .h_full()
                     .child(self.render_toolbar(title, leading, toolbar, cx))
+                    .when_some(network_notice, |column, notice| {
+                        column.child(
+                            div()
+                                .px(px(16.))
+                                .py(px(6.))
+                                .text_size(ty::SECONDARY)
+                                .text_color(lb.attention_text)
+                                .child(notice),
+                        )
+                    })
                     .child(
                         div()
                             .flex_1()

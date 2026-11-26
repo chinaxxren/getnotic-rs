@@ -3,7 +3,7 @@
 //! editor in the application shell.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use chrono::Datelike as _;
@@ -28,6 +28,72 @@ use super::Page;
 use crate::state::{AppData, AskScope, Section};
 use crate::theme::{LbThemeExt as _, metric, ty};
 use crate::ui::{self, Ico};
+
+pub(super) fn write_markdown_export(
+    doc: &Document,
+    library_root: &Path,
+    path: &Path,
+    replace_markdown: bool,
+) -> anyhow::Result<usize> {
+    use std::io::Write as _;
+
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    if !replace_markdown && path.symlink_metadata().is_ok() {
+        anyhow::bail!("Markdown destination already exists");
+    }
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("document");
+    let assets = format!("{stem}.assets");
+    let exported = getnotic_document_core::markdown::export(
+        doc,
+        &getnotic_document_core::markdown::Options {
+            library_root: Some(library_root),
+            assets: Some(&assets),
+            ..Default::default()
+        },
+    );
+    if !exported.files.is_empty() {
+        let directory = parent.join(&assets);
+        match std::fs::create_dir(&directory) {
+            Ok(()) => {}
+            Err(error)
+                if error.kind() == std::io::ErrorKind::AlreadyExists
+                    && directory.symlink_metadata()?.is_dir() => {}
+            Err(error) => return Err(error.into()),
+        }
+        for (source, relative) in &exported.files {
+            use getnotic_document_core::store::{EXPORT_FILE_LIMIT, export_path_in, read_bounded};
+            let source = export_path_in(library_root, &source.to_string_lossy())
+                .ok_or_else(|| anyhow::anyhow!("asset is outside the document library"))?;
+            let bytes = read_bounded(&source, EXPORT_FILE_LIMIT)?;
+            let destination = parent.join(relative);
+            let mut file = tempfile::NamedTempFile::new_in(&directory)?;
+            file.write_all(&bytes)?;
+            if let Err(error) = file.persist_noclobber(&destination) {
+                // Re-export can reuse a matching file but cannot overwrite another export's assets.
+                if error.error.kind() != std::io::ErrorKind::AlreadyExists
+                    || !destination.symlink_metadata()?.is_file()
+                    || read_bounded(&destination, bytes.len() as u64)? != bytes
+                {
+                    return Err(error.into());
+                }
+            }
+        }
+    }
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(exported.text.as_bytes())?;
+    if replace_markdown {
+        file.persist(path)?;
+    } else {
+        file.persist_noclobber(path)?;
+    }
+    Ok(exported.missing)
+}
 
 pub struct DocumentsPage {
     data: Entity<AppData>,
@@ -605,6 +671,7 @@ impl DocumentsPage {
 
     pub(crate) fn open(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected.as_deref() == Some(id.as_str()) {
+            self.data.update(cx, |data, _| data.track_document(id));
             self.editing = true;
             self.floating_title_visible = true;
             cx.notify();
@@ -623,6 +690,9 @@ impl DocumentsPage {
             );
             cx.notify();
             return;
+        }
+        if !self.entries.iter().any(|entry| entry.id == id) {
+            self.reload();
         }
         let Some(store) = self.store.as_ref() else {
             return;
@@ -721,6 +791,8 @@ impl DocumentsPage {
             },
         ));
         self.save_generation = self.save_generation.wrapping_add(1);
+        self.data
+            .update(cx, |data, _| data.track_document(id.clone()));
         self.selected = Some(id);
         self.editing = true;
         self.floating_title_visible = true;
@@ -1005,7 +1077,6 @@ impl DocumentsPage {
 
     fn return_from_detail(page: &Entity<Self>, cx: &mut App) {
         let data = page.read(cx).data.clone();
-        let target = data.read(cx).return_to.unwrap_or(Section::Documents);
         if !page.update(cx, |page, cx| {
             if !page.save_before_window_close(cx) {
                 return false;
@@ -1013,20 +1084,14 @@ impl DocumentsPage {
             if page.draft.is_some() {
                 page.clear_editor();
             }
-            if target == Section::Documents {
-                page.editing = false;
-                page.show_trash = false;
-                cx.notify();
-            }
+            page.editing = false;
+            page.show_trash = false;
+            cx.notify();
             true
         }) {
             return;
         }
-        data.update(cx, |data, cx| {
-            data.return_to = None;
-            data.document_focus = None;
-            data.navigate(target, cx);
-        });
+        data.update(cx, |data, cx| data.go_back(Section::Documents, cx));
     }
 
     pub(crate) fn show_list(&mut self, cx: &mut Context<Self>) {
@@ -1086,41 +1151,10 @@ impl DocumentsPage {
             let Ok(Ok(Some(path))) = receiver.await else {
                 return;
             };
-            let stem = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("document");
-            let assets = format!("{stem}.assets");
-            let exported = getnotic_document_core::markdown::export(
-                &doc,
-                &getnotic_document_core::markdown::Options {
-                    library_root: Some(&library_root),
-                    assets: Some(&assets),
-                    ..Default::default()
-                },
-            );
             let result = cx
-                .background_spawn(async move {
-                    let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
-                    std::fs::write(&path, exported.text)?;
-                    for (source, relative) in &exported.files {
-                        let source = getnotic_document_core::store::export_path_in(
-                            &library_root,
-                            &source.to_string_lossy(),
-                        )
-                        .ok_or_else(|| anyhow::anyhow!("asset is outside the document library"))?;
-                        let bytes = getnotic_document_core::store::read_bounded(
-                            &source,
-                            getnotic_document_core::store::EXPORT_FILE_LIMIT,
-                        )?;
-                        let destination = parent.join(relative);
-                        if let Some(parent) = destination.parent() {
-                            std::fs::create_dir_all(parent)?;
-                        }
-                        std::fs::write(destination, bytes)?;
-                    }
-                    anyhow::Ok(exported.missing)
-                })
+                .background_spawn(
+                    async move { write_markdown_export(&doc, &library_root, &path, true) },
+                )
                 .await;
             match result {
                 Err(err) => data.update(cx, |data, cx| {
@@ -1856,11 +1890,7 @@ impl Page for DocumentsPage {
         }
         let page = cx.entity();
         Some(
-            Button::new("document-back")
-                .outline()
-                .icon(ui::icon(Ico::ArrowLeft, px(16.), cx.lb().text))
-                .tooltip(getnotic_i18n::tr("Back"))
-                .label(getnotic_i18n::tr("Back"))
+            super::back_button("document-back", cx.lb().text)
                 .on_click(move |_, _, cx| Self::return_from_detail(&page, cx))
                 .into_any_element(),
         )
@@ -1987,6 +2017,52 @@ mod tests {
     use crate::state::AppHandle;
     use getnotic_core::{Library, LibraryPaths, Settings};
 
+    #[test]
+    fn markdown_export_copies_images_to_a_named_sibling_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let library = root.path().join("library");
+        std::fs::create_dir_all(library.join("assets")).unwrap();
+        let image = library.join("assets/photo.png");
+        image::RgbImage::from_pixel(2, 2, image::Rgb([12, 34, 56]))
+            .save(&image)
+            .unwrap();
+        let doc = Document {
+            blocks: vec![getnotic_document_core::model::Block::new(
+                BlockKind::Image {
+                    src_kind: "src".into(),
+                    src: image.to_string_lossy().into_owned(),
+                    width: None,
+                    height: None,
+                    caption: Some("Photo".into()),
+                    crop: None,
+                },
+                Default::default(),
+            )],
+            ..Default::default()
+        };
+        let markdown = root.path().join("Story notes.md");
+        assert_eq!(
+            write_markdown_export(&doc, &library, &markdown, false).unwrap(),
+            0
+        );
+        let text = std::fs::read_to_string(&markdown).unwrap();
+        assert!(text.contains("![Photo](Story%20notes.assets/photo.png)"));
+        let asset = root.path().join("Story notes.assets/photo.png");
+        assert_eq!(
+            std::fs::read(&asset).unwrap(),
+            std::fs::read(&image).unwrap()
+        );
+        assert!(write_markdown_export(&doc, &library, &markdown, false).is_err());
+        assert_eq!(
+            write_markdown_export(&doc, &library, &markdown, true).unwrap(),
+            0
+        );
+        std::fs::write(&asset, b"unrelated file").unwrap();
+        assert!(write_markdown_export(&doc, &library, &markdown, true).is_err());
+        assert_eq!(std::fs::read(&asset).unwrap(), b"unrelated file");
+        assert_eq!(std::fs::read_to_string(&markdown).unwrap(), text);
+    }
+
     #[gpui::test]
     fn changing_reading_mode_saves_metadata_and_refreshes_documents(
         cx: &mut gpui_kit::TestAppContext,
@@ -2082,6 +2158,41 @@ mod tests {
                         .iter()
                         .any(|entry| entry.body.trim() == "Only a body")
                 );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn document_from_downloads_returns_to_downloads(cx: &mut gpui_kit::TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let library = Library::open(LibraryPaths::new(root.path().join("meetings"))).unwrap();
+        let mut store = Store::open_at(root.path().join("documents")).unwrap();
+        let (id, _) = store.create().unwrap();
+        let (second, _) = store.create().unwrap();
+        let data = cx.update(|cx| {
+            gpui_kit::init(cx);
+            let data = cx.new(|_| AppData::new(library, Settings::default()));
+            cx.set_global(AppHandle(data.clone()));
+            data
+        });
+        cx.add_window(|_, _| gpui_kit::Empty)
+            .update(cx, |_, window, cx| {
+                let page = cx.new(|cx| DocumentsPage::with_store(Ok(store), window, cx));
+                data.update(cx, |data, cx| {
+                    data.navigate(Section::Downloads, cx);
+                    data.open_document(id.clone(), cx);
+                });
+                page.update(cx, |page, cx| {
+                    page.open(id.clone(), window, cx);
+                    page.open(second, window, cx);
+                });
+                DocumentsPage::return_from_detail(&page, cx);
+                assert_eq!(data.read(cx).section, Section::Documents);
+                let restored = data.update(cx, |data, _| data.document_focus.take());
+                assert_eq!(restored.as_deref(), Some(id.as_str()));
+                page.update(cx, |page, cx| page.open(restored.unwrap(), window, cx));
+                DocumentsPage::return_from_detail(&page, cx);
+                assert_eq!(data.read(cx).section, Section::Downloads);
             })
             .unwrap();
     }

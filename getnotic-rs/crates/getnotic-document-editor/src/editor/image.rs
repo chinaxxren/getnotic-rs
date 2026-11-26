@@ -2476,7 +2476,7 @@ pub(super) fn image_block_from(bytes: &[u8], ext: &str) -> Result<Block, &'stati
 }
 
 /// Checks picked or pasted image bytes and copies them into the assets folder.
-pub(super) fn store_image(bytes: &[u8], ext: &str) -> Result<PathBuf, &'static str> {
+pub fn store_image(bytes: &[u8], ext: &str) -> Result<PathBuf, &'static str> {
     let ext = ext.to_ascii_lowercase();
     if !FORMATS.contains(&ext.as_str()) {
         return Err(BAD_FORMAT);
@@ -2524,7 +2524,7 @@ pub fn cached_remote(url: &str) -> Option<PathBuf> {
 
 /// Pasted HTML images: `data:` URIs and local files become owned assets;
 /// unreadable ones are dropped. Remote images stay remote.
-pub(crate) fn localize_pasted_images(blocks: &mut Vec<Block>) {
+pub fn localize_pasted_images(blocks: &mut Vec<Block>) {
     use base64::Engine;
     blocks.retain_mut(|b| {
         localize_pasted_images(&mut b.children);
@@ -2558,7 +2558,12 @@ pub(crate) fn localize_pasted_images(blocks: &mut Vec<Block>) {
             return true;
         };
         match local {
-            Ok(n) => {
+            Ok(mut n) => {
+                if let (BlockKind::Image { caption: old, .. }, BlockKind::Image { caption, .. }) =
+                    (&b.kind, &mut n.kind)
+                {
+                    *caption = old.clone();
+                }
                 b.kind = n.kind;
                 true
             }

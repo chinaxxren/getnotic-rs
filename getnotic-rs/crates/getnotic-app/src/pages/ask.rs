@@ -11,12 +11,14 @@ use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, PathPromptOptions, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, px,
 };
 use uuid::Uuid;
 
@@ -43,6 +45,7 @@ struct Message {
     role: String,
     content: String,
     citations: Vec<KnowledgeCitation>,
+    created_at: Option<f64>,
     loading: bool,
 }
 
@@ -462,8 +465,12 @@ pub(crate) fn side_header(cx: &App, controls: [Button; 3]) -> impl IntoElement +
         .justify_between()
         .border_b_1()
         .border_color(lb.separator)
-        .child(div().font_weight(FontWeight::SEMIBOLD).text_color(lb.text)
-            .child(getnotic_i18n::tr("Ask AI")))
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(lb.text)
+                .child(getnotic_i18n::tr("Ask AI")),
+        )
         .child(h_flex().gap_1().children(controls))
 }
 
@@ -593,7 +600,8 @@ impl AskPage {
         if self.scope.as_ref().map(|(scope, _)| scope) != source {
             self.close_side_panel();
         }
-        self.side_open.then_some((self.side_expanded, if self.side_wide { 720. } else { 420. }))
+        self.side_open
+            .then_some((self.side_expanded, if self.side_wide { 720. } else { 420. }))
     }
 
     fn close_side_panel(&mut self) {
@@ -809,6 +817,7 @@ impl AskPage {
                 role: message.role,
                 content: message.content,
                 citations: message.citations,
+                created_at: Some(message.created_at),
                 loading: false,
             })
             .collect();
@@ -819,6 +828,7 @@ impl AskPage {
                     role: "assistant".into(),
                     content: String::new(),
                     citations: Vec::new(),
+                    created_at: None,
                     loading: true,
                 });
             }
@@ -991,6 +1001,7 @@ impl AskPage {
             role: "user".into(),
             content: question.clone(),
             citations: attachment_citations.clone(),
+            created_at: Some(user_message.created_at),
             loading: false,
         });
         self.refresh_history(cx);
@@ -1192,6 +1203,7 @@ impl AskPage {
                 role: "assistant".into(),
                 content: String::new(),
                 citations: Vec::new(),
+                created_at: None,
                 loading: true,
             });
         }
@@ -1229,14 +1241,14 @@ impl AskPage {
             let citations = std::mem::take(&mut self.pending_citations);
             match result {
                 Ok(answer) => {
-                    let message_id = if let Some(session_id) = session_id {
+                    let saved = if let Some(session_id) = session_id {
                         match self.data.read(cx).library.add_ask_message(
                             session_id,
                             "assistant",
                             &answer,
                             &citations,
                         ) {
-                            Ok(message) => Some(message.id),
+                            Ok(message) => Some(message),
                             Err(error) => {
                                 self.error = Some(format!("Could not save answer: {error:#}"));
                                 None
@@ -1247,7 +1259,11 @@ impl AskPage {
                     };
                     if self.active == session_id {
                         let message = Message {
-                            id: message_id,
+                            id: saved.as_ref().map(|message| message.id),
+                            created_at: Some(saved.map_or_else(
+                                || getnotic_core::time::to_epoch(chrono::Utc::now()),
+                                |message| message.created_at,
+                            )),
                             role: "assistant".into(),
                             content: answer,
                             citations,
@@ -1379,24 +1395,21 @@ impl Render for AskPage {
                 let renaming = self.rename_session == Some(id);
                 let rename_input = self.rename_input.clone();
                 let session_for_menu = session.clone();
-                let title = answer_text::render(
-                    format!("ask-session-title-{id}"),
-                    &answer_text::parse(&session.title),
-                    answer_text::AnswerStyle {
-                        size: ty::CONTROL,
-                        line_height: px(18.),
-                        color: if selected { lb.accent_text } else { lb.text },
-                    },
-                    Rc::new(|_, _, _| {}),
-                    cx,
-                )
-                .max_h(px(20.))
-                .overflow_hidden();
+                let title =
+                    if session.title == "New conversation" || session.title.trim().is_empty() {
+                        getnotic_i18n::tr("New conversation").to_owned()
+                    } else {
+                        session
+                            .title
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    };
                 div()
                     .id(format!("ask-session-{id}"))
                     .w_full()
-                    .px(px(12.))
-                    .py(px(10.))
+                    .px(px(8.))
+                    .py(px(6.))
                     .rounded(px(7.))
                     .cursor_pointer()
                     .when(selected, |d| {
@@ -1405,6 +1418,12 @@ impl Render for AskPage {
                     .when(!selected, |d| {
                         d.text_color(lb.text).hover(|s| s.bg(lb.hover))
                     })
+                    .when(!renaming, |row| {
+                        let tooltip = title.clone();
+                        row.tooltip(move |window, cx| {
+                            Tooltip::new(tooltip.clone()).build(window, cx)
+                        })
+                    })
                     .child(if renaming {
                         Input::new(&rename_input).w_full().into_any_element()
                     } else {
@@ -1412,29 +1431,11 @@ impl Render for AskPage {
                             .text_size(ty::CONTROL)
                             .font_weight(FontWeight::MEDIUM)
                             .w_full()
-                            .max_h(px(20.))
-                            .overflow_hidden()
+                            .min_w_0()
+                            .truncate()
                             .child(title)
                             .into_any_element()
                     })
-                    .child(
-                        div()
-                            .mt(px(3.))
-                            .text_size(ty::CAPTION)
-                            .text_color(lb.text_secondary)
-                            .child(
-                                chrono::DateTime::<chrono::Utc>::from_timestamp(
-                                    session.updated_at as i64,
-                                    0,
-                                )
-                                .map(|t| {
-                                    t.with_timezone(&chrono::Local)
-                                        .format("%b %d, %H:%M")
-                                        .to_string()
-                                })
-                                .unwrap_or_default(),
-                            ),
-                    )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if this.rename_session.is_none() {
                             this.open_session(id, window, cx);
@@ -1488,7 +1489,14 @@ impl Render for AskPage {
                         .text_color(lb.text_secondary)
                         .child(getnotic_i18n::tr("HISTORY")),
                 )
-                .children(sessions)
+                .child(
+                    div()
+                        .id("ask-history-list")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(v_flex().w_full().gap(px(2.)).children(sessions)),
+                )
                 .into_any_element()
         });
         let messages = self.messages.iter().enumerate().map(|(ix, message)| {
@@ -1564,9 +1572,9 @@ impl Render for AskPage {
                         .min_w_0()
                         .when(!user, |v| v.w_full())
                         .max_w(px(760.))
-                        .gap(px(8.))
+                        .gap(px(6.))
                         .px(px(14.))
-                        .py(px(12.))
+                        .py(px(10.))
                         .rounded(px(10.))
                         .bg(if user { lb.group_fill } else { lb.accent_wash })
                         .text_color(lb.text)
@@ -1610,28 +1618,35 @@ impl Render for AskPage {
                         })
                         .when(!user && !loading, |v| {
                             v.child(
-                                h_flex().w_full().justify_between().items_center().child(
-                                    Button::new(format!("ask-copy-{ix}"))
-                                        .ghost()
-                                        .small()
-                                        .icon(ui::icon(
-                                            if copied { Ico::Check } else { Ico::Copy },
-                                            px(13.),
-                                            lb.text_secondary,
-                                        ))
-                                        .label(getnotic_i18n::tr(if copied {
-                                            "Copied"
-                                        } else {
-                                            "Copy answer"
-                                        }))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.write_to_clipboard(
-                                                gpui_kit::ClipboardItem::new_string(text.clone()),
-                                            );
-                                            this.copied_answer = Some(ix);
-                                            cx.notify();
-                                        })),
-                                ),
+                                h_flex()
+                                    .w_full()
+                                    .gap(px(6.))
+                                    .items_center()
+                                    .child(
+                                        Button::new(format!("ask-copy-{ix}"))
+                                            .ghost()
+                                            .small()
+                                            .icon(ui::icon(
+                                                if copied { Ico::Check } else { Ico::Copy },
+                                                px(13.),
+                                                lb.text_secondary,
+                                            ))
+                                            .label(getnotic_i18n::tr(if copied {
+                                                "Copied"
+                                            } else {
+                                                "Copy answer"
+                                            }))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.write_to_clipboard(
+                                                    gpui_kit::ClipboardItem::new_string(
+                                                        text.clone(),
+                                                    ),
+                                                );
+                                                this.copied_answer = Some(ix);
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .children(ui::answer_timestamp(message.created_at, cx)),
                             )
                         })
                         .id(format!("ask-message-{ix}")),
@@ -2060,7 +2075,10 @@ mod tests {
                     let request_id = page.pending.unwrap();
 
                     assert_eq!(page.side_panel(Some(&note)), None);
-                    assert_eq!(page.side_panel(Some(&AskScope::LocalMeeting(audio_id))), None);
+                    assert_eq!(
+                        page.side_panel(Some(&AskScope::LocalMeeting(audio_id))),
+                        None
+                    );
                     assert_eq!(data.read(cx).section, Section::Documents);
                     page.open_session(text_id, window, cx);
                     data.update(cx, |data, _| {
@@ -2075,6 +2093,8 @@ mod tests {
                     );
                     page.open_session(audio.id, window, cx);
                     assert_eq!(page.messages[1].content, "Audio answer");
+                    let saved_answer = &library.ask_messages(audio.id).unwrap()[1];
+                    assert_eq!(page.messages[1].created_at, Some(saved_answer.created_at));
                 });
             })
             .unwrap();
@@ -2121,6 +2141,7 @@ mod tests {
                 role: "user".into(),
                 content: "Earlier question".into(),
                 citations: vec![],
+                created_at: None,
                 loading: false,
             },
             Message {
@@ -2128,6 +2149,7 @@ mod tests {
                 role: "assistant".into(),
                 content: "Earlier answer".into(),
                 citations: vec![],
+                created_at: None,
                 loading: false,
             },
             Message {
@@ -2135,6 +2157,7 @@ mod tests {
                 role: "user".into(),
                 content: "Question to retry".into(),
                 citations: vec![],
+                created_at: None,
                 loading: false,
             },
         ];

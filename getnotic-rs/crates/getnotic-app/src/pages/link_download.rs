@@ -1,5 +1,7 @@
 //! Queue and local history for subtitle-first imports and explicit video exports.
+mod browser_bridge;
 mod history;
+mod web;
 
 use crate::{
     i18n::{CONTENT_LANGUAGES, content_language_label, h_flex},
@@ -14,9 +16,9 @@ use getnotic_i18n::{format, tr};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
-    checkbox::Checkbox,
     input::{InputEvent, Textarea, TextareaState},
     menu::{DropdownMenu as _, PopupMenuItem},
+    tab::{Tab, TabBar},
     tooltip::Tooltip,
     v_flex,
 };
@@ -44,6 +46,7 @@ enum Status {
     Working(String, Option<u8>),
     Failed(Option<Failure>, String),
     Interrupted,
+    NeedsBrowser,
     Cancelled,
     Completed,
 }
@@ -64,6 +67,9 @@ struct DownloadTask {
     translation_target: Option<String>,
     status: Status,
     saved: Option<Meeting>,
+    staged_audio: Option<uuid::Uuid>,
+    web: bool,
+    document: Option<String>,
     allow_browser_fallback: bool,
     cookie: Option<String>,
     video: Option<PathBuf>,
@@ -87,6 +93,7 @@ impl DownloadTask {
             Status::Working(label, _) => label,
             Status::Failed(..) => tr("Failed"),
             Status::Interrupted => tr("Interrupted"),
+            Status::NeedsBrowser => tr("Failed"),
             Status::Cancelled => tr("Canceled"),
             Status::Completed if self.video_saved => tr("Video saved."),
             Status::Completed => tr("Saved"),
@@ -176,13 +183,29 @@ fn browser_cookie_argument() -> Result<String, Failure> {
 }
 
 impl Queue {
+    #[cfg(test)]
     fn add(
         &mut self,
         input: &str,
         target: &str,
         allow_browser_fallback: bool,
     ) -> (Vec<String>, usize) {
-        let mut seen: HashSet<_> = self.tasks.iter().map(|task| task.url.clone()).collect();
+        self.add_links(input, Some(target), allow_browser_fallback)
+    }
+
+    fn add_links(
+        &mut self,
+        input: &str,
+        target: Option<&str>,
+        allow_browser_fallback: bool,
+    ) -> (Vec<String>, usize) {
+        let web = target.is_none();
+        let mut seen: HashSet<_> = self
+            .tasks
+            .iter()
+            .filter(|task| task.web == web && !(web && matches!(task.status, Status::Completed)))
+            .map(|task| task.url.clone())
+            .collect();
         let mut invalid = Vec::new();
         let mut duplicates = 0;
         for line in input.lines().map(str::trim).filter(|line| !line.is_empty()) {
@@ -191,9 +214,12 @@ impl Queue {
                     self.tasks.push(DownloadTask {
                         id: self.next_id,
                         url,
-                        translation_target: Some(target.into()),
+                        translation_target: target.map(str::to_owned),
                         status: Status::Queued,
                         saved: None,
+                        staged_audio: None,
+                        web,
+                        document: None,
                         allow_browser_fallback,
                         cookie: None,
                         video: None,
@@ -229,7 +255,10 @@ impl Queue {
             task.id == id
                 && matches!(
                     task.status,
-                    Status::Failed(..) | Status::Cancelled | Status::Interrupted
+                    Status::Failed(..)
+                        | Status::Cancelled
+                        | Status::Interrupted
+                        | Status::NeedsBrowser
                 )
         }) {
             let mut task = self.tasks.remove(index);
@@ -285,11 +314,12 @@ impl Queue {
 
 pub struct LinkDownload {
     data: Entity<AppData>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
     input: Entity<TextareaState>,
+    web_tab: bool,
     translation_target: &'static str,
-    allow_browser_fallback: bool,
     queue: Queue,
+    _browser: Option<browser_bridge::Bridge>,
     history: Option<History>,
     history_error: bool,
     invalid: usize,
@@ -305,6 +335,12 @@ struct Start {
     reuse_cookie: bool,
 }
 
+enum WebStart {
+    Fetch,
+    Import(PathBuf),
+    Refine,
+}
+
 impl LinkDownload {
     pub fn new(data: Entity<AppData>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscription = cx.observe(&data, |this, data, cx| {
@@ -316,11 +352,7 @@ impl LinkDownload {
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(3)
-                .placeholder(crate::i18n::placeholder(
-                    "Enter a valid audio or video link.",
-                    window,
-                    cx,
-                ))
+                .placeholder(tr("Enter a valid audio or video link."))
         });
         let input_subscription = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
             if matches!(event, InputEvent::Change) {
@@ -330,6 +362,10 @@ impl LinkDownload {
                 cx.notify();
             }
         });
+        let locale_subscription =
+            cx.observe_global_in::<crate::i18n::InterfaceLocale>(window, |page, window, cx| {
+                page.update_link_placeholder(window, cx);
+            });
         let library = &data.read(cx).library;
         let history = History::new(library);
         let (queue, history) = match history.load(library) {
@@ -339,13 +375,19 @@ impl LinkDownload {
                 (Queue::default(), None)
             }
         };
+        let browser = if cfg!(test) {
+            None
+        } else {
+            Self::listen_for_browser(cx)
+        };
         Self {
             data,
-            _subscriptions: [subscription, input_subscription],
+            _subscriptions: [subscription, input_subscription, locale_subscription],
             input,
+            web_tab: false,
             translation_target: "zh",
-            allow_browser_fallback: true,
             queue,
+            _browser: browser,
             history_error: history.is_none(),
             history,
             invalid: 0,
@@ -359,7 +401,92 @@ impl LinkDownload {
         }
     }
 
+    fn remove_tasks(&mut self, remove: impl Fn(&DownloadTask) -> bool, cx: &mut Context<Self>) {
+        let paths = self.data.read(cx).library.paths().clone();
+        let mut staged = Vec::new();
+        self.queue.tasks.retain(|task| {
+            if !remove(task) {
+                return true;
+            }
+            staged.extend(task.staged_audio);
+            false
+        });
+        self.save_history();
+        for id in staged {
+            let _ = std::fs::remove_file(download::staged_audio_path(&paths, id));
+        }
+        cx.notify();
+    }
+
+    fn listen_for_browser(cx: &mut Context<Self>) -> Option<browser_bridge::Bridge> {
+        let (bridge, receive) = match browser_bridge::Bridge::start() {
+            Ok(server) => server,
+            Err(error) => {
+                log::warn!("Could not start the local browser capture receiver: {error}");
+                return None;
+            }
+        };
+        cx.spawn(async move |page, cx| {
+            while let Ok((capture, reply)) = receive.recv().await {
+                let result = page.update(cx, |this, cx| {
+                    if reply.is_closed() {
+                        return 503;
+                    }
+                    this.accept_browser_capture(capture, cx)
+                });
+                let _ = reply.try_send(result.unwrap_or(503));
+            }
+        })
+        .detach();
+        Some(bridge)
+    }
+
+    fn accept_browser_capture(
+        &mut self,
+        capture: browser_bridge::Capture,
+        cx: &mut Context<Self>,
+    ) -> u16 {
+        let (url, web) = match capture {
+            browser_bridge::Capture::Media { url } => (url, false),
+            browser_bridge::Capture::WebLink { url } => (url, true),
+        };
+        if url.len() > 8192 {
+            return 400;
+        }
+        let Ok(url) = download::validate_url(&url) else {
+            return 400;
+        };
+        let existing = self.queue.tasks.iter().rev().find(|task| {
+            task.web == web && task.url == url && !(web && matches!(task.status, Status::Completed))
+        });
+        if let Some(task) = existing {
+            if !web
+                || !matches!(
+                    task.status,
+                    Status::Interrupted
+                        | Status::Cancelled
+                        | Status::NeedsBrowser
+                        | Status::Failed(..)
+                )
+            {
+                return 409;
+            }
+            self.queue.retry(task.id);
+        } else {
+            self.queue
+                .add_links(&url, (!web).then_some(self.translation_target), false);
+        }
+        self.save_history();
+        self.advance(cx);
+        self.data.update(cx, |data, cx| {
+            data.show_message(tr("Browser link added to Web Notes"), cx);
+        });
+        cx.notify();
+        202
+    }
+
     fn open_add_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_web_tab(false, window, cx);
         let page = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, window, cx| {
             let Some(page) = page.upgrade() else {
@@ -368,7 +495,8 @@ impl LinkDownload {
             let view = page.read(cx);
             let current_target = view.translation_target;
             let language_page = page.downgrade();
-            let browser_page = page.downgrade();
+            let tabs_page = page.downgrade();
+            let web = view.web_tab;
             let lb = cx.lb();
             let language = Button::new("download-translation-target")
                 .ghost()
@@ -416,8 +544,30 @@ impl LinkDownload {
                     v_flex()
                         .gap(px(8.))
                         .child(
+                            TabBar::new("download-kind")
+                                .segmented()
+                                .small()
+                                .self_start()
+                                .selected_index(usize::from(web))
+                                .child(
+                                    Tab::new()
+                                        .icon(Icon::new(Ico::Video))
+                                        .label(tr("Audio and video")),
+                                )
+                                .child(Tab::new().icon(Icon::new(Ico::Globe)).label(tr("Web page")))
+                                .on_click(move |index, window, cx| {
+                                    let _ = tabs_page.update(cx, |view, cx| {
+                                        view.set_web_tab(*index == 1, window, cx)
+                                    });
+                                }),
+                        )
+                        .child(
                             Textarea::new(&view.input)
-                                .aria_label(tr("Video or audio links"))
+                                .aria_label(tr(if web {
+                                    "Web page links"
+                                } else {
+                                    "Video or audio links"
+                                }))
                                 .appearance(false)
                                 .rounded(px(6.))
                                 .bg(lb.group_fill)
@@ -441,19 +591,7 @@ impl LinkDownload {
                                 "{count} duplicate link(s) skipped.",
                                 &[("count", view.duplicates.to_string())],
                             )))
-                        })
-                        .child(
-                            Checkbox::new("download-browser-sign-in")
-                                .label(tr("Use default browser sign-in if needed"))
-                                .checked(view.allow_browser_fallback)
-                                .on_click(move |checked, window, cx| {
-                                    let _ = browser_page.update(cx, |view, cx| {
-                                        view.allow_browser_fallback = *checked;
-                                        cx.notify();
-                                    });
-                                    window.refresh();
-                                }),
-                        ),
+                        }),
                 )
                 .footer(
                     h_flex()
@@ -461,18 +599,20 @@ impl LinkDownload {
                         .gap(px(8.))
                         .flex_wrap()
                         .justify_between()
-                        .child(
-                            h_flex()
-                                .gap(px(4.))
-                                .flex_wrap()
-                                .child(
-                                    div()
-                                        .text_size(ty::SECONDARY)
-                                        .text_color(lb.supporting)
-                                        .child(tr("Translation language")),
-                                )
-                                .child(language),
-                        )
+                        .when(!web, |footer| {
+                            footer.child(
+                                h_flex()
+                                    .gap(px(4.))
+                                    .flex_wrap()
+                                    .child(
+                                        div()
+                                            .text_size(ty::SECONDARY)
+                                            .text_color(lb.supporting)
+                                            .child(tr("Translation language")),
+                                    )
+                                    .child(language),
+                            )
+                        })
                         .child(
                             h_flex()
                                 .gap(px(4.))
@@ -487,7 +627,11 @@ impl LinkDownload {
                                 .child(
                                     Button::new("download-add-submit")
                                         .primary()
-                                        .label(tr("Download"))
+                                        .label(tr(if web {
+                                            "Capture web page"
+                                        } else {
+                                            "Download"
+                                        }))
                                         .disabled(view.input.read(cx).value().trim().is_empty())
                                         .on_click(move |_, window, cx| {
                                             page.update(cx, |this, cx| this.add(window, cx));
@@ -499,15 +643,38 @@ impl LinkDownload {
         self.input.update(cx, |input, cx| input.focus(window, cx));
     }
 
+    fn set_web_tab(&mut self, web: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.web_tab = web;
+        self.update_link_placeholder(window, cx);
+        self.invalid = 0;
+        self.duplicates = 0;
+        window.refresh();
+        cx.notify();
+    }
+
+    fn update_link_placeholder(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| {
+            input.set_placeholder(
+                tr(if self.web_tab {
+                    "Paste web page links, one per line."
+                } else {
+                    "Enter a valid audio or video link."
+                }),
+                window,
+                cx,
+            );
+        });
+    }
+
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.data.read(cx).section != Section::Downloads {
             return;
         }
         let before = self.queue.tasks.len();
-        let (invalid, duplicates) = self.queue.add(
+        let (invalid, duplicates) = self.queue.add_links(
             self.input.read(cx).value().as_ref(),
-            self.translation_target,
-            self.allow_browser_fallback,
+            (!self.web_tab).then_some(self.translation_target),
+            !self.web_tab,
         );
         self.input.update(cx, |input, cx| {
             input.set_value(invalid.join("\n"), window, cx)
@@ -530,7 +697,258 @@ impl LinkDownload {
         }
     }
 
+    fn start_web(&mut self, id: usize, action: WebStart, cx: &mut Context<Self>) {
+        use web::Capture;
+        if self.queue.active.is_some() {
+            return;
+        }
+        let engine = cx
+            .try_global::<crate::bridge::EngineHandle>()
+            .map(|handle| handle.0.clone());
+        let settings = self.data.read(cx).settings.clone();
+        let Some(task) = self.queue.task_mut(id).filter(|task| {
+            task.web
+                && match &action {
+                    WebStart::Fetch => matches!(task.status, Status::Queued),
+                    WebStart::Import(_) => {
+                        task.document.is_none()
+                            && matches!(
+                                task.status,
+                                Status::NeedsBrowser | Status::Failed(..) | Status::Interrupted
+                            )
+                    }
+                    WebStart::Refine => {
+                        task.document.is_some() && matches!(task.status, Status::Completed)
+                    }
+                }
+        }) else {
+            return;
+        };
+        let url = task.url.clone();
+        let document = task.document.clone();
+        let refine = matches!(action, WebStart::Refine);
+        let cancel = Arc::new(AtomicBool::new(false));
+        task.status = Status::Working(
+            tr(if refine {
+                "Organizing Markdown"
+            } else {
+                "Reading web page"
+            })
+            .into(),
+            None,
+        );
+        self.queue.active = Some(Active {
+            id,
+            page_only: false,
+            cancel: cancel.clone(),
+            browser_fallback: Default::default(),
+        });
+        self.save_history();
+        cx.spawn(async move |page, cx| {
+            let worker_cancel = cancel.clone();
+            let result = cx
+                .background_spawn(async move {
+                    let capture = match action {
+                        WebStart::Fetch => web::fetch(&url, &worker_cancel)?,
+                        WebStart::Import(path) => Capture::Page(web::import_html(&path, &url)?),
+                        WebStart::Refine => {
+                            let id = document
+                                .as_deref()
+                                .ok_or_else(|| anyhow::anyhow!("Text note unavailable"))?;
+                            let Some(doc) = web::refine(id, &url, engine.as_deref(), settings)?
+                            else {
+                                return Ok(None);
+                            };
+                            if worker_cancel.load(Ordering::Relaxed) {
+                                return Ok(None);
+                            }
+                            let id =
+                                getnotic_document_core::store::Store::open()?.create_from(&doc)?;
+                            return Ok(Some((id, doc.title.text)));
+                        }
+                    };
+                    if worker_cancel.load(Ordering::Relaxed) {
+                        return Ok(None);
+                    }
+                    match capture {
+                        Capture::Page(doc) => web::save(doc, &url, &worker_cancel).map(Some),
+                        Capture::NeedsBrowser => anyhow::bail!(tr(
+                            "Desktop capture could not access the page or find its main content."
+                        )),
+                    }
+                })
+                .await;
+            let _ = page.update(cx, |this, cx| {
+                let notice = if refine
+                    && !matches!(result, Ok(Some(_)))
+                    && !cancel.load(Ordering::Relaxed)
+                {
+                    Some(tr(if result.is_err() {
+                        "Local filtering failed. The original note was kept."
+                    } else {
+                        "No reliable improvement. The original note was kept."
+                    }))
+                } else {
+                    None
+                };
+                this.queue.active = None;
+                if let Some(task) = this.queue.task_mut(id) {
+                    task.updated_at = Utc::now();
+                    task.status = match result {
+                        Ok(Some((document, title))) => {
+                            task.document = Some(document);
+                            task.title = Some(title);
+                            Status::Completed
+                        }
+                        _ if cancel.load(Ordering::Relaxed) && !refine => Status::Cancelled,
+                        Err(error) if !refine => Status::Failed(
+                            error.downcast_ref::<Failure>().copied(),
+                            error.to_string(),
+                        ),
+                        _ => Status::Completed,
+                    };
+                }
+                this.save_history();
+                this.data.update(cx, |data, cx| {
+                    data.mark_library_changed(cx);
+                    if let Some(notice) = notice {
+                        data.show_message(notice, cx);
+                    }
+                });
+                this.advance(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn pick_web_html(&self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let picker = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(tr("Import browser HTML").into()),
+        });
+        cx.spawn_in(window, async move |page, cx| {
+            if let Ok(Ok(Some(paths))) = picker.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = page.update_in(cx, |this, _, cx| {
+                    this.start_web(id, WebStart::Import(path), cx)
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn edit_site_cookies(&self, id: usize, import: bool, cx: &mut Context<Self>) {
+        let Some(task) = self.queue.tasks.iter().find(|task| task.id == id) else {
+            return;
+        };
+        let url = task.url.clone();
+        let picker = import.then(|| {
+            cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some(tr("Import site cookies…").into()),
+            })
+        });
+        cx.spawn(async move |page, cx| {
+            let file = if let Some(picker) = picker {
+                let Ok(Ok(Some(paths))) = picker.await else {
+                    return;
+                };
+                let Some(path) = paths.into_iter().next() else {
+                    return;
+                };
+                Some(path)
+            } else {
+                None
+            };
+            let result = cx
+                .background_spawn(async move {
+                    match file {
+                        Some(path) => download::site_cookies::import(&url, &path),
+                        None => download::site_cookies::remove(&url),
+                    }
+                })
+                .await;
+            let _ = page.update(cx, |this, cx| {
+                if let Err(error) = result {
+                    this.data
+                        .update(cx, |data, cx| data.show_message(error.to_string(), cx));
+                } else if import {
+                    if let Some(task) = this.queue.task_mut(id) {
+                        task.cookie = None;
+                    }
+                    this.queue.retry(id);
+                    this.save_history();
+                    this.advance(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn export_web_markdown(
+        &self,
+        document: String,
+        title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let file = getnotic_core::ids::slugify(&title.chars().take(48).collect::<String>());
+        let picker = cx.prompt_for_new_path(
+            &super::meetings::directories_home(),
+            Some(&format!("{file}.md")),
+        );
+        cx.spawn_in(window, async move |page, cx| {
+            let Ok(Ok(Some(path))) = picker.await else {
+                return;
+            };
+            let result = cx
+                .background_spawn(async move {
+                    use getnotic_document_core::store::Store;
+                    let doc = Store::open()?.load(&document)?;
+                    super::documents::write_markdown_export(&doc, &Store::root_dir(), &path, false)
+                })
+                .await;
+            let _ = page.update_in(cx, |this, _, cx| {
+                this.data.update(cx, |data, cx| match result {
+                    Ok(0) => data.show_message(tr("Markdown exported"), cx),
+                    Ok(missing) => data.show_error(
+                        format(
+                            "Exported with {0} missing assets.",
+                            &[("0", missing.to_string())],
+                        ),
+                        cx,
+                    ),
+                    Err(error) => data.show_error(
+                        format(
+                            "Could not export Markdown: {0}",
+                            &[("0", error.to_string())],
+                        ),
+                        cx,
+                    ),
+                })
+            });
+        })
+        .detach();
+    }
+
     fn start(&mut self, id: usize, start: Start, cx: &mut Context<Self>) {
+        if self
+            .queue
+            .tasks
+            .iter()
+            .any(|task| task.id == id && task.web)
+        {
+            self.start_web(id, WebStart::Fetch, cx);
+            return;
+        }
         let on_downloads_page = self.data.read(cx).section == Section::Downloads;
         if self.queue.active.is_some()
             || ((start.allow_cookies
@@ -552,6 +970,8 @@ impl LinkDownload {
         let url = task.url.clone();
         let translation_target = task.translation_target.clone();
         let saved = task.saved.clone();
+        let staged_audio = task.staged_audio;
+        let title = task.title().to_owned();
         let video = task.video.clone().filter(|_| !task.video_saved);
         let picking = start.choose_video;
         let is_video = picking || video.is_some();
@@ -647,7 +1067,7 @@ impl LinkDownload {
                                     Progress::Video => Some("video"),
                                     Progress::MediaProcessing => Some("media_processing"),
                                     Progress::Saved(_) => Some("note_saved"),
-                                    Progress::Title(_) | Progress::MediaPercent(_) => None,
+                                    Progress::Title(_) | Progress::MediaPercent(_) | Progress::StagedAudio(_) => None,
                                 };
                                 if let Some(stage) = stage && previous_stage != Some(stage) {
                                     download::download_event(format_args!("event=stage stage={stage}"));
@@ -683,9 +1103,12 @@ impl LinkDownload {
                                     },
                                 )?;
                             } else {
-                                let meeting = match saved {
-                                    Some(meeting) => meeting,
-                                    None => acquire_with_browser_fallback(
+                                let source = if let Some(meeting) = saved {
+                                    download::Downloaded::Note(meeting)
+                                } else if let Some(id) = staged_audio.filter(|id| download::staged_audio_path(library.paths(), *id).is_file()) {
+                                    download::Downloaded::Audio { id, title }
+                                } else {
+                                    acquire_with_browser_fallback(
                                         &mut request,
                                         &browser_fallback,
                                         &token,
@@ -693,6 +1116,12 @@ impl LinkDownload {
                                         |request| {
                                             download::download(&library, request, &token, &mut progress)
                                         },
+                                    )?
+                                };
+                                let meeting = match source {
+                                    download::Downloaded::Note(meeting) => meeting,
+                                    download::Downloaded::Audio { id, title } => download::transcribe_staged(
+                                        &library, id, &title, &settings, &token, &mut progress,
                                     )?,
                                 };
                                 download::transcribe(
@@ -781,8 +1210,13 @@ impl LinkDownload {
             return;
         };
         match progress {
+            Progress::StagedAudio(id) => {
+                task.staged_audio = Some(id);
+                self.save_history();
+            }
             Progress::Saved(meeting) => {
                 task.saved = Some(meeting);
+                task.staged_audio = None;
                 self.save_history();
                 self.data.update(cx, |data, cx| data.reload(cx));
             }
@@ -856,7 +1290,7 @@ impl LinkDownload {
         };
         let can_retry = matches!(
             task.status,
-            Status::Failed(..) | Status::Interrupted | Status::Cancelled
+            Status::Failed(..) | Status::Interrupted | Status::Cancelled | Status::NeedsBrowser
         );
         let needs_auth = matches!(
             failure,
@@ -902,7 +1336,10 @@ impl LinkDownload {
                 .disabled(explicit && !idle)
                 .label(tr(if install.is_some() {
                     "Install and continue"
-                } else if !needs_auth && task.video.is_none() && task.saved.is_some() {
+                } else if !needs_auth
+                    && task.video.is_none()
+                    && (task.saved.is_some() || task.staged_audio.is_some())
+                {
                     "Retry local transcription"
                 } else {
                     "Retry"
@@ -927,6 +1364,15 @@ impl LinkDownload {
             .child(div().font_weight(FontWeight::MEDIUM).child(ui::text::paragraph(task.title().to_owned())))
             .child(div().text_color(lb.supporting).child(ui::text::paragraph(task.url.clone())))
             .child(div().child(task.status_label().to_owned()))
+            .when(task.web && matches!(task.status, Status::NeedsBrowser | Status::Failed(..) | Status::Interrupted), |body| {
+                let url = task.url.clone();
+                body.child(h_flex().gap(px(6.)).flex_wrap()
+                    .child(Button::new(("open-browser-web", id)).outline().label(tr("Open in default browser"))
+                        .on_click(move |_, _, cx| cx.open_url(&url)))
+                    .child(Button::new(("import-browser-web", id)).outline().label(tr("Import browser HTML"))
+                        .disabled(!idle)
+                        .on_click(cx.listener(move |this, _, window, cx| this.pick_web_html(id, window, cx)))))
+            })
             .when_some(progress, |body, percent| body.child(
                 div().w_full().h(px(4.)).rounded_full().bg(lb.group_fill)
                     .child(div().h_full().w(relative(f32::from(percent) / 100.)).rounded_full().bg(lb.accent_fill)),
@@ -978,9 +1424,14 @@ impl LinkDownload {
             .as_ref()
             .is_some_and(|run| run.id == id && run.cancel.load(Ordering::Relaxed));
         let meeting = task.saved.as_ref().map(|note| note.id).filter(|_| !pending);
-        let can_export = matches!(task.status, Status::Completed) || task.video.is_some();
+        let document = task.document.clone().filter(|_| !pending);
+        let row_document = document.clone();
+        let title = task.title().to_owned();
+        let can_export =
+            !task.web && (matches!(task.status, Status::Completed) || task.video.is_some());
         let menu_page = cx.entity().downgrade();
         let url = task.url.clone();
+        let site_cookie_actions = download::site_cookies::supports(&url);
         let actions =
             list_table::more_actions_button(("download-more", id), move |mut menu, _, _| {
                 let page = menu_page.clone();
@@ -996,6 +1447,20 @@ impl LinkDownload {
                             cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
                         }),
                     );
+                if site_cookie_actions {
+                    for (label, import) in [
+                        ("Import site cookies…", true),
+                        ("Remove site cookies", false),
+                    ] {
+                        let page = menu_page.clone();
+                        menu = menu.item(PopupMenuItem::new(tr(label)).disabled(!idle).on_click(
+                            move |_, _, cx| {
+                                let _ = page
+                                    .update(cx, |this, cx| this.edit_site_cookies(id, import, cx));
+                            },
+                        ));
+                    }
+                }
                 if let Some(meeting) = meeting {
                     let page = menu_page.clone();
                     menu = menu.item(PopupMenuItem::new(tr("Open note")).on_click(
@@ -1003,6 +1468,39 @@ impl LinkDownload {
                             let _ = page.update(cx, |this, cx| this.open_note(meeting, cx));
                         },
                     ));
+                }
+                if let Some(document) = document.clone() {
+                    let open_page = menu_page.clone();
+                    let export_page = menu_page.clone();
+                    let refine_page = menu_page.clone();
+                    let open_id = document.clone();
+                    let title = title.clone();
+                    menu = menu
+                        .item(
+                            PopupMenuItem::new(tr("Open text note")).on_click(move |_, _, cx| {
+                                let _ = open_page.update(cx, |this, cx| {
+                                    this.data.update(cx, |data, cx| {
+                                        data.open_document(open_id.clone(), cx)
+                                    })
+                                });
+                            }),
+                        )
+                        .item(PopupMenuItem::new(tr("Export Markdown")).on_click(
+                            move |_, window, cx| {
+                                let _ = export_page.update(cx, |this, cx| {
+                                    this.export_web_markdown(document.clone(), &title, window, cx)
+                                });
+                            },
+                        ))
+                        .item(
+                            PopupMenuItem::new(tr("Organize Markdown"))
+                                .disabled(!idle)
+                                .on_click(move |_, _, cx| {
+                                    let _ = refine_page.update(cx, |this, cx| {
+                                        this.start_web(id, WebStart::Refine, cx)
+                                    });
+                                }),
+                        );
                 }
                 if pending {
                     let page = menu_page.clone();
@@ -1045,11 +1543,10 @@ impl LinkDownload {
                             .item(PopupMenuItem::new(tr("Remove from list")).on_click(
                                 move |_, _, cx| {
                                     let _ = page.update(cx, |this, cx| {
-                                        this.queue
-                                            .tasks
-                                            .retain(|task| task.id != id || task.status.pending());
-                                        this.save_history();
-                                        cx.notify();
+                                        this.remove_tasks(
+                                            |task| task.id == id && !task.status.pending(),
+                                            cx,
+                                        );
                                     });
                                 },
                             ));
@@ -1067,7 +1564,7 @@ impl LinkDownload {
             Status::Failed(..) => (Ico::CircleX, lb.recording_text),
             Status::Working(..) => (Ico::LoaderCircle, lb.accent_text),
             Status::Queued => (Ico::Clock, lb.supporting),
-            Status::Interrupted => (Ico::CirclePause, lb.attention_text),
+            Status::Interrupted | Status::NeedsBrowser => (Ico::CirclePause, lb.attention_text),
             Status::Cancelled => (Ico::CircleMinus, lb.supporting),
         };
         let status: SharedString = task.status_label().to_owned().into();
@@ -1097,6 +1594,17 @@ impl LinkDownload {
                         .truncate()
                         .font_weight(FontWeight::MEDIUM)
                         .child(task.title().to_owned()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(ty::SECONDARY)
+                        .text_color(lb.supporting)
+                        .child(tr(if task.web {
+                            "Web page"
+                        } else {
+                            "Audio and video"
+                        })),
                 ),
             list_table::time_label(date, cx.theme().mono_font_family.clone(), cx),
             actions,
@@ -1110,6 +1618,9 @@ impl LinkDownload {
         .on_click(cx.listener(move |this, _, window, cx| {
             if let Some(meeting) = meeting {
                 this.open_note(meeting, cx);
+            } else if let Some(document) = &row_document {
+                this.data
+                    .update(cx, |data, cx| data.open_document(document.clone(), cx));
             } else {
                 this.open_details(id, window, cx);
             }
@@ -1136,6 +1647,68 @@ fn download_language_label(code: &str) -> &'static str {
 mod tests {
     use super::*;
     use getnotic_core::{Library, LibraryPaths, Settings};
+
+    #[gpui::test]
+    fn browser_links_retry_web_task_and_keep_media_separate(cx: &mut gpui_kit::TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let library = Library::open(LibraryPaths::new(root.path())).unwrap();
+        let data = cx.update(|cx| cx.new(|_| AppData::new(library, Settings::default())));
+        cx.add_window(|_, _| gpui_kit::Empty)
+            .update(cx, |_, window, cx| {
+                let page = cx.new(|cx| LinkDownload::new(data, window, cx));
+                page.update(cx, |this, cx| {
+                    let url = "https://example.test/article";
+                    this.queue.active = Some(Active {
+                        id: usize::MAX,
+                        page_only: false,
+                        cancel: Default::default(),
+                        browser_fallback: Default::default(),
+                    });
+                    let link = || browser_bridge::Capture::WebLink { url: url.into() };
+                    assert!(this.queue.tasks.is_empty());
+                    assert_eq!(this.accept_browser_capture(link(), cx), 202);
+                    let toast = this.data.read(cx).toast.as_ref().unwrap();
+                    assert_eq!(
+                        toast.message.as_ref(),
+                        tr("Browser link added to Web Notes")
+                    );
+                    assert!(!toast.is_error);
+                    assert_eq!(this.queue.next_id, 1);
+                    assert!(matches!(this.queue.tasks[0].status, Status::Queued));
+                    this.data.update(cx, |data, cx| data.dismiss_toast(cx));
+                    assert_eq!(this.accept_browser_capture(link(), cx), 409);
+                    assert!(this.data.read(cx).toast.is_none());
+                    this.queue.task_mut(0).unwrap().status = Status::NeedsBrowser;
+                    assert_eq!(this.accept_browser_capture(link(), cx), 202);
+                    assert_eq!(this.queue.tasks.len(), 1);
+                    assert!(matches!(this.queue.tasks[0].status, Status::Queued));
+                    this.data.update(cx, |data, cx| data.dismiss_toast(cx));
+                    assert_eq!(
+                        this.accept_browser_capture(
+                            browser_bridge::Capture::Media { url: url.into() },
+                            cx
+                        ),
+                        202
+                    );
+                    assert!(this.data.read(cx).toast.is_some());
+                    assert!(!this.queue.tasks[1].web);
+                    assert!(!this.queue.tasks[1].allow_browser_fallback);
+                    assert!(this.queue.tasks[1].cookie.is_none());
+                    this.queue.cancel(0);
+                    this.advance(cx);
+                    let original = this.queue.task_mut(0).unwrap();
+                    original.status = Status::Completed;
+                    original.document = Some("original-note".into());
+                    assert_eq!(this.accept_browser_capture(link(), cx), 202);
+                    assert_eq!(
+                        this.queue.tasks[0].document.as_deref(),
+                        Some("original-note")
+                    );
+                    assert!(this.queue.tasks[2].document.is_none());
+                });
+            })
+            .unwrap();
+    }
 
     #[test]
     fn browser_fallback_runs_once_only_for_authorized_auth_failures() {
@@ -1207,11 +1780,13 @@ mod tests {
                 data.update(cx, |data, cx| data.return_from_meeting(cx));
                 assert_eq!(data.read(cx).section, Section::Downloads);
                 assert!(data.read(cx).meeting_focus.is_none());
-                assert!(data.read(cx).return_to.is_none());
 
                 data.update(cx, |data, cx| {
                     data.navigate(Section::Ask, cx);
                     data.open_meeting_from_ask(meeting, MeetingTab::Summary, None, cx);
+                    data.navigate(Section::LiveTranscription, cx);
+                    data.go_back(Section::Meetings, cx);
+                    assert_eq!(data.meeting_focus.as_ref().unwrap().meeting_id, meeting);
                     data.return_from_meeting(cx);
                 });
                 assert_eq!(data.read(cx).section, Section::Ask);
@@ -1301,6 +1876,12 @@ mod tests {
                     page.input.update(cx, |input, cx| {
                         input.set_value("https://example.test/a\ninvalid", window, cx);
                     });
+                    page.set_web_tab(true, window, cx);
+                    assert_eq!(
+                        page.input.read(cx).value().as_ref(),
+                        "https://example.test/a\ninvalid"
+                    );
+                    page.set_web_tab(false, window, cx);
                     page.add(window, cx);
                     assert!(!window.has_active_dialog(cx));
                     assert_eq!(page.queue.tasks.len(), 1);
@@ -1311,6 +1892,17 @@ mod tests {
                     );
                     assert!(matches!(page.queue.tasks[0].status, Status::Queued));
                     assert_eq!(page.input.read(cx).value().as_ref(), "invalid");
+
+                    page.open_add_dialog(window, cx);
+                    assert!(!page.web_tab);
+                    page.set_web_tab(true, window, cx);
+                    page.input.update(cx, |input, cx| {
+                        input.set_value("https://example.test/a", window, cx);
+                    });
+                    page.add(window, cx);
+                    assert!(page.queue.tasks[1].web);
+                    assert!(page.queue.tasks[1].translation_target.is_none());
+                    assert!(!page.queue.tasks[1].allow_browser_fallback);
                 });
             })
             .unwrap();
@@ -1459,7 +2051,7 @@ impl Drop for LinkDownload {
 
 impl super::Page for LinkDownload {
     fn title(&self, _: &App) -> SharedString {
-        tr("Downloaded Notes").into()
+        tr("Web Notes").into()
     }
 
     fn toolbar(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1533,7 +2125,7 @@ impl Render for LinkDownload {
         tasks.sort_by_key(|task| match task.status {
             Status::Working(..) => (0, None),
             Status::Queued => (1, None),
-            Status::Failed(..) | Status::Interrupted => {
+            Status::Failed(..) | Status::Interrupted | Status::NeedsBrowser => {
                 (2, Some(std::cmp::Reverse(task.updated_at)))
             }
             Status::Cancelled | Status::Completed => (3, Some(std::cmp::Reverse(task.updated_at))),
@@ -1573,9 +2165,7 @@ impl Render for LinkDownload {
                                     .small()
                                     .label(tr("Clear finished"))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.queue.tasks.retain(|task| !task.status.finished());
-                                        this.save_history();
-                                        cx.notify();
+                                        this.remove_tasks(|task| task.status.finished(), cx);
                                     })),
                             ),
                     )

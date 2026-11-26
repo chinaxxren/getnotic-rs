@@ -36,6 +36,7 @@ pub enum RealtimeEvent {
     ServerMeeting(String),
     Error(String),
     Warning(String),
+    SlowConnection(bool),
 }
 
 /// Shared transport latency: first sent audio to result callback, not UI paint time.
@@ -72,6 +73,7 @@ impl RealtimeTranscriber {
     pub fn start(
         config: GetNoticConfig,
         meeting_id: u64,
+        monitor_connection: bool,
         events: impl Fn(RealtimeEvent) + Send + Sync + 'static,
     ) -> Result<Self> {
         // Keep a few seconds of audio during short network/WebSocket stalls;
@@ -91,6 +93,7 @@ impl RealtimeTranscriber {
                     let result = run(
                         config,
                         meeting_id,
+                        monitor_connection,
                         rx,
                         control_rx,
                         events.clone(),
@@ -156,6 +159,7 @@ impl Drop for RealtimeTranscriber {
 fn run(
     config: GetNoticConfig,
     meeting_id: u64,
+    monitor_connection: bool,
     rx: Receiver<AudioInput>,
     control: Receiver<Control>,
     events: Arc<dyn Fn(RealtimeEvent) + Send + Sync>,
@@ -171,6 +175,7 @@ fn run(
     session.set_write_timeout(std::time::Duration::from_secs(5))?;
     let mut chunker = PcmChunker::new();
     let mut paused = false;
+    let mut slow = false;
     if let (_, Some(uuid), _, _) = drain_events(&mut session, &events)? {
         session_config.session_uuid = Some(uuid);
     }
@@ -282,6 +287,13 @@ fn run(
         let (_, uuid, _, _) = drain_events(&mut session, &events)?;
         if let Some(uuid) = uuid {
             session_config.session_uuid = Some(uuid);
+        }
+        if monitor_connection {
+            let current = session.probe_connection()?;
+            if current != slow {
+                slow = current;
+                events(RealtimeEvent::SlowConnection(slow));
+            }
         }
         match rx.recv_timeout(std::time::Duration::from_millis(50)) {
             // Microphones usually capture at 44.1 or 48 kHz; the server expects

@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>GetNotic</title>
+<style>
+  body { min-width: 245px; margin: 12px; font: 13px system-ui; }
+  .actions { display: grid; gap: 6px; }
+  button { font: inherit; padding: 5px; }
+  p { margin: 8px 0; overflow-wrap: anywhere; }
+</style>
+<div class="actions">
+  <button id="capture">Capture web page</button>
+  <button id="media">Download audio / video</button>
+</div>
+<p id="status" role="status"></p>
+<script src="capture.js"></script>
+</html>

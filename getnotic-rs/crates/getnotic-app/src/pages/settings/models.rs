@@ -43,12 +43,6 @@ fn local_text_model_choices(settings: &Settings, translation: bool) -> Vec<Model
             }
         })
         .map(|model| (model.id, model.display_name, model.size_bytes))
-        .chain(
-            getnotic_ai::nllb_models::MODELS
-                .iter()
-                .filter(|_| translation)
-                .map(|model| (model.id, model.display_name, model.size_bytes())),
-        )
         .map(|(id, name, bytes)| {
             (
                 SharedString::from(format!("{} · {}", name, size_label(bytes))),
@@ -116,6 +110,7 @@ fn configured_speech_label(settings: &Settings) -> String {
 
 pub(crate) fn set_local_speech_model(settings: &mut Settings, model: &str) {
     settings.apple_live_transcription = false;
+    settings.r2t2_live_transcription = false;
     if let TranscriptionProviderConfig::Remote { .. } = settings.transcription_config.default {
         settings.remote_transcription_config = Some(settings.transcription_config.default.clone());
     }
@@ -161,40 +156,32 @@ fn remote_speech_config(settings: &Settings) -> TranscriptionProviderConfig {
         })
 }
 
-fn is_groq(config: &TranscriptionProviderConfig) -> bool {
-    matches!(
-        config,
-        TranscriptionProviderConfig::Remote {
-            provider: RemoteTranscriptionProvider::GroqLive,
-            ..
+const LIVE_PROVIDERS: [RemoteTranscriptionProvider; 2] = [
+    RemoteTranscriptionProvider::DeepgramLive,
+    RemoteTranscriptionProvider::GroqLive,
+];
+
+fn live_provider(config: &TranscriptionProviderConfig) -> RemoteTranscriptionProvider {
+    match config {
+        TranscriptionProviderConfig::Remote { provider, .. }
+            if LIVE_PROVIDERS.contains(provider) =>
+        {
+            *provider
         }
-    )
+        _ => RemoteTranscriptionProvider::DeepgramLive,
+    }
 }
 
 fn transcription_config_url(config: &TranscriptionProviderConfig) -> &str {
     match config {
-        TranscriptionProviderConfig::Remote {
-            provider:
-                RemoteTranscriptionProvider::Deepgram
-                | RemoteTranscriptionProvider::DeepgramLive
-                | RemoteTranscriptionProvider::GroqLive,
-            base_url,
-            ..
-        } => base_url,
+        TranscriptionProviderConfig::Remote { base_url, .. } => base_url,
         _ => "https://api.deepgram.com",
     }
 }
 
 fn transcription_config_model(config: &TranscriptionProviderConfig) -> &str {
     match config {
-        TranscriptionProviderConfig::Remote {
-            provider:
-                RemoteTranscriptionProvider::Deepgram
-                | RemoteTranscriptionProvider::DeepgramLive
-                | RemoteTranscriptionProvider::GroqLive,
-            model,
-            ..
-        } => model,
+        TranscriptionProviderConfig::Remote { model, .. } => model,
         _ => "nova-3",
     }
 }
@@ -203,11 +190,9 @@ fn transcription_config_model(config: &TranscriptionProviderConfig) -> &str {
 pub fn model_name(id: &str) -> String {
     match id {
         getnotic_engine::APPLE_SPEECH => return "Apple Speech".into(),
+        getnotic_engine::r2t2::local::ID => return "Confucius4-R2T2 · llama.cpp".into(),
         getnotic_engine::APPLE_TRANSLATION => return "Apple Translation".into(),
         _ => {}
-    }
-    if let Some(model) = getnotic_ai::nllb_models::entry(id) {
-        return model.display_name.to_string();
     }
     if let Some(entry) = getnotic_ai::catalog::entry(id) {
         return entry.display_name.to_string();
@@ -223,8 +208,8 @@ pub fn model_name(id: &str) -> String {
 /// Download size of a model id from its catalog. The llama.cpp runtime is
 /// includes the optional CUDA libraries until system reuse is established.
 pub fn model_bytes(id: &str, settings: &Settings) -> u64 {
-    if let Some(model) = getnotic_ai::nllb_models::entry(id) {
-        return model.size_bytes();
+    if id == getnotic_engine::r2t2::local::ID {
+        return getnotic_engine::r2t2::local::size_bytes();
     }
     if let Some(entry) = getnotic_ai::catalog::entry(id) {
         return entry.size_bytes;
@@ -243,6 +228,9 @@ pub fn models_in_use(settings: &Settings) -> Vec<String> {
         .into_iter()
         .collect::<Vec<_>>();
     ids.extend(getnotic_speech::models::supporting_ids(true));
+    if settings.r2t2_live_transcription && !is_remote_speech(settings) {
+        ids.push(getnotic_engine::r2t2::local::ID.into());
+    }
     let built_in = settings.summarizer_backend == SummarizerBackend::BuiltIn;
     if built_in {
         ids.push(settings.built_in_model_id.clone());
@@ -250,7 +238,10 @@ pub fn models_in_use(settings: &Settings) -> Vec<String> {
     if settings.semantic_search_enabled {
         ids.push(getnotic_ai::catalog::EMBEDDING_MODEL_ID.to_string());
     }
-    if built_in || settings.semantic_search_enabled {
+    if built_in
+        || settings.semantic_search_enabled
+        || (settings.r2t2_live_transcription && !is_remote_speech(settings))
+    {
         ids.push(RUNTIME_ID.to_string());
     }
     for id in getnotic_engine::local_translation_requirements(settings) {
@@ -273,8 +264,8 @@ pub fn unused_models(settings: &Settings, installed: &[String]) -> Vec<String> {
 
 /// What a downloaded model is for, for the storage list.
 fn model_purpose(id: &str) -> &'static str {
-    if getnotic_ai::nllb_models::entry(id).is_some() {
-        return getnotic_i18n::tr("Translation model");
+    if id == getnotic_engine::r2t2::local::ID {
+        return getnotic_i18n::tr("Live transcription model");
     }
     if id == RUNTIME_ID {
         return getnotic_i18n::tr("Runs Think and search models");
@@ -361,7 +352,7 @@ pub struct ModelsState {
     transcription_url: Entity<InputState>,
     transcription_model: Entity<InputState>,
     transcription_key: Entity<InputState>,
-    transcription_groq: bool,
+    transcription_provider: RemoteTranscriptionProvider,
     saved: Option<SharedString>,
 }
 
@@ -429,7 +420,7 @@ impl ModelsState {
                     .placeholder(crate::i18n::placeholder("API key", window, cx))
                     .masked(true)
             }),
-            transcription_groq: is_groq(&config),
+            transcription_provider: live_provider(&config),
             saved: None,
         }
     }
@@ -468,7 +459,7 @@ impl ModelsState {
         let old_speech = remote_speech_config(old);
         let new_speech = remote_speech_config(new);
         if old_speech != new_speech {
-            self.transcription_groq = is_groq(&new_speech);
+            self.transcription_provider = live_provider(&new_speech);
         }
         if old.summarizer_backend != new.summarizer_backend
             && new.summarizer_backend != SummarizerBackend::BuiltIn
@@ -677,7 +668,9 @@ impl SettingsPage {
             ),
         );
         if !speech_remote {
-            if settings.apple_live_transcription {
+            if settings.r2t2_live_transcription {
+                speech_needs = vec![getnotic_engine::r2t2::local::ID.into(), RUNTIME_ID.into()];
+            } else if settings.apple_live_transcription {
                 speech_needs = vec![getnotic_engine::apple_speech_asset(&settings)];
             }
             roles = roles.row(
@@ -685,7 +678,9 @@ impl SettingsPage {
                 self.role_row(
                     RoleRow {
                         id: "settings.transcriptionModel",
-                        model: if settings.apple_live_transcription {
+                        model: if settings.r2t2_live_transcription {
+                            model_name(getnotic_engine::r2t2::local::ID)
+                        } else if settings.apple_live_transcription {
                             model_name(getnotic_engine::APPLE_SPEECH)
                         } else {
                             configured_speech_label(&settings)
@@ -717,10 +712,10 @@ impl SettingsPage {
                 .child(div().px(px(14.)).pt(px(12.)).child(settings_row::help(
                     if settings.translation_model_id == getnotic_engine::APPLE_TRANSLATION {
                         getnotic_i18n::tr("Uses language packs managed by macOS.")
-                    } else if getnotic_ai::nllb_models::entry(&settings.translation_model_id).is_some() {
-                        getnotic_i18n::tr("NLLB translates sentences locally on CPU. CC-BY-NC-4.0: non-commercial use only. Glossary and conversation context are not used.")
                     } else {
-                        getnotic_i18n::tr("Runs locally with its own model, independently of summaries.")
+                        getnotic_i18n::tr(
+                            "Runs locally with its own model, independently of summaries.",
+                        )
                     },
                     cx,
                 )))
@@ -1232,12 +1227,31 @@ impl SettingsPage {
                                 size_label(m.archive.size)
                             )),
                             !settings.apple_live_transcription
+                                && !settings.r2t2_live_transcription
                                 && configured_speech_model(&settings).as_deref() == Some(id),
                             Box::new(move |s: &mut Settings| set_local_speech_model(s, id))
                                 as Box<dyn Fn(&mut Settings)>,
                         )
                     })
                     .collect();
+                if getnotic_engine::r2t2::local::available() {
+                    let id = getnotic_engine::r2t2::local::ID;
+                    items.push((
+                        format!(
+                            "{} · {}",
+                            model_name(id),
+                            size_label(model_bytes(id, &settings))
+                        )
+                        .into(),
+                        settings.r2t2_live_transcription,
+                        Box::new(|s| {
+                            let model = configured_speech_model(s)
+                                .unwrap_or_else(|| s.transcription_model.clone());
+                            set_local_speech_model(s, &model);
+                            s.r2t2_live_transcription = true;
+                        }),
+                    ));
+                }
                 if getnotic_engine::apple_language_available(true) {
                     items.push((
                         model_name(getnotic_engine::APPLE_SPEECH).into(),
@@ -1458,7 +1472,7 @@ impl SettingsPage {
         };
         let mut form = v_flex().w_full().gap(px(14.)).child(tabs);
         let speech_page = page.clone();
-        let groq = self.models.transcription_groq;
+        let provider = self.models.transcription_provider;
         let transcription = Section::new(getnotic_i18n::tr("Live transcription model")).row(
             "settings.remoteTranscription",
             settings_row::content_row(
@@ -1468,21 +1482,24 @@ impl SettingsPage {
                     .child(settings_row::segmented(
                         "settings-live-provider",
                         &["Deepgram", "Groq"],
-                        usize::from(groq),
+                        LIVE_PROVIDERS
+                            .iter()
+                            .position(|&item| item == provider)
+                            .unwrap_or_default(),
                         move |index, window, cx| {
                             speech_page.update(cx, |page, cx| {
-                                let groq = index == 1;
-                                if page.models.transcription_groq == groq {
+                                let provider = LIVE_PROVIDERS[index];
+                                if page.models.transcription_provider == provider {
                                     return;
                                 }
-                                page.models.transcription_groq = groq;
+                                page.models.transcription_provider = provider;
                                 let config = remote_speech_config(&page.data.read(cx).settings);
-                                let (url, model) = if is_groq(&config) == groq {
+                                let (url, model) = if live_provider(&config) == provider {
                                     (
                                         transcription_config_url(&config),
                                         transcription_config_model(&config),
                                     )
-                                } else if groq {
+                                } else if provider == RemoteTranscriptionProvider::GroqLive {
                                     (
                                         getnotic_engine::groq::BASE_URL,
                                         getnotic_engine::groq::MODEL,
@@ -1550,20 +1567,15 @@ impl SettingsPage {
                                             transcription_url.read(cx).value().trim().to_string();
                                         let model =
                                             transcription_model.read(cx).value().trim().to_string();
-                                        let (provider, validation) = if groq {
-                                            (
-                                                RemoteTranscriptionProvider::GroqLive,
+                                        let validation = match provider {
+                                            RemoteTranscriptionProvider::GroqLive => {
                                                 getnotic_engine::groq::validate_settings(
                                                     &base_url, &model,
-                                                ),
-                                            )
-                                        } else {
-                                            (
-                                                RemoteTranscriptionProvider::DeepgramLive,
-                                                getnotic_engine::deepgram::validate_settings(
-                                                    &base_url, &model,
-                                                ),
-                                            )
+                                                )
+                                            }
+                                            _ => getnotic_engine::deepgram::validate_settings(
+                                                &base_url, &model,
+                                            ),
                                         };
                                         if let Err(error) = validation {
                                             key_data.update(cx, |data, cx| {
@@ -1957,7 +1969,6 @@ mod tests {
         let options = local_text_model_choices(&settings, true);
         let ids = getnotic_ai::catalog::translation_entries()
             .map(|m| m.id)
-            .chain(getnotic_ai::nllb_models::MODELS.iter().map(|m| m.id))
             .chain(
                 getnotic_engine::apple_language_available(false)
                     .then_some(getnotic_engine::APPLE_TRANSLATION),
@@ -1971,24 +1982,12 @@ mod tests {
             changed.translation_model_id = id.into();
             assert_eq!(settings, changed);
         }
-        assert!(
-            !local_text_model_choices(&settings, false)
-                .iter()
-                .any(|(label, _, _)| label.contains("NLLB"))
-        );
     }
 
     #[test]
     fn system_language_packs_cannot_be_removed_from_model_storage() {
         let installed = ["apple-speech:en".into(), "apple-translation:en:zh".into()];
         assert!(unused_models(&Settings::default(), &installed).is_empty());
-    }
-
-    #[test]
-    fn nllb_supports_every_language_offered_by_the_live_picker() {
-        for (code, _) in crate::i18n::CONTENT_LANGUAGES {
-            assert!(getnotic_ai::nllb::language_code(code).is_some(), "{code}");
-        }
     }
 
     #[test]

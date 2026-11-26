@@ -21,6 +21,7 @@ uuid.workspace = true
 log.workspace = true
 parking_lot.workspace = true
 ureq.workspace = true
+base64 = "0.22"
 reqwest.workspace = true
 aliyun-oss.workspace = true
 tokio.workspace = true
@@ -28,7 +29,6 @@ sha2.workspace = true
 hex.workspace = true
 regex.workspace = true
 libloading = "0.8.9"
-ct2rs-sys = { version = "=0.11.2", default-features = false, features = ["ruy"] }
 tokenizers = { version = "=0.23.2", default-features = false, features = ["onig"] }
 unicode-normalization.workspace = true
 # Look-around in the spoken-undertaking patterns (`SpokenUndertaking.swift`).

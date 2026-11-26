@@ -5,8 +5,8 @@
 
 mod ask;
 pub mod deepgram;
-pub mod groq;
 pub mod events;
+pub mod groq;
 mod indexing;
 pub mod library_ops;
 pub mod link_download;
@@ -15,6 +15,7 @@ mod local_realtime;
 mod local_translation;
 mod models;
 mod pipeline;
+pub mod r2t2;
 mod realtime;
 mod recording;
 mod retention;

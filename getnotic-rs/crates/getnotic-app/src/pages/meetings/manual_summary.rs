@@ -74,7 +74,8 @@ fn fetch_icon(url: &str) -> Result<Arc<RenderImage>, String> {
     let bytes = if let Some(bytes) = icon_cache().get(&url) {
         bytes
     } else {
-        let bytes = ureq::get(&url)
+        let bytes = getnotic_ai::network::default_agent()
+            .get(&url)
             .call()
             .map_err(|err| format!("download template icon: {err}"))?
             .into_body()

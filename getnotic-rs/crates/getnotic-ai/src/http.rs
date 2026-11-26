@@ -12,6 +12,7 @@ use crate::error::AiError;
 /// environment; remote ones honour it. Status codes are returned, not raised.
 pub(crate) fn agent(base_url: &str, timeout: Duration) -> ureq::Agent {
     let mut builder = ureq::Agent::config_builder()
+        .middleware(crate::network::observe)
         .http_status_as_error(false)
         .max_redirects(0)
         .user_agent(concat!("GetNotic/", env!("CARGO_PKG_VERSION")))

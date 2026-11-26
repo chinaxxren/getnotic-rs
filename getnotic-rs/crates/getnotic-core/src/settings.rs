@@ -14,6 +14,8 @@ pub enum RemoteTranscriptionProvider {
     Deepgram,
     DeepgramLive,
     GroqLive,
+    // Read old settings so the retired provider can be removed on load.
+    R2t2Live,
     #[serde(alias = "Groq")]
     Generic,
 }
@@ -120,6 +122,7 @@ pub struct Settings {
     pub transcription_language: String,
     /// Use Apple Speech for the local live socket while retaining the file transcription model.
     pub apple_live_transcription: bool,
+    pub r2t2_live_transcription: bool,
     /// Live transcription page: translate as you speak (翻译 switch).
     pub live_translation: bool,
     /// Live transcription language pair (🇨🇳 → 🇺🇸 is "zh" → "en").
@@ -205,6 +208,7 @@ impl Default for Settings {
             transcription_model: "qwen3-asr-0.6b".into(),
             transcription_language: "auto".into(),
             apple_live_transcription: false,
+            r2t2_live_transcription: false,
             live_translation: true,
             live_source_language: "zh".into(),
             live_target_language: "en".into(),
@@ -270,7 +274,41 @@ impl Settings {
         if settings.window_size == Some([1024, 680]) {
             settings.window_size = None;
         }
-        if had_removed_settings && let Err(error) = settings.save(path) {
+        // NLLB was removed from the desktop app. Reset an old selection to
+        // the current local translation model instead of showing a retired id.
+        let retired_translation = settings.translation_model_id.starts_with("nllb-");
+        if retired_translation {
+            settings.translation_model_id = Self::default().translation_model_id;
+        }
+        let retired = |config: &TranscriptionProviderConfig| {
+            matches!(
+                config,
+                TranscriptionProviderConfig::Remote {
+                    provider: RemoteTranscriptionProvider::R2t2Live,
+                    ..
+                }
+            )
+        };
+        let retired_active = retired(&settings.transcription_config.default);
+        let retired_saved = settings
+            .remote_transcription_config
+            .as_ref()
+            .is_some_and(retired);
+        if retired_active {
+            settings.transcription_config.default = TranscriptionProviderConfig::Local {
+                model: settings.transcription_model.clone(),
+                use_gpu: true,
+            };
+            if settings.model_source == ModelSource::Remote {
+                settings.model_source = ModelSource::Local;
+            }
+        }
+        if retired_saved {
+            settings.remote_transcription_config = None;
+        }
+        if (had_removed_settings || retired_translation || retired_active || retired_saved)
+            && let Err(error) = settings.save(path)
+        {
             log::warn!("settings.json: could not remove obsolete settings: {error}");
         }
         settings
@@ -642,6 +680,24 @@ mod tests {
     }
 
     #[test]
+    fn removed_nllb_translation_selection_falls_back_to_the_default_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, r#"{"translationModelId":"nllb-200-600m-int8"}"#).unwrap();
+        let settings = Settings::load(&path);
+        assert_eq!(
+            settings.translation_model_id,
+            Settings::default().translation_model_id
+        );
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            saved["translationModelId"],
+            Settings::default().translation_model_id
+        );
+    }
+
+    #[test]
     fn old_groq_settings_do_not_enable_deepgram_live() {
         let settings: Settings = serde_json::from_str(r#"{"modelSource":"remote","autoSummarize":false,"transcriptionConfig":{"default":{"provider":"remote","service":"Groq","model":"whisper-large-v3","base_url":"https://api.groq.com/openai/v1"}}}"#).unwrap();
         assert!(!settings.auto_summarize);
@@ -743,6 +799,40 @@ mod tests {
         let settings = Settings::load(&path);
         assert_eq!(settings.retention_days, 14);
         assert_eq!(settings.day_digest_hour, 9);
+    }
+
+    #[test]
+    fn retired_r2t2_server_returns_to_the_saved_local_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let remote = TranscriptionProviderConfig::Remote {
+            provider: RemoteTranscriptionProvider::R2t2Live,
+            model: "Confucius4-R2T2".into(),
+            base_url: "ws://127.0.0.1:8272/asr_stream_api_v1".into(),
+        };
+        let settings = Settings {
+            model_source: ModelSource::Remote,
+            transcription_model: "sensevoice".into(),
+            transcription_config: TranscriptionConfig {
+                default: remote.clone(),
+            },
+            remote_transcription_config: Some(remote),
+            r2t2_live_transcription: true,
+            ..Settings::default()
+        };
+        settings.save(&path).unwrap();
+        let loaded = Settings::load(&path);
+        assert_eq!(loaded.model_source, ModelSource::Local);
+        assert_eq!(
+            loaded.transcription_config.default,
+            TranscriptionProviderConfig::Local {
+                model: "sensevoice".into(),
+                use_gpu: true,
+            }
+        );
+        assert!(loaded.r2t2_live_transcription);
+        assert_eq!(loaded.remote_transcription_config, None);
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("R2t2Live"));
     }
 
     #[test]

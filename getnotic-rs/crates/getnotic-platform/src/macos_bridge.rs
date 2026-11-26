@@ -33,6 +33,7 @@ unsafe extern "C" {
     fn getnotic_macos_recording_panel(visible: bool);
     fn getnotic_macos_recording_panel_toggle();
     fn getnotic_macos_network_status() -> i32;
+    fn getnotic_macos_network_path(revision: *mut u64) -> i32;
     fn getnotic_macos_menu_bar_set_items(json: *const std::ffi::c_char);
     fn getnotic_macos_menu_bar_set_callback(
         callback: Option<extern "C" fn(*const std::ffi::c_char)>,
@@ -179,4 +180,10 @@ pub(crate) fn network_status() -> Option<bool> {
         0 => Some(false),
         _ => None,
     }
+}
+
+pub(crate) fn network_path() -> (Option<bool>, u64) {
+    let mut revision = 0;
+    let status = unsafe { getnotic_macos_network_path(&mut revision) };
+    ((status >= 0).then_some(status == 1), revision)
 }

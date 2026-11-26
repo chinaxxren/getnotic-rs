@@ -4,9 +4,13 @@
 //! library.
 
 use anyhow::{Context as _, Result};
+use getnotic_ai::getnotic_auth;
+use parking_lot::Mutex;
 
 const SERVICE: &str = "com.getnotic.GetNotic";
 const OPENAI_COMPATIBLE: &str = "openai-compatible-api-key";
+static GETNOTIC_LOGIN: Mutex<()> = Mutex::new(());
+static GETNOTIC_REFRESH: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProviderSecret {
@@ -83,7 +87,7 @@ fn getnotic_token_file() -> std::path::PathBuf {
         .join("getnotic-token")
 }
 
-fn entry(account: &str) -> Result<keyring::Entry> {
+pub(crate) fn entry(account: &str) -> Result<keyring::Entry> {
     keyring::Entry::new(SERVICE, account).context("the system credential store is not available")
 }
 
@@ -105,6 +109,7 @@ fn getnotic_user_id_file() -> std::path::PathBuf {
 /// Saves the QR login: the bearer token and the account's user id, which the
 /// transcription WebSocket sends with it. A blank value removes both.
 pub fn save_getnotic_login(token: &str, user_id: &str) -> Result<()> {
+    let _login = GETNOTIC_LOGIN.lock();
     if token.trim().is_empty() || user_id.trim().is_empty() {
         remove_private(&getnotic_token_file(), "the GetNotic token")?;
         return remove_private(&getnotic_user_id_file(), "the GetNotic user id");
@@ -121,18 +126,48 @@ pub fn getnotic_user_id() -> Option<String> {
     read_private(&getnotic_user_id_file())
 }
 
+/// Run on a background thread before opening an official transcription session.
+pub fn refresh_getnotic_login() -> Option<(String, String)> {
+    let _refresh = GETNOTIC_REFRESH.lock();
+    let (token, user_id) = {
+        let _login = GETNOTIC_LOGIN.lock();
+        getnotic_token().zip(getnotic_user_id())?
+    };
+    if !getnotic_auth::has_expiry(&token) {
+        return Some((token, user_id));
+    }
+    let config = getnotic_core::config::Config::global();
+    let refreshed = getnotic_auth::refresh_token(&config.base_url(), &token);
+    let _login = GETNOTIC_LOGIN.lock();
+    let current = getnotic_token().zip(getnotic_user_id())?;
+    // Sign-in or sign-out may have changed the credentials while the request ran.
+    if current.0 != token || current.1 != user_id {
+        return Some(current);
+    }
+    match refreshed.and_then(|new_token| {
+        write_private(&getnotic_token_file(), &new_token, "the GetNotic token")?;
+        Ok(new_token)
+    }) {
+        Ok(new_token) => Some((new_token, user_id)),
+        Err(err) => {
+            log::debug!("GetNotic token refresh unavailable: {err}");
+            Some(current)
+        }
+    }
+}
+
 fn write_private(path: &std::path::Path, value: &str, what: &str) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).context("creating the GetNotic data directory")?;
-    }
-    let temp = path.with_extension("tmp");
-    std::fs::write(&temp, value.trim()).with_context(|| format!("saving {what}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600))?;
-    }
-    std::fs::rename(&temp, path).with_context(|| format!("installing {what}"))
+    use std::io::Write as _;
+    let parent = path.parent().context("missing GetNotic data directory")?;
+    std::fs::create_dir_all(parent).context("creating the GetNotic data directory")?;
+    let mut temp =
+        tempfile::NamedTempFile::new_in(parent).with_context(|| format!("saving {what}"))?;
+    temp.write_all(value.trim().as_bytes())
+        .with_context(|| format!("saving {what}"))?;
+    temp.persist(path)
+        .map_err(|err| err.error)
+        .with_context(|| format!("installing {what}"))?;
+    Ok(())
 }
 
 fn remove_private(path: &std::path::Path, what: &str) -> Result<()> {

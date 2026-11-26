@@ -212,6 +212,7 @@ fn installed(dest: &Path, size: u64, sha256: &str) -> bool {
 
 fn download_agent(options: &Options) -> ureq::Agent {
     let config = ureq::Agent::config_builder()
+        .middleware(crate::network::observe)
         .https_only(!options.allow_loopback_http)
         .http_status_as_error(false)
         .max_redirects(10)

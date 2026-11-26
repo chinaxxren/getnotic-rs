@@ -9,7 +9,21 @@ pub mod meetings;
 pub mod settings;
 pub mod wiki;
 
+use gpui_kit::component::button::Button;
 use gpui_kit::{AnyElement, App, Context, Render, SharedString, Window};
+
+pub(crate) fn back_button(id: &'static str, color: gpui_kit::Hsla) -> Button {
+    let label = getnotic_i18n::tr("Back");
+    Button::new(id)
+        .outline()
+        .icon(crate::ui::icon(
+            crate::ui::Ico::ArrowLeft,
+            gpui_kit::px(16.),
+            color,
+        ))
+        .tooltip(label)
+        .label(label)
+}
 
 pub trait Page: Render + Sized {
     /// Title shown at the left of the toolbar.

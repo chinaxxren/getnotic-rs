@@ -130,11 +130,19 @@ pub struct LivePreview {
     pub server_meeting_id: Option<String>,
     /// "Preparing the transcription model…", "Retrying live preview… (1/3)".
     pub status: Option<String>,
+    pub slow_connection: bool,
     /// Where the preview starts, in seconds from the start of the recording.
     pub start: Option<f64>,
     /// A chunk is being transcribed.
     pub working: bool,
     pub lines: Vec<LiveLine>,
+}
+
+impl LivePreview {
+    pub fn network_notice(&self) -> Option<&'static str> {
+        self.slow_connection
+            .then(|| getnotic_i18n::tr("Transcription connection is slow. Recording continues."))
+    }
 }
 
 #[derive(Clone, Debug)]

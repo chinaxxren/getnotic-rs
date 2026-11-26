@@ -154,6 +154,7 @@ impl Updater {
     pub fn check(&self) -> Result<Check, UpdateError> {
         let agent = ureq::Agent::new_with_config(
             ureq::Agent::config_builder()
+                .middleware(getnotic_ai::network::observe)
                 .https_only(!self.allow_loopback_http)
                 .http_status_as_error(false)
                 // GitHub redirects twice to its download host; a dry-run

@@ -105,23 +105,50 @@ pub fn web_document(html: &str, source: &url::Url) -> Option<Document> {
                 return false;
             }
             let mut attrs = attrs.borrow_mut();
-            if name.local.as_ref() == "img"
-                && let Some(lazy) = attrs
+            if name.local.as_ref() == "img" {
+                let lazy_attr = attrs
                     .iter()
                     .find(|a| {
-                        matches!(a.name.local.as_ref(), "data-src" | "data-original")
-                            && !a.value.trim().is_empty()
+                        matches!(
+                            a.name.local.as_ref(),
+                            "data-src" | "data-original" | "data-lazy-src"
+                        ) && !a.value.trim().is_empty()
                     })
-                    .cloned()
-            {
-                if let Some(src) = attrs.iter_mut().find(|a| a.name.local.as_ref() == "src") {
-                    if src.value.trim().is_empty() || src.value.starts_with("data:") {
-                        src.value = lazy.value;
+                    .cloned();
+                let lazy = lazy_attr.as_ref().map(|a| a.value.to_string()).or_else(|| {
+                    attrs
+                        .iter()
+                        .find(|a| matches!(a.name.local.as_ref(), "srcset" | "data-srcset"))
+                        .and_then(|a| {
+                            a.value
+                                .split(',')
+                                .filter_map(|candidate| {
+                                    let mut parts = candidate.split_whitespace();
+                                    let url = parts.next()?.trim();
+                                    if url.is_empty() {
+                                        return None;
+                                    }
+                                    let width = parts
+                                        .next()
+                                        .and_then(|descriptor| descriptor.strip_suffix('w'))
+                                        .and_then(|width| width.parse::<u32>().ok())
+                                        .unwrap_or_default();
+                                    Some((width, url))
+                                })
+                                .max_by_key(|(width, _)| *width)
+                                .map(|(_, url)| url.to_owned())
+                        })
+                });
+                if let Some(lazy) = lazy {
+                    if let Some(src) = attrs.iter_mut().find(|a| a.name.local.as_ref() == "src") {
+                        if src.value.trim().is_empty() || src.value.starts_with("data:") {
+                            src.value = lazy.into();
+                        }
+                    } else if let Some(mut src) = lazy_attr {
+                        src.name.local = html5ever::local_name!("src");
+                        src.value = lazy.into();
+                        attrs.push(src);
                     }
-                } else {
-                    let mut src = lazy;
-                    src.name.local = html5ever::local_name!("src");
-                    attrs.push(src);
                 }
             }
             attrs.retain_mut(|a| match a.name.local.as_ref() {
@@ -2072,6 +2099,19 @@ mod tests {
                 "https://pbs.twimg.com/media/fixture?format=jpg&name=large",
             ]
         );
+    }
+
+    #[test]
+    fn web_capture_uses_lazy_srcset_when_image_src_is_a_placeholder() {
+        let base = url::Url::parse("https://example.test/story").unwrap();
+        let doc = super::web_document(
+            r#"<article><p>Original text</p>
+                <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP" data-srcset="/small.jpg 480w, /large.jpg 1280w" alt="Photo">
+            </article>"#,
+            &base,
+        )
+        .unwrap();
+        assert_eq!(doc.asset_sources(), ["https://example.test/large.jpg"]);
     }
 
     #[test]

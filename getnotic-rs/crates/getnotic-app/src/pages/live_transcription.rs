@@ -523,14 +523,16 @@ impl LiveTranscriptionPage {
                     })
                     .when(recording_active, |this| this.opacity(0.5))
                     .child(source_menu)
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .font_family(mono)
-                            .text_color(e.muted)
-                            .child("→"),
-                    )
-                    .child(target_menu),
+                    .when(translation, |this| {
+                        this.child(
+                            div()
+                                .text_size(px(12.))
+                                .font_family(mono)
+                                .text_color(e.muted)
+                                .child("→"),
+                        )
+                        .child(target_menu)
+                    }),
             )
             .into_any_element()
     }

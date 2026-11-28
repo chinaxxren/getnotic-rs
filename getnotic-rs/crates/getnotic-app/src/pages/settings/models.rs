@@ -111,6 +111,7 @@ fn configured_speech_label(settings: &Settings) -> String {
 pub(crate) fn set_local_speech_model(settings: &mut Settings, model: &str) {
     settings.apple_live_transcription = false;
     settings.r2t2_live_transcription = false;
+    settings.lfm3_live_transcription = false;
     if let TranscriptionProviderConfig::Remote { .. } = settings.transcription_config.default {
         settings.remote_transcription_config = Some(settings.transcription_config.default.clone());
     }
@@ -191,6 +192,7 @@ pub fn model_name(id: &str) -> String {
     match id {
         getnotic_engine::APPLE_SPEECH => return "Apple Speech".into(),
         getnotic_engine::r2t2::local::ID => return "Confucius4-R2T2 · llama.cpp".into(),
+        getnotic_engine::lfm3::ID => return "LFM3-Audio-2B · llama.cpp".into(),
         getnotic_engine::APPLE_TRANSLATION => return "Apple Translation".into(),
         _ => {}
     }
@@ -210,6 +212,9 @@ pub fn model_name(id: &str) -> String {
 pub fn model_bytes(id: &str, settings: &Settings) -> u64 {
     if id == getnotic_engine::r2t2::local::ID {
         return getnotic_engine::r2t2::local::size_bytes();
+    }
+    if id == getnotic_engine::lfm3::ID {
+        return getnotic_engine::lfm3::size_bytes();
     }
     if let Some(entry) = getnotic_ai::catalog::entry(id) {
         return entry.size_bytes;
@@ -231,6 +236,9 @@ pub fn models_in_use(settings: &Settings) -> Vec<String> {
     if settings.r2t2_live_transcription && !is_remote_speech(settings) {
         ids.push(getnotic_engine::r2t2::local::ID.into());
     }
+    if settings.lfm3_live_transcription && !is_remote_speech(settings) {
+        ids.push(getnotic_engine::lfm3::ID.into());
+    }
     let built_in = settings.summarizer_backend == SummarizerBackend::BuiltIn;
     if built_in {
         ids.push(settings.built_in_model_id.clone());
@@ -240,7 +248,8 @@ pub fn models_in_use(settings: &Settings) -> Vec<String> {
     }
     if built_in
         || settings.semantic_search_enabled
-        || (settings.r2t2_live_transcription && !is_remote_speech(settings))
+        || ((settings.r2t2_live_transcription || settings.lfm3_live_transcription)
+            && !is_remote_speech(settings))
     {
         ids.push(RUNTIME_ID.to_string());
     }
@@ -265,6 +274,9 @@ pub fn unused_models(settings: &Settings, installed: &[String]) -> Vec<String> {
 /// What a downloaded model is for, for the storage list.
 fn model_purpose(id: &str) -> &'static str {
     if id == getnotic_engine::r2t2::local::ID {
+        return getnotic_i18n::tr("Live transcription model");
+    }
+    if id == getnotic_engine::lfm3::ID {
         return getnotic_i18n::tr("Live transcription model");
     }
     if id == RUNTIME_ID {
@@ -668,7 +680,9 @@ impl SettingsPage {
             ),
         );
         if !speech_remote {
-            if settings.r2t2_live_transcription {
+            if settings.lfm3_live_transcription {
+                speech_needs = vec![getnotic_engine::lfm3::ID.into(), RUNTIME_ID.into()];
+            } else if settings.r2t2_live_transcription {
                 speech_needs = vec![getnotic_engine::r2t2::local::ID.into(), RUNTIME_ID.into()];
             } else if settings.apple_live_transcription {
                 speech_needs = vec![getnotic_engine::apple_speech_asset(&settings)];
@@ -678,7 +692,9 @@ impl SettingsPage {
                 self.role_row(
                     RoleRow {
                         id: "settings.transcriptionModel",
-                        model: if settings.r2t2_live_transcription {
+                        model: if settings.lfm3_live_transcription {
+                            model_name(getnotic_engine::lfm3::ID)
+                        } else if settings.r2t2_live_transcription {
                             model_name(getnotic_engine::r2t2::local::ID)
                         } else if settings.apple_live_transcription {
                             model_name(getnotic_engine::APPLE_SPEECH)
@@ -1228,12 +1244,31 @@ impl SettingsPage {
                             )),
                             !settings.apple_live_transcription
                                 && !settings.r2t2_live_transcription
+                                && !settings.lfm3_live_transcription
                                 && configured_speech_model(&settings).as_deref() == Some(id),
                             Box::new(move |s: &mut Settings| set_local_speech_model(s, id))
                                 as Box<dyn Fn(&mut Settings)>,
                         )
                     })
                     .collect();
+                if getnotic_engine::lfm3::available() {
+                    let id = getnotic_engine::lfm3::ID;
+                    items.push((
+                        format!(
+                            "{} · {}",
+                            model_name(id),
+                            size_label(model_bytes(id, &settings))
+                        )
+                        .into(),
+                        settings.lfm3_live_transcription,
+                        Box::new(|s| {
+                            let model = configured_speech_model(s)
+                                .unwrap_or_else(|| s.transcription_model.clone());
+                            set_local_speech_model(s, &model);
+                            s.lfm3_live_transcription = true;
+                        }),
+                    ));
+                }
                 if getnotic_engine::r2t2::local::available() {
                     let id = getnotic_engine::r2t2::local::ID;
                     items.push((

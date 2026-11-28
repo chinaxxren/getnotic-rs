@@ -14,6 +14,7 @@ mod hud;
 mod i18n;
 mod network;
 mod pages;
+mod services;
 mod shell;
 mod state;
 mod theme;

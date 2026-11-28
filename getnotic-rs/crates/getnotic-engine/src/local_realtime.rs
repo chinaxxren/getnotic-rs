@@ -230,8 +230,11 @@ impl LocalServer {
             bail!("Local live transcription requires a local model");
         };
         let r2t2 = settings.r2t2_live_transcription;
+        let lfm3 = settings.lfm3_live_transcription;
         let apple = settings.apple_live_transcription;
-        let model = if r2t2 {
+        let model = if lfm3 {
+            crate::lfm3::ID.into()
+        } else if r2t2 {
             crate::r2t2::local::ID.into()
         } else if apple {
             crate::APPLE_SPEECH.into()
@@ -264,6 +267,8 @@ impl LocalServer {
             journal.transcript.lock().local_asr_model =
                 getnotic_speech::models::find(&settings.transcription_model)
                     .map(|model| model.id.into());
+        } else if lfm3 {
+            journal.transcript.lock().local_asr_model = Some(crate::lfm3::ID.into());
         }
         shared
             .library
@@ -274,6 +279,17 @@ impl LocalServer {
             .enqueue_job(meeting.id, true, settings.auto_summarize, false)?;
         Self::start_prepared(
             Box::new(move || {
+                if lfm3 {
+                    let mut session = crate::lfm3::Session::start(
+                        speech_shared.library.paths(),
+                        &speech_shared.runtime,
+                        speech_language.as_deref(),
+                        &cancel,
+                    )?;
+                    return Ok(Recognizer::Streaming(Box::new(move |samples, flush| {
+                        session.accept(samples, flush, &cancel)
+                    })));
+                }
                 if r2t2 {
                     let mut session = crate::r2t2::local::Session::start(
                         speech_shared.library.paths(),

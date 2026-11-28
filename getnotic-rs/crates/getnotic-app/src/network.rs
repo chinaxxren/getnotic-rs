@@ -9,6 +9,7 @@ use crate::state::AppData;
 pub fn start(data: Entity<AppData>, cx: &mut App) {
     cx.spawn(async move |cx| {
         let mut path = PathNotice::default();
+        let mut last_notice = None;
         loop {
             let snapshot = cx.background_spawn(async { path_snapshot() }).await;
             let notice = path.update(snapshot, Instant::now()).or_else(|| {
@@ -19,12 +20,14 @@ pub fn start(data: Entity<AppData>, cx: &mut App) {
                 })
             });
             cx.update(|cx| {
-                data.update(cx, |data, cx| {
-                    if data.network_notice != notice {
-                        data.network_notice = notice;
-                        cx.notify();
+                if last_notice != notice {
+                    last_notice = notice;
+                    if let Some(notice) = notice {
+                        data.update(cx, |data, cx| {
+                            data.show_message(getnotic_i18n::tr(notice), cx);
+                        });
                     }
-                });
+                }
             });
             smol::Timer::after(Duration::from_secs(1)).await;
         }

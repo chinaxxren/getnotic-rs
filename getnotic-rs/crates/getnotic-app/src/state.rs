@@ -188,7 +188,6 @@ pub struct AppData {
     pub import_post_processing: bool,
     pub background: Vec<BackgroundItem>,
     pub toast: Option<Toast>,
-    pub network_notice: Option<&'static str>,
     pub inference_label: SharedString,
     pub remote_hosts: Vec<SharedString>,
     /// Model downloads by catalog id.
@@ -339,7 +338,6 @@ impl AppData {
             import_post_processing: false,
             background: Vec::new(),
             toast: None,
-            network_notice: None,
             inference_label,
             remote_hosts,
             downloads: HashMap::new(),
@@ -941,7 +939,9 @@ impl AppData {
             && let getnotic_core::settings::TranscriptionProviderConfig::Local { model, .. } =
                 &self.settings.transcription_config.default
             && !self.models.installed.iter().any(|id| {
-                id == if self.settings.r2t2_live_transcription {
+                id == if self.settings.lfm3_live_transcription {
+                    getnotic_engine::lfm3::ID
+                } else if self.settings.r2t2_live_transcription {
                     getnotic_engine::r2t2::local::ID
                 } else {
                     model

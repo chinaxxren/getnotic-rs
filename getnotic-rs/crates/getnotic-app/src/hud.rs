@@ -178,10 +178,6 @@ impl Render for Hud {
         let lb = cx.lb().clone();
         let data = self.data.read(cx);
         let preview = data.live_preview.clone();
-        let network_notice = data
-            .network_notice
-            .map(getnotic_i18n::tr)
-            .or_else(|| preview.network_notice());
         let lines = self.sync_transcript(cx);
         let status = preview_status(&preview);
         let status_color = match preview.state {
@@ -255,14 +251,6 @@ impl Render for Hud {
                             ),
                     ),
             )
-            .when_some(network_notice, |this, notice| {
-                this.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(lb.attention_text)
-                        .child(notice),
-                )
-            })
             .child(
                 div()
                     .id("recording-hud-transcript")

@@ -338,6 +338,11 @@ multimodal projector. It uses the existing llama.cpp runtime; no Python, uv,
 or MLX environment is installed. Recording stays local. File transcription
 and recovery still use the selected offline ASR model.
 
+**LFM3-Audio-2B · llama.cpp** is another local live-transcription option on
+platforms with the llama.cpp runtime. It uses the model's realtime transcription
+WebSocket and downloads the Q4_K_M model plus its audio projector (about 1.4 GB).
+The selected source language is sent to the local runtime; audio is not uploaded.
+
 When the local batch transcriber runs, it can group voices within each track
 using the installed speaker model. Microphone input alone never identifies a voice as yours.
 

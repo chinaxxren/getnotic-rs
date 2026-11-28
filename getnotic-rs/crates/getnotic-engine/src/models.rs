@@ -114,6 +114,7 @@ enum ModelRef {
     Speech(&'static getnotic_speech::models::SpeechModel),
     Runtime,
     R2t2,
+    Lfm3,
 }
 
 impl Models {
@@ -127,6 +128,9 @@ impl Models {
     fn resolve(id: &str) -> Option<ModelRef> {
         if id == crate::r2t2::local::ID {
             return Some(ModelRef::R2t2);
+        }
+        if id == crate::lfm3::ID {
+            return Some(ModelRef::Lfm3);
         }
         if id == RUNTIME_ID {
             return Some(ModelRef::Runtime);
@@ -147,6 +151,7 @@ impl Models {
             Some(ModelRef::Speech(model)) => getnotic_speech::models::is_installed(paths, model),
             Some(ModelRef::Runtime) => self.shared.runtime.usable_backend().is_some(),
             Some(ModelRef::R2t2) => crate::r2t2::local::installed(paths),
+            Some(ModelRef::Lfm3) => crate::lfm3::installed(paths),
             None => false,
         }
     }
@@ -165,8 +170,12 @@ impl Models {
             .into_iter()
             .collect::<Vec<_>>();
         ids.extend(getnotic_speech::models::supporting_ids(true));
-        if crate::uses_local_realtime(settings) && settings.r2t2_live_transcription {
-            ids.extend([crate::r2t2::local::ID.into(), RUNTIME_ID.into()]);
+        if crate::uses_local_realtime(settings) {
+            if settings.lfm3_live_transcription {
+                ids.extend([crate::lfm3::ID.into(), RUNTIME_ID.into()]);
+            } else if settings.r2t2_live_transcription {
+                ids.extend([crate::r2t2::local::ID.into(), RUNTIME_ID.into()]);
+            }
         }
         if summarize {
             ids.extend(self.think_requirements_for(settings));
@@ -198,8 +207,13 @@ impl Models {
 
     pub fn transcription_requirements(&self) -> Vec<String> {
         let settings = self.shared.settings();
-        if crate::uses_local_realtime(&settings) && settings.r2t2_live_transcription {
-            return vec![crate::r2t2::local::ID.into(), RUNTIME_ID.into()];
+        if crate::uses_local_realtime(&settings) {
+            if settings.lfm3_live_transcription {
+                return vec![crate::lfm3::ID.into(), RUNTIME_ID.into()];
+            }
+            if settings.r2t2_live_transcription {
+                return vec![crate::r2t2::local::ID.into(), RUNTIME_ID.into()];
+            }
         }
         if crate::uses_local_realtime(&settings) && settings.apple_live_transcription {
             return vec![apple_speech_asset(&settings)];
@@ -238,6 +252,9 @@ impl Models {
         // waits for setup; `runtime_backend` reports the selected runtime.
         if self.is_installed(crate::r2t2::local::ID) {
             installed.push(crate::r2t2::local::ID.into());
+        }
+        if self.is_installed(crate::lfm3::ID) {
+            installed.push(crate::lfm3::ID.into());
         }
         let runtime_backend = self.shared.runtime.installed_backend();
         if self.shared.runtime.usable_backend().is_some() {
@@ -352,6 +369,9 @@ impl Models {
             Some(ModelRef::R2t2) => {
                 std::fs::remove_dir_all(crate::r2t2::local::path(&paths)).map_err(Into::into)
             }
+            Some(ModelRef::Lfm3) => {
+                std::fs::remove_dir_all(crate::lfm3::path(&paths)).map_err(Into::into)
+            }
             None => Err(anyhow!("unknown model {id}")),
         };
         if let Err(err) = result {
@@ -406,6 +426,7 @@ impl Models {
             ModelRef::Speech(model) => model.display_name.to_string(),
             ModelRef::Runtime => "the llama.cpp runtime".to_string(),
             ModelRef::R2t2 => crate::r2t2::local::MODEL.into(),
+            ModelRef::Lfm3 => crate::lfm3::MODEL.into(),
         };
         let shared = self.shared.clone();
         let id_owned = id.to_string();
@@ -437,6 +458,7 @@ impl Models {
         };
         match model {
             ModelRef::R2t2 => crate::r2t2::local::install(&paths, cancel, &mut progress),
+            ModelRef::Lfm3 => crate::lfm3::install(&paths, cancel, &mut progress),
             ModelRef::Gguf(entry) => {
                 let spec = getnotic_ai::catalog::download_spec(&paths, entry);
                 getnotic_ai::download::download(&spec, cancel, &mut progress)

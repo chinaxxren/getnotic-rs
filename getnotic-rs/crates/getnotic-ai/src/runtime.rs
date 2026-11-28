@@ -237,10 +237,17 @@ pub enum Role {
     Embedder,
     Translation,
     R2t2,
+    Lfm3,
 }
 
 impl Role {
-    pub const ALL: [Role; 4] = [Role::Main, Role::Embedder, Role::Translation, Role::R2t2];
+    pub const ALL: [Role; 5] = [
+        Role::Main,
+        Role::Embedder,
+        Role::Translation,
+        Role::R2t2,
+        Role::Lfm3,
+    ];
 
     /// The ports the CLI and MCP clients rely on; they never move.
     pub fn release_port(self) -> u16 {
@@ -249,6 +256,7 @@ impl Role {
             Role::Embedder => 17_873,
             Role::Translation => 17_874,
             Role::R2t2 => 17_875,
+            Role::Lfm3 => 17_876,
         }
     }
 
@@ -263,14 +271,18 @@ impl Role {
             Role::Main => 32_768,
             Role::Embedder => 2_048,
             Role::Translation => 4_096,
+            // R2T2 sends a bounded rolling audio window. A 32K KV cache is
+            // unnecessary for live recognition and can retain several GB of
+            // memory while the session runs.
             Role::R2t2 => 32_768,
+            Role::Lfm3 => 8_192,
         }
     }
 
     pub fn idle_timeout(self) -> Duration {
         match self {
             Role::Main | Role::Embedder | Role::R2t2 => Duration::from_secs(600),
-            Role::Translation => Duration::from_secs(60),
+            Role::Translation | Role::Lfm3 => Duration::from_secs(10),
         }
     }
 
@@ -280,6 +292,7 @@ impl Role {
             Role::Embedder => "embedder",
             Role::Translation => "translation",
             Role::R2t2 => "r2t2",
+            Role::Lfm3 => "lfm3",
         }
     }
 
@@ -297,6 +310,9 @@ impl Role {
                 args.extend(["--parallel".into(), "1".into()]);
             }
             Role::R2t2 => args.extend(["--parallel".into(), "1".into()]),
+            Role::Lfm3 => {
+                args.extend(["--parallel".into(), "1".into(), "--temp".into(), "0".into()])
+            }
             Role::Main => {
                 if has("--cache-ram") {
                     args.extend(["--cache-ram".into(), "2048".into()]);
@@ -1395,6 +1411,12 @@ impl Drop for Lease {
         if state.leases == 0 {
             state.idle_since = Some(Instant::now());
         }
+        log::info!(
+            "llama-server {} lease released model={} remaining_leases={}",
+            self.server.role.label(),
+            self.model_id,
+            state.leases
+        );
         drop(state);
         self.server.changed.notify_all();
     }
@@ -1663,11 +1685,15 @@ impl ServerInner {
             "-ngl".into(),
             "99".into(),
         ];
-        if self.role == Role::R2t2 {
+        if matches!(self.role, Role::R2t2 | Role::Lfm3) {
             let mmproj = model_path
                 .parent()
-                .context("R2T2 model has no parent folder")?
-                .join("mmproj-Confucius4-R2T2-Q8_0.gguf");
+                .context("multimodal model has no parent folder")?
+                .join(if self.role == Role::R2t2 {
+                    "mmproj-Confucius4-R2T2-Q8_0.gguf"
+                } else {
+                    "mmproj-LFM3-Audio-2B-Q8_0.gguf"
+                });
             args.extend(["--mmproj".into(), mmproj.to_string_lossy().into_owned()]);
         }
         if record.flags.iter().any(|f| f == "--jinja") || record.flags.is_empty() {
@@ -1996,7 +2022,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 struct Shared {
     installer: Arc<Installer>,
-    servers: [LlamaServer; 4],
+    servers: [LlamaServer; 5],
     reaper: std::sync::Once,
 }
 
@@ -2293,7 +2319,13 @@ mod tests {
         assert_eq!(Role::Main.release_port(), 17_872);
         assert_eq!(Role::Embedder.release_port(), 17_873);
         assert_eq!(Role::Translation.release_port(), 17_874);
+        assert_eq!(Role::R2t2.release_port(), 17_875);
+        assert_eq!(Role::Lfm3.release_port(), 17_876);
         assert_eq!(Role::Translation.context_tokens(), 4096);
+        assert_eq!(
+            Role::Lfm3.extra_args(&[]),
+            ["--parallel", "1", "--temp", "0"]
+        );
         assert!(!Role::Translation.downloads_runtime());
         assert_eq!(Role::Translation.extra_args(&[]), ["--parallel", "1"]);
         assert_eq!(

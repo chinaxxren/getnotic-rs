@@ -364,7 +364,19 @@ fn split_point(text: &str, language: &str) -> Option<usize> {
         }
         return Some(index + c.len_utf8());
     }
-    None
+
+    // Spoken Chinese often contains long clauses separated by commas instead
+    // of sentence-ending punctuation. Keep the live preview readable even
+    // when the recognizer does not emit a full stop for a long time.
+    let max = if dense(language) { 80 } else { 180 };
+    if chars.len() < max {
+        return None;
+    }
+    chars
+        .iter()
+        .enumerate()
+        .find(|(count, (_, c))| *count + 1 >= min && matches!(c, '，' | ',' | '；' | ';' | '、'))
+        .map(|(_, (index, c))| index + c.len_utf8())
 }
 
 fn is_abbreviation(before: &str) -> bool {

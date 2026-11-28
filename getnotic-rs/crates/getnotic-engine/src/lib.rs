@@ -7,6 +7,7 @@ mod ask;
 pub mod deepgram;
 pub mod events;
 pub mod groq;
+pub mod lfm3;
 mod indexing;
 pub mod library_ops;
 pub mod link_download;

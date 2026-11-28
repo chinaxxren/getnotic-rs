@@ -9,6 +9,7 @@ use tempfile::NamedTempFile;
 const HEADER: &str = "# Netscape HTTP Cookie File";
 const HTTP_ONLY: &str = "#HttpOnly_";
 const MAX_BYTES: usize = 128 * 1024;
+const MAX_BROWSER_EXPORT_BYTES: usize = 2 * 1024 * 1024;
 
 fn host(url: &str) -> Option<String> {
     let url = url::Url::parse(url).ok()?;
@@ -139,6 +140,20 @@ impl WebSession {
         }))
     }
 
+    /// Create an origin-scoped session from a Netscape cookie export without
+    /// persisting it. This is used by ephemeral browser-cookie capture paths.
+    pub fn from_netscape(url: &url::Url, input: &str) -> Result<Self, Failure> {
+        if input.len() > MAX_BROWSER_EXPORT_BYTES {
+            return Err(Failure::SiteCookiesInvalid);
+        }
+        let host = host(url.as_str()).ok_or(Failure::SiteCookiesInvalid)?;
+        let cookies = scoped(input, &host, now()).map_err(|_| Failure::SiteCookiesInvalid)?;
+        Ok(Self {
+            origin: url.origin(),
+            cookies,
+        })
+    }
+
     pub fn header(&self, target: &url::Url) -> Option<String> {
         if target.origin() != self.origin
             || !target.username().is_empty()
@@ -232,6 +247,26 @@ mod tests {
         ] {
             assert!(session.header(&url::Url::parse(target).unwrap()).is_none());
         }
+    }
+
+    #[test]
+    fn browser_export_session_is_ephemeral_and_scoped_to_its_page_origin() {
+        let page = url::Url::parse("https://media.example.test/article").unwrap();
+        let input = format!("{HEADER}\nmedia.example.test\tFALSE\t/\tTRUE\t0\tsession\tfixture\n");
+        let session = WebSession::from_netscape(&page, &input).unwrap();
+        assert_eq!(session.header(&page).as_deref(), Some("session=fixture"));
+        assert!(
+            session
+                .header(&url::Url::parse("https://other.example.test/article").unwrap())
+                .is_none()
+        );
+        assert!(matches!(
+            WebSession::from_netscape(
+                &page,
+                &format!("{HEADER}\nother.example.test\tFALSE\t/\tTRUE\t0\tx\ty\n")
+            ),
+            Err(Failure::SiteCookiesInvalid)
+        ));
     }
 
     #[test]

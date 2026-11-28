@@ -110,6 +110,7 @@ struct Queue {
 
 struct Active {
     id: usize,
+    run_id: uuid::Uuid,
     page_only: bool,
     cancel: Arc<AtomicBool>,
     browser_fallback: Arc<Mutex<BrowserFallback>>,
@@ -479,7 +480,14 @@ impl LinkDownload {
         self.save_history();
         self.advance(cx);
         self.data.update(cx, |data, cx| {
-            data.show_message(tr("Browser link added to Web Notes"), cx);
+            data.show_message(
+                tr(if web {
+                    "Browser link added to Web Notes"
+                } else {
+                    "Browser media added to Downloads"
+                }),
+                cx,
+            );
         });
         cx.notify();
         202
@@ -727,6 +735,7 @@ impl LinkDownload {
         let url = task.url.clone();
         let document = task.document.clone();
         let refine = matches!(action, WebStart::Refine);
+        let run_id = uuid::Uuid::new_v4();
         let cancel = Arc::new(AtomicBool::new(false));
         task.status = Status::Working(
             tr(if refine {
@@ -739,6 +748,7 @@ impl LinkDownload {
         );
         self.queue.active = Some(Active {
             id,
+            run_id,
             page_only: false,
             cancel: cancel.clone(),
             browser_fallback: Default::default(),
@@ -762,9 +772,9 @@ impl LinkDownload {
                             if worker_cancel.load(Ordering::Relaxed) {
                                 return Ok(None);
                             }
-                            let id =
-                                getnotic_document_core::store::Store::open()?.create_from(&doc)?;
-                            return Ok(Some((id, doc.title.text)));
+                            let mut store = getnotic_document_core::store::Store::open()?;
+                            store.save(id, &doc)?;
+                            return Ok(Some((id.to_owned(), doc.title.text)));
                         }
                     };
                     if worker_cancel.load(Ordering::Relaxed) {
@@ -791,6 +801,14 @@ impl LinkDownload {
                 } else {
                     None
                 };
+                let owns_run = this
+                    .queue
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| active.id == id && active.run_id == run_id);
+                if !owns_run {
+                    return;
+                }
                 this.queue.active = None;
                 if let Some(task) = this.queue.task_mut(id) {
                     task.updated_at = Utc::now();
@@ -988,6 +1006,7 @@ impl LinkDownload {
         };
         let previous = std::mem::replace(&mut task.status, Status::Working(initial.label(), None));
         let cancel = Arc::new(AtomicBool::new(false));
+        let run_id = uuid::Uuid::new_v4();
         let browser_fallback = Arc::new(Mutex::new(
             if on_downloads_page && task.allow_browser_fallback {
                 BrowserFallback::Allowed
@@ -997,6 +1016,7 @@ impl LinkDownload {
         ));
         self.queue.active = Some(Active {
             id,
+            run_id,
             page_only: cookie.is_some() || start.allow_cookies || picking,
             cancel: cancel.clone(),
             browser_fallback: browser_fallback.clone(),
@@ -1008,14 +1028,18 @@ impl LinkDownload {
         } else {
             settings.transcription_language.clone()
         };
-        let run_id = uuid::Uuid::new_v4();
-
         cx.spawn(async move |this, cx| {
             let video = if let Some(receiver) = receiver {
                 match receiver.await {
                     Ok(Ok(Some(path))) if !cancel.load(Ordering::Relaxed) => Some(path),
                     _ => {
                         let _ = this.update(cx, |this, cx| {
+                            let owns_run = this.queue.active.as_ref().is_some_and(|active| {
+                                active.id == id && active.run_id == run_id
+                            });
+                            if !owns_run {
+                                return;
+                            }
                             if let Some(task) = this.queue.task_mut(id) {
                                 task.status = previous;
                             }
@@ -1034,7 +1058,9 @@ impl LinkDownload {
                 let this = this.clone();
                 async move |cx| {
                     while let Ok(progress) = rx.recv().await {
-                        let _ = this.update(cx, |this, cx| this.progress(id, progress, cx));
+                        let _ = this.update(cx, |this, cx| {
+                            this.progress(id, run_id, progress, cx)
+                        });
                     }
                 }
             });
@@ -1148,6 +1174,12 @@ impl LinkDownload {
                 .await;
             updates.await;
             let _ = this.update(cx, |this, cx| {
+                let owns_run = this.queue.active.as_ref().is_some_and(|active| {
+                    active.id == id && active.run_id == run_id
+                });
+                if !owns_run {
+                    return;
+                }
                 let still_on_page = this.data.read(cx).section == Section::Downloads;
                 let cancelled = cancel.load(Ordering::Relaxed);
                 let mut completed_note = None;
@@ -1201,8 +1233,19 @@ impl LinkDownload {
         cx.notify();
     }
 
-    fn progress(&mut self, id: usize, progress: Progress, cx: &mut Context<Self>) {
-        let Some(active) = self.queue.active.as_ref().filter(|active| active.id == id) else {
+    fn progress(
+        &mut self,
+        id: usize,
+        run_id: uuid::Uuid,
+        progress: Progress,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active) = self
+            .queue
+            .active
+            .as_ref()
+            .filter(|active| active.id == id && active.run_id == run_id)
+        else {
             return;
         };
         let cancelled = active.cancel.load(Ordering::Relaxed);
@@ -1660,6 +1703,7 @@ mod tests {
                     let url = "https://example.test/article";
                     this.queue.active = Some(Active {
                         id: usize::MAX,
+                        run_id: uuid::Uuid::new_v4(),
                         page_only: false,
                         cancel: Default::default(),
                         browser_fallback: Default::default(),
@@ -1691,6 +1735,10 @@ mod tests {
                         202
                     );
                     assert!(this.data.read(cx).toast.is_some());
+                    assert_eq!(
+                        this.data.read(cx).toast.as_ref().unwrap().message.as_ref(),
+                        tr("Browser media added to Downloads")
+                    );
                     assert!(!this.queue.tasks[1].web);
                     assert!(!this.queue.tasks[1].allow_browser_fallback);
                     assert!(this.queue.tasks[1].cookie.is_none());
@@ -1758,6 +1806,36 @@ mod tests {
                 assert_eq!(failure, first_error);
             }
         }
+    }
+
+    #[gpui::test]
+    fn stale_progress_cannot_overwrite_a_new_run(cx: &mut gpui_kit::TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let library = Library::open(LibraryPaths::new(root.path())).unwrap();
+        let data = cx.update(|cx| cx.new(|_| AppData::new(library, Settings::default())));
+        cx.add_window(|_, _| gpui_kit::Empty)
+            .update(cx, |_, window, cx| {
+                let page = cx.new(|cx| LinkDownload::new(data, window, cx));
+                page.update(cx, |page, cx| {
+                    page.queue.add("https://example.test/media", "", false);
+                    page.queue.tasks[0].status = Status::Completed;
+                    let current_run = uuid::Uuid::new_v4();
+                    page.queue.active = Some(Active {
+                        id: 0,
+                        run_id: current_run,
+                        page_only: false,
+                        cancel: Default::default(),
+                        browser_fallback: Default::default(),
+                    });
+
+                    page.progress(0, uuid::Uuid::new_v4(), Progress::Transcribing, cx);
+                    assert!(matches!(page.queue.tasks[0].status, Status::Completed));
+
+                    page.progress(0, current_run, Progress::Transcribing, cx);
+                    assert!(matches!(page.queue.tasks[0].status, Status::Working(..)));
+                });
+            })
+            .unwrap();
     }
 
     #[gpui::test]
@@ -1869,6 +1947,7 @@ mod tests {
                     // Simulate an existing worker so the fixture does not contact a website.
                     page.queue.active = Some(Active {
                         id: usize::MAX,
+                        run_id: uuid::Uuid::new_v4(),
                         page_only: false,
                         cancel: Default::default(),
                         browser_fallback: Default::default(),
@@ -1924,6 +2003,7 @@ mod tests {
 
         queue.active = Some(Active {
             id: 0,
+            run_id: uuid::Uuid::new_v4(),
             page_only: false,
             cancel: Default::default(),
             browser_fallback: Default::default(),
@@ -1993,6 +2073,7 @@ mod tests {
                 assert!(page.queue.task_mut(1).unwrap().cookie.is_none());
                 page.queue.active = Some(Active {
                     id: 0,
+                    run_id: uuid::Uuid::new_v4(),
                     page_only: false,
                     cancel: restricted.clone(),
                     browser_fallback: Arc::new(Mutex::new(BrowserFallback::InUse)),
@@ -2021,6 +2102,7 @@ mod tests {
             page.update(cx, |page, _| {
                 page.queue.active = Some(Active {
                     id: 1,
+                    run_id: uuid::Uuid::new_v4(),
                     page_only: false,
                     cancel: public.clone(),
                     browser_fallback: pending_grant.clone(),

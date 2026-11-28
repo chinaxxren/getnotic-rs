@@ -889,4 +889,32 @@ mod tests {
         assert_eq!(super::transcript_search_segments(&turns, 1), ["仅有译文"]);
         assert!(super::transcript_search_segments(&turns, 0).is_empty());
     }
+
+    #[test]
+    fn local_voice_note_detail_splits_long_chinese_transcript_into_readable_rows() {
+        use getnotic_core::model::Segment;
+        let phrase = "需要大幅增加钢材用量，更厚的龙骨，更密集的肋骨，更厚的外板，";
+        let text = format!("{}{phrase}最终形成恶性循环。", phrase.repeat(8));
+        let transcript = getnotic_core::Transcript {
+            segments: vec![Segment {
+                start: 12.0,
+                end: 30.0,
+                speaker: "Speaker 1".into(),
+                text: text.clone(),
+                confidence: None,
+                timing_precision: None,
+                attribution: None,
+            }],
+            ..Default::default()
+        };
+
+        let turns = local_transcript_turns(&transcript);
+
+        assert!(turns.len() > 1);
+        assert_eq!(
+            turns.iter().map(|turn| turn.3.as_str()).collect::<String>(),
+            text
+        );
+        assert!(turns.iter().all(|turn| turn.3.chars().count() <= 80));
+    }
 }

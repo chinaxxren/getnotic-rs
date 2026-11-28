@@ -281,7 +281,7 @@ pub fn build_items(messages: &[TranscriptMessage]) -> Vec<TranscriptItem> {
         });
     }
 
-    let mut translation_only = Vec::new();
+    let mut translation_only = Vec::<Original>::new();
     for message in translations {
         let speaker = message
             .speaker
@@ -318,18 +318,24 @@ pub fn build_items(messages: &[TranscriptMessage]) -> Vec<TranscriptItem> {
                 original.item.translation.push_str(&text);
                 original.translation_language = message.language.clone().unwrap_or_default();
             }
-            None => translation_only.push(TranscriptItem {
-                speaker: speaker.map(str::to_string).unwrap_or_else(default_speaker),
-                start: start_of(ts),
-                text: String::new(),
-                translation: text,
+            None => translation_only.push(Original {
+                item: TranscriptItem {
+                    speaker: speaker.map(str::to_string).unwrap_or_else(default_speaker),
+                    start: start_of(ts),
+                    text: String::new(),
+                    translation: text,
+                },
+                timestamp: ts,
+                utterance: None,
+                language: String::new(),
+                translation_language: message.language.clone().unwrap_or_default(),
             }),
         }
     }
 
     // Consecutive messages of one speaker form a turn until it is long
     // enough and both texts end a sentence.
-    let mut items = Vec::new();
+    let mut grouped = Vec::new();
     let mut pending: Option<Original> = None;
     for current in originals {
         match pending.as_mut() {
@@ -342,7 +348,7 @@ pub fn build_items(messages: &[TranscriptMessage]) -> Vec<TranscriptItem> {
             }
             _ => {
                 if let Some(done) = pending.take() {
-                    items.push(done.item);
+                    grouped.push(done);
                 }
                 pending = Some(current);
             }
@@ -357,11 +363,12 @@ pub fn build_items(messages: &[TranscriptMessage]) -> Vec<TranscriptItem> {
                         >= group_min(&p.translation_language, &p.item.translation))
         });
         if close {
-            items.extend(pending.take().map(|p| p.item));
+            grouped.extend(pending.take());
         }
     }
-    items.extend(pending.map(|p| p.item));
-    items.extend(translation_only);
+    grouped.extend(pending);
+    grouped.extend(translation_only);
+    let items = grouped.into_iter().flat_map(split_long_item).collect();
     items
 }
 
@@ -436,6 +443,98 @@ pub fn group_min(language: &str, text: &str) -> usize {
     } else {
         GROUP_MIN
     }
+}
+
+/// Splits an unusually long stored turn at natural punctuation so the detail
+/// view doesn't render a whole recording chunk as one paragraph. The original
+/// and translation may have different clause boundaries, so split both sides
+/// independently and pair the resulting rows by order.
+fn split_long_item(original: Original) -> Vec<TranscriptItem> {
+    let text = soft_chunks(&original.item.text, &original.language);
+    let translation = soft_chunks(&original.item.translation, &original.translation_language);
+    let count = text.len().max(translation.len());
+    if count <= 1 {
+        return vec![original.item];
+    }
+    (0..count)
+        .map(|index| TranscriptItem {
+            speaker: original.item.speaker.clone(),
+            start: original.item.start,
+            text: text.get(index).cloned().unwrap_or_default(),
+            translation: translation.get(index).cloned().unwrap_or_default(),
+        })
+        .collect()
+}
+
+fn soft_chunks(text: &str, language: &str) -> Vec<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let max = if dense(language, text) { 80 } else { 180 };
+    let min = max / 2;
+    let mut chunks = Vec::new();
+    let mut rest = text;
+    while rest.chars().count() > max {
+        let chars: Vec<(usize, char)> = rest.char_indices().collect();
+        let boundary = chars
+            .iter()
+            .enumerate()
+            .filter(|(count, (index, ch))| *count + 1 >= min && soft_boundary(rest, *index, *ch))
+            .find(|(count, _)| *count + 1 <= max)
+            .or_else(|| {
+                chars.iter().enumerate().find(|(count, (index, ch))| {
+                    *count + 1 > max && soft_boundary(rest, *index, *ch)
+                })
+            });
+        let Some((_, (index, ch))) = boundary else {
+            break;
+        };
+        let end = index + ch.len_utf8();
+        let chunk = rest[..end].trim();
+        if chunk.is_empty() {
+            break;
+        }
+        chunks.push(chunk.to_string());
+        rest = rest[end..].trim_start();
+    }
+    if chunks.is_empty() {
+        vec![text.to_string()]
+    } else {
+        if !rest.is_empty() {
+            chunks.push(rest.to_string());
+        }
+        chunks
+    }
+}
+
+fn soft_boundary(text: &str, index: usize, ch: char) -> bool {
+    if ch == '.' {
+        let after = &text[index + ch.len_utf8()..];
+        return !is_abbreviation(&text[..index])
+            && after.chars().next().is_none_or(char::is_whitespace);
+    }
+    matches!(
+        ch,
+        '，' | ',' | '；' | ';' | '、' | '。' | '！' | '？' | '!' | '?'
+    )
+}
+
+fn is_abbreviation(before: &str) -> bool {
+    const ABBREVIATIONS: [&str; 15] = [
+        "U.S", "Mr", "Dr", "Ms", "Mrs", "Prof", "Inc", "Ltd", "Co", "vs", "etc", "i.e", "e.g",
+        "Jr", "Sr",
+    ];
+    let mut tail = before.chars().rev();
+    if let (Some(last), prev) = (tail.next(), tail.next())
+        && last.is_ascii_uppercase()
+        && prev.is_none_or(|p| p == ' ' || p == '.')
+    {
+        return true;
+    }
+    ABBREVIATIONS
+        .iter()
+        .any(|abbreviation| before.ends_with(abbreviation))
 }
 
 fn join(left: &str, right: &str, language: &str) -> String {
@@ -538,6 +637,23 @@ mod tests {
         ]);
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].text, "今天开会。");
+    }
+
+    #[test]
+    fn long_single_turn_splits_at_natural_chinese_pauses_without_losing_text() {
+        let sentence = "需要大幅增加钢材用量，更厚的龙骨，更密集的肋骨，更厚的外板，";
+        let text = format!("{}{sentence}最终形成恶性循环。", sentence.repeat(8));
+        let items = build_items(&[original("1", &text, 0.0)]);
+
+        assert!(items.len() > 1);
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.text.as_str())
+                .collect::<String>(),
+            text
+        );
+        assert!(items.iter().all(|item| item.text.chars().count() <= 80));
     }
 
     #[test]

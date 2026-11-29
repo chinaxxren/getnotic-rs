@@ -281,6 +281,9 @@ fn run(
             if let Ok((_, Some(uuid), _, _)) = drain_events(&mut session, &events) {
                 session_config.session_uuid = Some(uuid);
             }
+            if monitor_connection {
+                update_connection_health(&mut session, &mut slow, &events)?;
+            }
             std::thread::sleep(std::time::Duration::from_millis(50));
             continue;
         }
@@ -289,11 +292,7 @@ fn run(
             session_config.session_uuid = Some(uuid);
         }
         if monitor_connection {
-            let current = session.probe_connection()?;
-            if current != slow {
-                slow = current;
-                events(RealtimeEvent::SlowConnection(slow));
-            }
+            update_connection_health(&mut session, &mut slow, &events)?;
         }
         match rx.recv_timeout(std::time::Duration::from_millis(50)) {
             // Microphones usually capture at 44.1 or 48 kHz; the server expects
@@ -322,6 +321,19 @@ fn run(
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     Ok(false)
+}
+
+fn update_connection_health(
+    session: &mut GetNoticSession,
+    slow: &mut bool,
+    events: &Arc<dyn Fn(RealtimeEvent) + Send + Sync>,
+) -> Result<()> {
+    let current = session.probe_connection()?;
+    if current != *slow {
+        *slow = current;
+        events(RealtimeEvent::SlowConnection(current));
+    }
+    Ok(())
 }
 
 fn send_samples(

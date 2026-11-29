@@ -15,7 +15,7 @@ use getnotic_core::model::{AttributionSource, ChunkMetadata, Segment, Transcript
 use getnotic_speech::{MeetingTranscriptionAdapter, TranscribeProgress};
 
 use crate::models::Models;
-use crate::{BackgroundItem, BackgroundKind, EngineEvent, Shared, Stage};
+use crate::{BackgroundItem, BackgroundKind, EngineEvent, ModelWaitKind, Shared, Stage};
 
 /// Launch resume stops retrying a job after this many starts.
 const MAX_AUTO_ATTEMPTS: u32 = 3;
@@ -52,7 +52,10 @@ fn pop_ready(queue: &mut VecDeque<Job>, now: Instant) -> Option<Job> {
 
 enum Outcome {
     Done,
-    WaitingForModels,
+    WaitingForModels {
+        kind: ModelWaitKind,
+        models: Vec<String>,
+    },
 }
 
 impl Pipeline {
@@ -221,10 +224,10 @@ impl Inner {
                         stage: None,
                     });
                 }
-                Ok(Outcome::WaitingForModels) => {
+                Ok(Outcome::WaitingForModels { kind, models }) => {
                     self.shared.emit(EngineEvent::Processing {
                         meeting_id,
-                        stage: Some(Stage::WaitingForModels),
+                        stage: Some(Stage::WaitingForModels { kind, models }),
                     });
                 }
                 Err(_) if self.stop.load(Ordering::Relaxed) => return,
@@ -443,7 +446,10 @@ impl Inner {
             } else {
                 let requirements = self.models.meeting_requirements_for(&settings, false);
                 if !self.models.ensure(&requirements, job.user_initiated)? {
-                    return Ok(Outcome::WaitingForModels);
+                    return Ok(Outcome::WaitingForModels {
+                        kind: ModelWaitKind::Transcription,
+                        models: self.models.missing(&requirements),
+                    });
                 }
                 library.mark_job_started(meeting.id)?;
                 attempt_started = true;
@@ -557,7 +563,10 @@ impl Inner {
             }
             let requirements = self.models.think_requirements_for(&settings);
             if !self.models.ensure(&requirements, job.user_initiated)? {
-                return Ok(Outcome::WaitingForModels);
+                return Ok(Outcome::WaitingForModels {
+                    kind: ModelWaitKind::Summary,
+                    models: self.models.missing(&requirements),
+                });
             }
             if !attempt_started {
                 library.mark_job_started(meeting.id)?;
@@ -602,7 +611,10 @@ impl Inner {
                 && let Err(err) =
                     getnotic_ai::embeddings::index_meeting(&self.shared.runtime, library, &meeting)
             {
-                log::warn!("updating meaning search failed: {err:#}");
+                log::warn!(
+                    "updating meaning search failed: error_code={}",
+                    getnotic_ai::diagnostic_code(&err)
+                );
             }
         }
         if let Some(options) = library
@@ -616,7 +628,10 @@ impl Inner {
                 &options.target_language,
             );
             if !self.models.ensure(&requirements, job.user_initiated)? {
-                return Ok(Outcome::WaitingForModels);
+                return Ok(Outcome::WaitingForModels {
+                    kind: ModelWaitKind::Translation,
+                    models: self.models.missing(&requirements),
+                });
             }
             if !attempt_started {
                 library.mark_job_started(meeting.id)?;
@@ -839,7 +854,7 @@ mod tests {
         assert_eq!(job.attempts, 1);
         assert!(matches!(
             pipeline.inner.process(&job).unwrap(),
-            Outcome::WaitingForModels
+            Outcome::WaitingForModels { .. }
         ));
         let transcript = shared.library.transcript(&meeting).unwrap().unwrap();
         assert_eq!(transcript.local_translation.unwrap().pending.len(), 1);

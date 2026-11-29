@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use getnotic_update::install::{self, Installation, Placement};
 use getnotic_update::package::{self, Package};
 use getnotic_update::{Check, Release, UpdateError, Updater, Version};
-use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString};
+use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString, Task};
 
 use crate::state::{AppData, RecordingState};
 
@@ -113,12 +113,13 @@ pub struct Updates {
     announced: Option<Version>,
     /// `getnotic install-update`: install as soon as a check finds one.
     install_when_found: bool,
+    clearing_cache: bool,
 }
 
 /// Creates the updater and its daily schedule. Leftovers of an earlier
 /// update (`.old` binaries, downloads) are removed first.
 pub fn start(data: &Entity<AppData>, cx: &mut App) {
-    let work_dir = data.read(cx).library.paths().root().join("updates");
+    let work_dir = data.read(cx).library.paths().updates_dir();
     let updater = Updater::for_this_build(work_dir).map(Arc::new);
     let installation = match Installation::current() {
         Ok(installation) => Some(installation),
@@ -167,6 +168,7 @@ pub fn start(data: &Entity<AppData>, cx: &mut App) {
         next_check: Instant::now() + FIRST_CHECK_DELAY,
         announced: None,
         install_when_found: false,
+        clearing_cache: false,
     });
     cx.set_global(UpdatesHandle(entity.clone()));
     let scheduled = entity.downgrade();
@@ -183,6 +185,36 @@ pub fn start(data: &Entity<AppData>, cx: &mut App) {
 }
 
 impl Updates {
+    pub fn clearing_cache(&self) -> bool {
+        self.clearing_cache
+    }
+
+    pub fn busy(&self) -> bool {
+        self.status.busy() || self.clearing_cache
+    }
+
+    pub fn clear_download_cache(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<std::io::Result<()>>> {
+        if self.busy() {
+            return None;
+        }
+        self.clearing_cache = true;
+        cx.notify();
+        let dir = self.data.read(cx).library.paths().updates_dir();
+        Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { getnotic_update::remove_update_cache(&dir) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.clearing_cache = false;
+                cx.notify();
+            });
+            result
+        }))
+    }
+
     pub fn enabled(&self) -> bool {
         self.updater.is_some()
     }
@@ -214,7 +246,7 @@ impl Updates {
 
     fn scheduled_check(&mut self, cx: &mut Context<Self>) {
         let automatic = self.data.read(cx).settings.check_for_updates;
-        if !automatic || self.updater.is_none() || self.status.busy() {
+        if !automatic || self.updater.is_none() || self.busy() {
             return;
         }
         // An offered update stays offered; the feed is read again daily.
@@ -228,7 +260,7 @@ impl Updates {
         let Some(updater) = self.updater.clone() else {
             return;
         };
-        if self.status.busy() {
+        if self.busy() {
             return;
         }
         let previous = self.status.clone();
@@ -334,9 +366,11 @@ impl Updates {
             log::warn!("updates: install-update ignored; updates are off in this build");
             return;
         }
+        if self.busy() {
+            return;
+        }
         match &self.status {
             Status::Available(_) | Status::InstallFailed { .. } => self.install(cx),
-            status if status.busy() => {}
             _ => {
                 self.install_when_found = true;
                 self.check(true, cx);
@@ -350,7 +384,7 @@ impl Updates {
         else {
             return;
         };
-        if self.status.busy() {
+        if self.busy() {
             return;
         }
         match self.route(&release) {

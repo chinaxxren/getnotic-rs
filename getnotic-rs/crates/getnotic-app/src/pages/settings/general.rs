@@ -4,9 +4,12 @@ use crate::i18n::h_flex;
 use crate::updates;
 use getnotic_core::settings::AppTheme;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Disableable as _, Sizable as _};
+use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{Context, IntoElement as _, ParentElement as _, Styled as _, div, px, size};
+use gpui_kit::{
+    AppContext as _, Context, Entity, IntoElement as _, ParentElement as _, Styled as _, Window,
+    div, px, size,
+};
 
 use super::{Section, SettingsPage, catalog};
 use crate::theme::LbThemeExt as _;
@@ -305,7 +308,168 @@ impl SettingsPage {
 
         general.ids.extend(updates.ids);
         general.rows.extend(updates.rows);
-        vec![general, appearance, audio_notes]
+        let configuration = Section::new(getnotic_i18n::tr("Configuration")).row(
+            "settings.importConfiguration",
+            settings_row::row(
+                "settings.importConfiguration",
+                getnotic_i18n::tr("Import settings"),
+                Some(
+                    getnotic_i18n::tr(
+                        "Validate a settings JSON file, preview changed fields, and apply it.",
+                    )
+                    .into(),
+                ),
+                Button::new("settings-import-configuration")
+                    .outline()
+                    .small()
+                    .label(getnotic_i18n::tr("Choose file…"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        Self::import_settings(this.data.clone(), window, cx);
+                    })),
+                self.is_focused("settings.importConfiguration"),
+                cx,
+            ),
+        );
+        vec![general, configuration, appearance, audio_notes]
+    }
+
+    fn import_settings(
+        data: Entity<crate::state::AppData>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let picker = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(getnotic_i18n::tr("Import settings").into()),
+        });
+        let baseline = data.read(cx).settings.clone();
+        cx.spawn_in(window, async move |page, cx| {
+            let Ok(Ok(Some(mut selected))) = picker.await else {
+                return;
+            };
+            let Some(path) = selected.pop() else {
+                return;
+            };
+            let result = cx
+                .background_spawn(async move {
+                    let metadata = std::fs::metadata(&path)?;
+                    anyhow::ensure!(
+                        metadata.len() <= 1024 * 1024,
+                        "Settings file is larger than 1 MiB."
+                    );
+                    let bytes = std::fs::read(path)?;
+                    let (_, changed) = getnotic_core::Settings::import_json(&bytes, &baseline)?;
+                    anyhow::Ok((bytes, changed, baseline))
+                })
+                .await;
+            let _ = page.update_in(cx, |page, window, cx| match result {
+                Err(_) => page.data.update(cx, |data, cx| {
+                    data.show_error(
+                        getnotic_i18n::tr(
+                            "Could not import settings. Choose a valid settings JSON file.",
+                        ),
+                        cx,
+                    )
+                }),
+                Ok((_, changed, _)) if changed.is_empty() => page.data.update(cx, |data, cx| {
+                    data.show_message(getnotic_i18n::tr("Settings already match this file."), cx)
+                }),
+                Ok((bytes, changed, baseline)) => {
+                    let mut description = getnotic_i18n::format(
+                        "This file changes {0} settings: {1}",
+                        &[
+                            ("0", changed.len().to_string()),
+                            ("1", changed.iter().map(|key| setting_field_label(key)).collect::<Vec<_>>().join(", ")),
+                        ],
+                    );
+                    if changed.iter().any(|key| key == "retentionDays") {
+                        let new_settings = getnotic_core::Settings::import_json(
+                            &bytes,
+                            &baseline,
+                        );
+                        if let Ok((new_settings, _)) = new_settings {
+                            if new_settings.retention_days < baseline.retention_days {
+                                description.push_str("\n");
+                                description.push_str(&getnotic_i18n::format(
+                                    "Retention will change from {0} to {1} days. This may remove older recordings during cleanup.",
+                                    &[
+                                        ("0", baseline.retention_days.to_string()),
+                                        ("1", new_settings.retention_days.to_string()),
+                                    ],
+                                ));
+                            }
+                        }
+                    }
+                    let data = page.data.clone();
+                    let previewed_changes = changed.clone();
+                    let preview_baseline = baseline.clone();
+                    window.open_alert_dialog(cx, move |alert, _, _| {
+                        let data = data.clone();
+                        let bytes = bytes.clone();
+                        let previewed_changes = previewed_changes.clone();
+                        let preview_baseline = preview_baseline.clone();
+                        alert
+                            .title(getnotic_i18n::tr("Apply imported settings?"))
+                            .description(description.clone())
+                            .confirm()
+                            .ok_text(getnotic_i18n::tr("Apply"))
+                            .cancel_text(getnotic_i18n::tr("Cancel"))
+                            .on_ok(move |_, _, cx| {
+                                let bytes = bytes.clone();
+                                let preview_baseline = preview_baseline.clone();
+                                data.update(cx, |data, cx| {
+                                    if data.settings != preview_baseline {
+                                        data.show_error(
+                                            getnotic_i18n::tr(
+                                                "Settings changed after the preview. Import the file again to review the latest changes.",
+                                            ),
+                                            cx,
+                                        );
+                                        return;
+                                    }
+                                    match getnotic_core::Settings::import_json(
+                                        &bytes,
+                                        &data.settings,
+                                    ) {
+                                        Err(_) => data.show_error(
+                                            getnotic_i18n::tr(
+                                                "Could not import settings. Choose a valid settings JSON file.",
+                                            ),
+                                            cx,
+                                        ),
+                                        Ok((_, changed)) if changed.is_empty() => data.show_message(
+                                            getnotic_i18n::tr("Settings already match this file."),
+                                            cx,
+                                        ),
+                                        Ok((_, changed)) if changed != previewed_changes => {
+                                            data.show_error(
+                                                getnotic_i18n::tr(
+                                                    "Settings changed after the preview. Import the file again to review the latest changes.",
+                                                ),
+                                                cx,
+                                            );
+                                        }
+                                        Ok((settings, _)) => match data.import_settings(settings, cx) {
+                                            Ok(()) => data.show_message(
+                                                getnotic_i18n::tr("Settings imported."),
+                                                cx,
+                                            ),
+                                            Err(_) => data.show_error(
+                                                getnotic_i18n::tr("Could not save imported settings."),
+                                                cx,
+                                            ),
+                                        }
+                                    }
+                                });
+                                true
+                            })
+                    });
+                }
+            });
+        })
+        .detach();
     }
 
     /// Mirrors macOS Settings → General → Updates: the automatic-check
@@ -320,7 +484,7 @@ impl SettingsPage {
         };
         let updates = entity.read(cx);
         let enabled = updates.enabled();
-        let busy = updates.status.busy();
+        let busy = updates.busy();
         let status = updates::status_text(updates);
         let offer = updates.status.release().cloned().map(|release| {
             (
@@ -424,4 +588,25 @@ impl SettingsPage {
         }
         section
     }
+}
+
+fn setting_field_label(key: &str) -> String {
+    let chars: Vec<_> = key.chars().collect();
+    let mut words = String::new();
+    for (index, character) in chars.iter().copied().enumerate() {
+        if index > 0
+            && character.is_ascii_uppercase()
+            && (chars[index - 1].is_ascii_lowercase()
+                || chars
+                    .get(index + 1)
+                    .is_some_and(|next| next.is_ascii_lowercase()))
+        {
+            words.push(' ');
+        }
+        words.push(character);
+    }
+    let mut chars = words.chars();
+    chars.next().map_or(words.clone(), |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
 }

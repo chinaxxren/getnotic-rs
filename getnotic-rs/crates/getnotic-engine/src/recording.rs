@@ -271,7 +271,10 @@ impl Recording {
                 event_sink.emit(EngineEvent::LivePreview(state.clone()));
             }) {
                 Ok(value) => Some(value),
-                Err(err) => { log::warn!("GetNotic real-time transcription unavailable: {err:#}"); None }
+                Err(err) => {
+                    log::warn!("GetNotic real-time transcription unavailable: {err:#}");
+                    None
+                }
             }
         });
         let options = RecorderOptions {

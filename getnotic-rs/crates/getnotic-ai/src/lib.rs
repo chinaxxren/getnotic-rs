@@ -2,6 +2,7 @@
 //!
 //! - [`catalog`]: the pinned GGUF models (same files and digests as macOS).
 //! - [`download`]: verified, resumable HTTPS downloads and archive extraction.
+//! - [`pdf_ocr`]: local OCR for scanned PDF pages using pinned PP-OCRv6 models.
 //! - [`runtime`]: prebuilt llama.cpp `llama-server` subprocesses, one per role.
 //! - [`think`]: chat, embedding and raw-completion clients with the consent gate.
 //! - [`anthropic`]: Claude through Anthropic's Messages API.
@@ -26,6 +27,7 @@ pub mod json;
 pub mod language;
 pub mod network;
 pub mod notes;
+pub mod pdf_ocr;
 pub mod plans;
 mod process;
 pub mod prompts;
@@ -38,6 +40,6 @@ mod test_support;
 
 pub use catalog::{ModelEntry, ModelKind, Preset};
 pub use download::{DownloadSpec, download, extract_archive};
-pub use error::{AiError, ai_error};
+pub use error::{AiError, ai_error, diagnostic_code};
 pub use runtime::{Lease, LlamaBackend, LlamaServer, Role, RuntimeManager};
 pub use think::{ChatRequest, Completion, EmbeddingClient, ThinkClient};

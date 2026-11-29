@@ -471,6 +471,167 @@ pub fn download_part_dest(
     model_file(paths, model, part.file)
 }
 
+/// Imports a pinned speech-model archive/direct file, or all files of a
+/// pinned multi-file export, into the downloader's verified staging paths.
+/// The normal model installer then performs extraction and final validation.
+pub fn import_local(paths: &LibraryPaths, sources: &[PathBuf]) -> Result<&'static SpeechModel> {
+    import_from_catalog(paths, sources, &MODELS)
+}
+
+fn import_from_catalog<'a>(
+    paths: &LibraryPaths,
+    sources: &[PathBuf],
+    catalog: &'a [SpeechModel],
+) -> Result<&'a SpeechModel> {
+    anyhow::ensure!(!sources.is_empty(), "Select model files to import.");
+    let verified = sources
+        .iter()
+        .map(|path| {
+            let size = std::fs::metadata(path)?.len();
+            anyhow::ensure!(
+                catalog.iter().any(|model| {
+                    (model.downloads.is_empty() && model.archive.size == size)
+                        || model.downloads.iter().any(|part| part.size == size)
+                }),
+                "A selected file size does not match a catalog speech model."
+            );
+            let digest = sha256_file(path)?;
+            Ok((path.clone(), size, digest))
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    if verified.len() == 1 {
+        let (source, size, digest) = &verified[0];
+        if let Some(model) = catalog.iter().find(|model| {
+            model.downloads.is_empty()
+                && model.archive.size == *size
+                && model.archive.sha256.eq_ignore_ascii_case(digest)
+        }) {
+            install_verified_source(source, &download_dest(paths, model), *size, digest)?;
+            return Ok(model);
+        }
+    }
+
+    let mut matched_model: Option<&'a SpeechModel> = None;
+    let mut matched_parts = std::collections::HashSet::new();
+    let mut installs = Vec::new();
+    for (source, size, digest) in &verified {
+        let mut matches = Vec::new();
+        for model in catalog {
+            for part in model.downloads {
+                if part.size == *size && part.sha256.eq_ignore_ascii_case(digest) {
+                    matches.push((model, part));
+                }
+            }
+        }
+        anyhow::ensure!(
+            matches.len() == 1,
+            "A selected file is not a unique pinned model part."
+        );
+        let (model, part) = matches[0];
+        if let Some(current) = matched_model {
+            anyhow::ensure!(
+                current.id == model.id,
+                "Select files for one model at a time."
+            );
+        } else {
+            matched_model = Some(model);
+        }
+        anyhow::ensure!(
+            matched_parts.insert(part.file),
+            "A model file was selected more than once."
+        );
+        installs.push((
+            source.clone(),
+            download_part_dest(paths, model, part),
+            *size,
+            digest.clone(),
+        ));
+    }
+    let model = matched_model
+        .ok_or_else(|| anyhow::anyhow!("No supported model matched the selected files."))?;
+    anyhow::ensure!(
+        matched_parts.len() == model.downloads.len(),
+        "Select every file listed for this multi-file model."
+    );
+    for (source, destination, size, digest) in installs {
+        install_verified_source(&source, &destination, size, &digest)?;
+    }
+    Ok(model)
+}
+
+fn install_verified_source(
+    source: &Path,
+    destination: &Path,
+    size: u64,
+    digest: &str,
+) -> Result<()> {
+    anyhow::ensure!(
+        std::fs::metadata(source)?.len() == size,
+        "The selected model file changed."
+    );
+    anyhow::ensure!(
+        sha256_file(source)?.eq_ignore_ascii_case(digest),
+        "The selected model file failed its SHA-256 check."
+    );
+    if destination.exists() {
+        let installed = std::fs::metadata(destination).is_ok_and(|meta| meta.len() == size)
+            && sha256_file(destination).is_ok_and(|current| current.eq_ignore_ascii_case(digest));
+        anyhow::ensure!(
+            installed,
+            "A different file already exists at this model path."
+        );
+        write_sidecar(destination, digest)?;
+        return Ok(());
+    }
+    let parent = destination
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("Model download path has no parent."))?;
+    std::fs::create_dir_all(parent)?;
+    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+    std::io::copy(&mut std::fs::File::open(source)?, &mut staged)?;
+    staged.as_file().sync_all()?;
+    anyhow::ensure!(
+        sha256_file(staged.path())?.eq_ignore_ascii_case(digest),
+        "The selected model file changed while importing."
+    );
+    staged
+        .persist_noclobber(destination)
+        .map_err(|error| error.error)?;
+    if let Err(error) = write_sidecar(destination, digest) {
+        let _ = std::fs::remove_file(destination);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn sha256_file(path: &Path) -> Result<String> {
+    use sha2::{Digest as _, Sha256};
+    use std::io::Read as _;
+
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1024 * 1024];
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn write_sidecar(path: &Path, digest: &str) -> Result<()> {
+    let mut sidecar = path.as_os_str().to_os_string();
+    sidecar.push(".sha256");
+    getnotic_core::library::write_atomic(
+        &PathBuf::from(sidecar),
+        digest.to_ascii_lowercase().as_bytes(),
+    )?;
+    Ok(())
+}
+
 #[derive(Serialize, Deserialize)]
 struct Marker {
     id: String,
@@ -575,6 +736,39 @@ mod tests {
     use super::*;
 
     const RELEASES: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download";
+    const FIXTURE_PARTS: [DownloadPart; 2] = [
+        DownloadPart {
+            url: "https://models.example/encoder.onnx",
+            sha256: "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed",
+            size: 3,
+            file: "encoder.onnx",
+        },
+        DownloadPart {
+            url: "https://models.example/decoder.onnx",
+            sha256: "3fc4ccfe745870e2c0d99f71f30ff0656c8dedd41cc1d7d3d376b0dbe685e2f3",
+            size: 3,
+            file: "decoder.onnx",
+        },
+    ];
+    const FIXTURE_FILES: [&str; 2] = ["encoder.onnx", "decoder.onnx"];
+    const FIXTURE_MODEL: SpeechModel = SpeechModel {
+        id: "fixture-multifile",
+        display_name: "Fixture multi-file model",
+        kind: ModelKind::VoiceActivity,
+        languages: &[],
+        archive: DownloadInfo {
+            url: "https://models.example/encoder.onnx",
+            sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            size: 6,
+            archive_root: None,
+        },
+        downloads: &FIXTURE_PARTS,
+        files: &FIXTURE_FILES,
+        summary: "Test fixture.",
+        license: "MIT",
+        supports_prompt: false,
+    };
+    const FIXTURE_CATALOG: &[SpeechModel] = &[FIXTURE_MODEL];
 
     #[test]
     fn catalog_is_consistent() {
@@ -647,6 +841,94 @@ mod tests {
         );
         assert_eq!(supporting_ids(false), vec!["silero-vad"]);
         assert_eq!(supporting_ids(true).len(), 3);
+    }
+
+    #[test]
+    fn verified_speech_file_import_is_atomic_and_rejects_wrong_digest() {
+        use sha2::{Digest as _, Sha256};
+
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("model.onnx");
+        let destination = dir.path().join("models/model.onnx");
+        let bytes = b"fixed speech model bytes";
+        std::fs::write(&source, bytes).unwrap();
+        let digest = hex::encode(Sha256::digest(bytes));
+
+        install_verified_source(&source, &destination, bytes.len() as u64, &digest).unwrap();
+        assert_eq!(std::fs::read(&destination).unwrap(), bytes);
+        assert_eq!(
+            std::fs::read_to_string(format!("{}.sha256", destination.display()))
+                .ok()
+                .as_deref(),
+            Some(digest.as_str())
+        );
+
+        let wrong = dir.path().join("wrong.onnx");
+        std::fs::write(&wrong, b"different bytes").unwrap();
+        assert!(
+            install_verified_source(
+                &wrong,
+                &dir.path().join("bad.onnx"),
+                bytes.len() as u64,
+                &digest
+            )
+            .is_err()
+        );
+        assert!(!dir.path().join("bad.onnx").exists());
+    }
+
+    #[test]
+    fn local_import_matches_a_pinned_direct_model_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = LibraryPaths::new(dir.path().join("library"));
+        let source = dir.path().join("offline.onnx");
+        std::fs::write(&source, b"fixed speech model bytes").unwrap();
+        let direct = SpeechModel {
+            id: "fixture-direct",
+            display_name: "Fixture direct model",
+            kind: ModelKind::VoiceActivity,
+            languages: &[],
+            archive: DownloadInfo {
+                url: "https://models.example/fixture.onnx",
+                sha256: "9baef3b6a96f6bc9b462ed67f139563a6c7c38e2f2197489b0f41f44e6c57ec1",
+                size: 24,
+                archive_root: None,
+            },
+            downloads: &[],
+            files: &["fixture.onnx"],
+            summary: "Test fixture.",
+            license: "MIT",
+            supports_prompt: false,
+        };
+        let catalog = [direct];
+        let imported = import_from_catalog(&paths, &[source.clone()], &catalog).unwrap();
+        assert_eq!(imported.id, direct.id);
+        assert_eq!(
+            std::fs::read(model_file(&paths, imported, "fixture.onnx")).unwrap(),
+            b"fixed speech model bytes"
+        );
+        assert_eq!(std::fs::read(source).unwrap(), b"fixed speech model bytes");
+    }
+
+    #[test]
+    fn local_import_requires_every_pinned_part_from_the_same_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = LibraryPaths::new(dir.path().join("library"));
+        let encoder = dir.path().join("offline-encoder.bin");
+        let decoder = dir.path().join("offline-decoder.bin");
+        std::fs::write(&encoder, b"one").unwrap();
+        std::fs::write(&decoder, b"two").unwrap();
+
+        assert!(
+            import_from_catalog(&paths, std::slice::from_ref(&encoder), FIXTURE_CATALOG).is_err()
+        );
+        let imported =
+            import_from_catalog(&paths, &[encoder.clone(), decoder.clone()], FIXTURE_CATALOG)
+                .unwrap();
+        assert_eq!(imported.id, FIXTURE_MODEL.id);
+        assert!(download_part_dest(&paths, imported, &FIXTURE_PARTS[0]).is_file());
+        assert!(download_part_dest(&paths, imported, &FIXTURE_PARTS[1]).is_file());
+        assert!(import_from_catalog(&paths, &[encoder, decoder], FIXTURE_CATALOG).is_ok());
     }
 
     #[test]

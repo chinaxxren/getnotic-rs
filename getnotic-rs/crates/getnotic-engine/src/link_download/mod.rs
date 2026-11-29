@@ -16,7 +16,8 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
-pub use tools::{Tool, install_tool};
+pub(crate) use tools::ToolManager;
+pub use tools::{Tool, ToolStatus, install_tool, remove_tool, status as tool_status};
 
 pub const APP_NAME: &str = "Downloaded link";
 
@@ -37,15 +38,36 @@ pub enum Failure {
     Storage,
     Transcription,
 }
+impl Failure {
+    /// Stable, locale-independent identifier for logs and future task APIs.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Cancelled => "cancelled",
+            Self::Authentication => "authentication_required",
+            Self::BrowserAccessDenied => "browser_access_denied",
+            Self::SiteCookiesInvalid => "site_cookies_invalid",
+            Self::SiteCookiesStorage => "site_cookies_storage",
+            Self::SiteCookiesRejected => "site_cookies_rejected",
+            Self::MissingDownloader => "missing_downloader",
+            Self::MissingFfmpeg => "missing_ffmpeg",
+            Self::MissingJavascript => "missing_javascript_runtime",
+            Self::MissingModel => "missing_model",
+            Self::Browser => "browser_access_failed",
+            Self::Download => "download_failed",
+            Self::Storage => "storage_failed",
+            Self::Transcription => "transcription_failed",
+        }
+    }
+}
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(getnotic_i18n::tr(match self {
             Self::Cancelled => "Link download cancelled.",
             Self::Authentication => "The website denied the download request. Browser sign-in may help, but the site may still block downloads.",
             Self::BrowserAccessDenied => "The website still denied the download request after retrying with browser sign-in. Signing in again may not resolve this.",
-            Self::SiteCookiesInvalid => "Choose a Netscape cookies.txt file with valid cookies for this site.",
+            Self::SiteCookiesInvalid => "Could not use the current site's browser cookies. Check that you are signed in and try again.",
             Self::SiteCookiesStorage => "Could not access saved site cookies. Check the system credential store.",
-            Self::SiteCookiesRejected => "The saved site cookies expired or the website denied access. Import fresh cookies or remove them.",
+            Self::SiteCookiesRejected => "The site rejected its saved cookies. Sign in in your browser and capture the link again to refresh them, or remove the saved site cookies.",
             Self::MissingDownloader => "Install yt-dlp to download links, then try again.",
             Self::MissingFfmpeg => "FFmpeg is missing or cannot run. Download or repair FFmpeg and ffprobe, then retry. Subtitle downloads do not need them.",
             Self::MissingJavascript => "This link requires a JavaScript runtime. Install Deno and try again.",
@@ -58,6 +80,34 @@ impl std::fmt::Display for Failure {
     }
 }
 impl std::error::Error for Failure {}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::Failure;
+
+    #[test]
+    fn failure_codes_are_stable_and_unique() {
+        let failures = [
+            Failure::Cancelled,
+            Failure::Authentication,
+            Failure::BrowserAccessDenied,
+            Failure::SiteCookiesInvalid,
+            Failure::SiteCookiesStorage,
+            Failure::SiteCookiesRejected,
+            Failure::MissingDownloader,
+            Failure::MissingFfmpeg,
+            Failure::MissingJavascript,
+            Failure::MissingModel,
+            Failure::Browser,
+            Failure::Download,
+            Failure::Storage,
+            Failure::Transcription,
+        ];
+        let codes: std::collections::HashSet<_> = failures.iter().map(|f| f.code()).collect();
+        assert_eq!(codes.len(), failures.len());
+        assert_eq!(Failure::SiteCookiesRejected.code(), "site_cookies_rejected");
+    }
+}
 
 #[derive(Clone, Debug)]
 pub enum Progress {

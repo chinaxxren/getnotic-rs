@@ -4,7 +4,7 @@
 use getnotic_core::Settings;
 use getnotic_core::settings::AppTheme;
 
-use crate::state::SettingsCategory::{self, General, Models, Privacy, Storage};
+use crate::state::SettingsCategory::{self, General, Models, Privacy, Resources, Storage};
 
 pub struct Entry {
     pub id: &'static str,
@@ -138,7 +138,7 @@ pub const ENTRIES: &[Entry] = &[
     },
     Entry {
         id: "settings.models",
-        title: "Models",
+        title: "Model configuration",
         category: Models,
         aliases: "transcribe think model llm whisper qwen download",
         value: details,
@@ -169,9 +169,16 @@ pub const ENTRIES: &[Entry] = &[
     },
     Entry {
         id: "settings.modelStorage",
-        title: "Model Storage",
+        title: "Local resources",
+        category: Resources,
+        aliases: "download update remove delete models runtime speech transcription summary translation ocr ffmpeg yt-dlp deno tools",
+        value: details,
+    },
+    Entry {
+        id: "settings.libraryStorageUsage",
+        title: "Library storage usage",
         category: Storage,
-        aliases: "disk space remove delete unused downloaded models folder",
+        aliases: "disk space clear update cache",
         value: details,
     },
     Entry {
@@ -225,7 +232,8 @@ pub fn category_title(category: SettingsCategory) -> &'static str {
 fn category_key(category: SettingsCategory) -> &'static str {
     match category {
         General => "General",
-        Models => "Models",
+        Models => "Model configuration",
+        Resources => "Local resources",
         Storage => "Storage",
         Privacy => "Privacy & Data",
     }
@@ -236,13 +244,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn model_storage_search_opens_the_storage_category() {
-        for (query, locale) in [("model storage", "en"), ("模型存储空间", "zh-Hans")] {
-            assert!(
-                search_in(query, locale).iter().any(|entry| {
-                    entry.id == "settings.modelStorage" && entry.category == Storage
-                })
-            );
+    fn local_resource_search_opens_resource_management() {
+        for (query, locale) in [("local resources", "en"), ("本地资源", "zh-Hans")] {
+            assert!(search_in(query, locale).iter().any(|entry| {
+                entry.id == "settings.modelStorage" && entry.category == Resources
+            }));
         }
         assert_eq!(
             getnotic_i18n::translate("zh-Hans", category_key(Storage)),

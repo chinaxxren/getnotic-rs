@@ -264,12 +264,17 @@ impl Updater {
     /// Deletes downloads and unpacked updates (at startup, and once one is
     /// installed).
     pub fn clear_work_dir(&self) {
-        match std::fs::remove_dir_all(&self.work_dir) {
-            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
-                log::warn!("could not remove {}: {err}", self.work_dir.display());
-            }
-            _ => {}
+        if let Err(err) = remove_update_cache(&self.work_dir) {
+            log::warn!("could not remove {}: {err}", self.work_dir.display());
         }
+    }
+}
+
+/// Removes the updater's scratch directory. Call only while no install is active.
+pub fn remove_update_cache(work_dir: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(work_dir) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
     }
 }
 
@@ -432,6 +437,7 @@ mod tests {
         assert!(folder.starts_with(work.path()));
         updater.clear_work_dir();
         assert!(!work.path().exists());
+        remove_update_cache(work.path()).unwrap();
     }
 
     #[test]

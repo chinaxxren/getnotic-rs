@@ -46,6 +46,11 @@ flate2 = "1"
 bzip2 = "0.6"
 # Claude plan requests run in a private, temporary working folder.
 tempfile.workspace = true
+# PDF OCR: pure-Rust PP-OCRv6 inference over pinned ONNX models.
+pure-onnx-ocr = { version = "0.3.2", default-features = false, features = ["multithread"] }
+lopdf = "0.45"
+pdf-inspector = "1.27"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

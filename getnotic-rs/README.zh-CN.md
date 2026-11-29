@@ -27,9 +27,9 @@ GETNOTIC_TRANSCRIPTION_WS_URL=wss://your-host/ws/transcription
 | Excel | `.xls`、`.xlsx`、`.xlsm`、`.xlsb` |
 | OpenDocument | `.odt`、`.ods`、`.odp` |
 | 富文本、EPUB、CSV | `.rtf`、`.epub`、`.csv` |
-| 带文本层的 PDF | `.pdf` |
+| PDF（含使用本地 OCR 的扫描页） | `.pdf` |
 
-转换不会保留原排版或内嵌图片。含有需要 OCR 的扫描页的 PDF 会被拒绝，不会上传，也不会仅导入其中一部分。
+转换不会保留原排版或内嵌图片。应用优先读取原生文本层；没有可用文本的页面使用可选的 PP-OCRv6 Small 模型在本机识别，PDF 页面和识别文字不会上传。模型需在「设置 → 本地资源」中明确下载。
 
 ## 平台支持
 
@@ -124,7 +124,9 @@ Hyprland 的全局快捷键在 `~/.config/hypr/bindings.lua` 或 `hyprland.conf`
 
 APT 软件源为 `/etc/apt/sources.list.d/getnotic.sources`，密钥在 `/usr/share/keyrings`；DNF 软件源为 `/etc/yum.repos.d/getnotic.repo`，密钥在 `/etc/pki/rpm-gpg`。升级不会覆盖用户对这些文件的修改；用 `Enabled: no` 或 `enabled=0` 停止对应源的更新。软件源保留三个稳定版本，不含预发行版。openSUSE 的 zypper 不读取 `/etc/yum.repos.d`，因此需按提示手动安装新包。
 
-首次启动可选择界面语言并检查麦克风和系统音频。转录、总结和语义搜索模型可随后在「设置 → 模型」选择和下载。资料库默认位于 Linux 的 `~/.local/share/GetNotic` 或 Windows 的 `%LOCALAPPDATA%\GetNotic`。可用 `GETNOTIC_STORAGE_ROOT` 或 `--getnotic-storage-root <dir>` 指定目录。日志在资料库的 `logs` 文件夹中。
+首次启动可选择界面语言并检查麦克风和系统音频。转录、总结和语义搜索模型可随后在「设置 → 模型」选择和下载。在「设置 → 存储」可导入目录中已固定校验值的 GGUF、CPU/Vulkan llama.cpp 运行时压缩包、语音模型 archive/单文件，也可导入多文件语音模型。多文件语音模型需要一次选齐对应文件，应用会逐个核对大小和 SHA-256。资料库默认位于 Linux 的 `~/.local/share/GetNotic` 或 Windows 的 `%LOCALAPPDATA%\GetNotic`。可用 `GETNOTIC_STORAGE_ROOT` 或 `--getnotic-storage-root <dir>` 指定目录。日志在资料库的 `logs` 文件夹中。
+
+「设置 → 存储」也会显示应用更新缓存的占用。更新程序空闲时，可以点击「清理更新缓存」删除临时更新文件。再次安装未完成的更新时会重新下载。
 
 ## 实时 WebSocket 转录与翻译
 
@@ -226,11 +228,11 @@ cargo run -p getnotic-engine --example process_meeting -- <library> mic.wav syst
 
 字幕导入或音频转录完成后，按 `auto_summarize` 设置进入持久处理队列。可在「添加下载」选择本地翻译语言；默认简体中文，选择「不翻译」只影响本批。该项独立于实时翻译设置，重试和重启后仍有效。源语言来自实际字幕或转录，不取麦克风语言；源和目标相同时跳过。内置模型先生成总结再翻译；缺模型时任务等待，不会自动下载或使用远程推理。对已有笔记执行「生成总结」或「重试」时，可补建翻译任务，无需重新下载媒体。
 
-从「添加下载」提交的音视频先匿名尝试；如果因登录或访问限制失败，并且用户仍在下载页面，则使用默认浏览器的最近配置文件重试一次。扩展提交的音视频、或没有授权的重试，可从失败详情授权。支持 Chrome、Chromium、Edge、Brave、Firefox，以及 macOS 上的 Safari；加密、系统权限或站点限制可能导致读取失败。离开页面会取消使用浏览器授权的工作并清除授权，公开任务仍可继续。网页抓取不读取浏览器 Cookie。
+从桌面端「添加下载」提交的音视频先匿名尝试；如果因登录或访问限制失败，并且用户仍在下载页面，则可使用默认浏览器的最近配置文件重试一次。扩展提交网页或音视频时，通过用户点击触发的 `activeTab` 临时访问权限自动附上当前 HTTPS 站点 Cookie；不会额外逐站点弹框。站点 Cookie 同时供桌面端网页抓取和媒体下载复用。扩展声明 `cookies` API 权限，但不请求对所有网站的持续访问权限。默认浏览器回退支持 Chrome、Chromium、Edge、Brave、Firefox，以及 macOS 上的 Safari；加密、系统权限或站点限制可能导致读取失败。离开页面会取消使用浏览器授权的工作并清除授权，公开任务仍可继续。
 
 排查时在资料库的 `logs/getnotic.log` 中搜索 `getnotic_engine::link_download`，通过 `run_id` 关联阶段、子进程结果和登录重试。日志记录 `http_403`、`cookie_decryption` 等错误标记，不保留下载器原始输出。应用禁用用户自定义 yt-dlp 配置和插件，不支持播放列表及直播流。
 
-反复从同一个 HTTPS 站点下载时，在任务的「更多 → 导入本站 Cookie」中选择 Netscape 格式的 `cookies.txt`。桌面端按主机名在系统凭据库保存一份，之后同主机名的任务（包括扩展提交的链接）自动复用。再次导入会覆盖旧凭据；「移除本站 Cookie」可停止复用。网页任务只在向原 HTTPS 来源请求 HTML 时发送 Cookie，不随请求发送给图片服务或跨站重定向目标。
+从浏览器扩展提交 HTTPS 网页或音视频时，用户点击扩展会让浏览器临时开放当前标签页；扩展读取该站点适用的 Cookie 并与 URL 一起交给桌面端，不再额外逐站点弹授权框。扩展声明 `cookies` API 权限，但不请求对所有网站的持续访问权限。GetNotic 校验后按主机名在系统凭据库保存一份，后续网页和音视频任务自动复用。「移除本站 Cookie」可停止复用。Cookie 只随匹配的 HTTPS 请求发送，不会带到无关站点或跨站重定向目标。
 
 音视频队列处理 B 站、YouTube、抖音、TikTok、微博、知乎、X 和小红书链接。桌面端按可用字幕优先、音频本地转录兜底的顺序处理。抖音、TikTok、微博和知乎会使用固定的站点 Referer，实际下载受站点响应和已安装的 yt-dlp 提取器影响。播客可提交单集或直链，提交 `.rss` 或 `.xml` 订阅源会导入其中第一集。
 
@@ -238,9 +240,9 @@ cargo run -p getnotic-engine --example process_meeting -- <library> mic.wav syst
 
 公众号使用文章正文容器，小红书优先读取对应笔记的内嵌数据，只有网页元数据时标注预览。X 保留目标帖子的原始换行、条目和图片，长文沿用标题、正文和封面的专用提取规则。
 
-切到「网页」标签，每行输入一个网页链接。桌面端获取 HTML，提取主要内容为文本笔记；没有导入本站 Cookie 时匿名抓取。抓取完成后，可从任务的「更多 → 整理 Markdown」修复被抓成纯文本的 Markdown 格式，再用内置本地文本模型去除明显的网页杂项，或在缺标题时补标题。模型不可用时也可保存格式修复结果。整理不改写正文、不重新下载图片，成功后另存为文本笔记。需要 `.md` 文件时再点「导出 Markdown」。网页任务不翻译、不总结。
+切到「网页」标签，每行输入一个网页链接。桌面端获取 HTML，提取主要内容为文本笔记；从浏览器扩展提交时会自动携带当前 HTTPS 站点 Cookie，不需要手动导入。直接粘贴到桌面的任务可复用之前从扩展保存的本站 Cookie。抓取完成后，可从任务的「更多 → 整理 Markdown」修复被抓成纯文本的 Markdown 格式，再用内置本地文本模型去除明显的网页杂项，或在缺标题时补标题。模型不可用时也可保存格式修复结果。整理不改写正文、不重新下载图片，成功后另存为文本笔记。需要 `.md` 文件时再点「导出 Markdown」。网页任务不翻译、不总结。
 
-[浏览器扩展](browser-capture/README.md)只提交当前链接。网页抓取、正文提取、图片入库和音视频下载都由桌面端完成。扩展不回填网页内容，也不把浏览器登录状态传给桌面端。桌面端仍可手动导入另行保存的 HTML。
+[浏览器扩展](browser-capture/README.md)提交当前链接及当前 HTTPS 站点适用的 Cookie。网页抓取、正文提取、图片入库和音视频下载都由桌面端完成。扩展不读取或回填网页正文、HTML 或图片。桌面端仍可手动导入另行保存的 HTML。
 
 ## 界面语言
 

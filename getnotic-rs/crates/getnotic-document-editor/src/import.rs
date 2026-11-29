@@ -37,6 +37,45 @@ pub fn converted(path: &Path) -> Result<Document> {
     parse_markdown(path, &text, false)
 }
 
+pub fn needs_pdf_ocr(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<anydoc::ConvertError>(),
+        Some(anydoc::ConvertError::NeedsOcr { .. })
+    )
+}
+
+/// Repeats a PDF conversion with local OCR for only the scanned/image-only
+/// pages. The caller must invoke this only after [`converted`] reports
+/// [`anydoc::ConvertError::NeedsOcr`].
+pub fn converted_pdf_with_ocr(
+    path: &Path,
+    paths: &getnotic_core::LibraryPaths,
+) -> Result<Document> {
+    anyhow::ensure!(
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf")),
+        "PDF OCR only supports PDF files"
+    );
+    const MAX_BYTES: u64 = 64 * 1024 * 1024;
+    let metadata = std::fs::metadata(path)?;
+    anyhow::ensure!(metadata.is_file(), "Not a regular file");
+    anyhow::ensure!(
+        metadata.len() <= MAX_BYTES,
+        "Document exceeds the 64 MiB import limit"
+    );
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    anyhow::ensure!(
+        bytes.len() as u64 <= MAX_BYTES,
+        "Document exceeds the 64 MiB import limit"
+    );
+    let text = getnotic_ai::pdf_ocr::to_markdown(&bytes, paths)?;
+    parse_markdown(path, &text, false)
+}
+
 fn parse_markdown(path: &Path, text: &str, import_images: bool) -> Result<Document> {
     let text = text.trim_start_matches('\u{feff}');
     let title = path
@@ -100,7 +139,9 @@ fn resolve_images(blocks: &mut [Block], base: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::{can_convert, converted, markdown, parse_markdown};
+    use super::{
+        can_convert, converted, converted_pdf_with_ocr, markdown, needs_pdf_ocr, parse_markdown,
+    };
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -167,6 +208,15 @@ mod tests {
             err.downcast_ref::<anydoc::ConvertError>(),
             Some(anydoc::ConvertError::NeedsOcr { .. })
         ));
+        assert!(needs_pdf_ocr(&err));
+    }
+
+    #[test]
+    fn scanned_pdf_fallback_names_the_missing_local_model() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = getnotic_core::LibraryPaths::new(directory.path());
+        let error = converted_pdf_with_ocr(&fixture("scan.pdf"), &paths).unwrap_err();
+        assert!(error.to_string().contains("PP-OCRv6 Small"));
     }
 
     #[test]

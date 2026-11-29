@@ -26,6 +26,7 @@ const MMPROJ_FILE: &str = "mmproj-LFM3-Audio-2B-Q8_0.gguf";
 const MMPROJ_SIZE: u64 = 303_811_840;
 const MMPROJ_SHA256: &str = "2b6648b1fd48af16aa0877b0592b144d15070783673e038a379fdbc51d40e365";
 const AUDIO_RATE: u32 = 16_000;
+const FORCED_LANGUAGE_CHUNK_FRAMES: usize = 2 * AUDIO_RATE as usize;
 
 static MODEL_ENTRY: ModelEntry = ModelEntry {
     id: ID,
@@ -116,6 +117,8 @@ pub(crate) struct Session {
     frames: usize,
     segment_start: usize,
     language: Option<String>,
+    live_asr: bool,
+    uncommitted_frames: usize,
     current: String,
     published: String,
 }
@@ -134,6 +137,10 @@ impl Session {
         anyhow::ensure!(!cancel.load(Ordering::Relaxed), "LFM3 setup cancelled");
         let entry = &MODEL_ENTRY;
         let lease = runtime.lease(Role::Lfm3, entry)?;
+        let language = language
+            .filter(|value| !value.is_empty() && *value != "auto")
+            .map(ToOwned::to_owned);
+        let live_asr = language.is_none();
         let address = ("127.0.0.1", lease.port())
             .to_socket_addrs()?
             .next()
@@ -142,10 +149,7 @@ impl Session {
             .context("could not connect to the local llama.cpp server")?;
         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
         stream.set_write_timeout(Some(Duration::from_secs(3)))?;
-        let url = format!(
-            "ws://127.0.0.1:{}/v1/realtime?intent=transcription",
-            lease.port()
-        );
+        let url = realtime_url(lease.port(), live_asr);
         let mut request = url.into_client_request()?;
         request.headers_mut().insert(
             tungstenite::http::header::AUTHORIZATION,
@@ -158,16 +162,16 @@ impl Session {
             socket,
             frames: 0,
             segment_start: 0,
-            language: language
-                .filter(|value| !value.is_empty() && *value != "auto")
-                .map(ToOwned::to_owned),
+            language,
+            live_asr,
+            uncommitted_frames: 0,
             current: String::new(),
             published: String::new(),
         };
         session.wait_for("session.created", Duration::from_secs(10))?;
         session.send(&session_update(session.language.as_deref()))?;
         let updated = session.wait_for("session.updated", Duration::from_secs(10))?;
-        let applied_language = validate_applied_language(&updated, session.language.as_deref())?;
+        let applied_language = validate_session_update(&updated, session.language.as_deref())?;
         log::info!(
             "LFM3 realtime session configured source_language={}",
             applied_language.as_deref().unwrap_or("auto")
@@ -263,18 +267,24 @@ impl Session {
             "LFM3 transcription cancelled"
         );
         self.frames += samples.len();
+        self.uncommitted_frames += samples.len();
         if !samples.is_empty() {
             self.send(&json!({
                 "type": "input_audio_buffer.append",
                 "audio": encode_pcm16(samples)
             }))?;
         }
-        if flush {
+        // Forced-language LFM3 uses the conversation transcription path, which
+        // produces text on commit instead of streaming the language-agnostic ASR prompt.
+        let commit =
+            flush || (!self.live_asr && self.uncommitted_frames >= FORCED_LANGUAGE_CHUNK_FRAMES);
+        if commit {
             self.send(&json!({"type":"input_audio_buffer.commit"}))?;
+            self.uncommitted_frames = 0;
         }
 
         let deadline = Instant::now()
-            + if flush {
+            + if commit {
                 Duration::from_secs(10)
             } else {
                 Duration::from_millis(40)
@@ -289,14 +299,14 @@ impl Session {
                 if let Some(update) = self.publish_event(event)? {
                     latest = Some(update);
                 }
-                if flush && completed {
+                if commit && completed {
                     break;
                 }
-            } else if !flush {
+            } else if !commit {
                 break;
             }
         }
-        if flush && !completed {
+        if commit && !completed {
             bail!("LFM3 did not finish the committed audio before timeout");
         }
         Ok(latest)
@@ -345,7 +355,10 @@ fn encode_pcm16(samples: &[f32]) -> String {
 fn session_update(language: Option<&str>) -> Value {
     let mut event = json!({
         "type": "session.update",
-        "session": { "audio": { "input": { "format": { "type": "audio/pcm", "rate": AUDIO_RATE } } } }
+        "session": {
+            "type": "transcription",
+            "audio": { "input": { "format": { "type": "audio/pcm", "rate": AUDIO_RATE } } }
+        }
     });
     if let Some(language) = language {
         event["session"]["audio"]["input"]["transcription"]["language"] =
@@ -354,7 +367,20 @@ fn session_update(language: Option<&str>) -> Value {
     event
 }
 
-fn validate_applied_language(updated: &Value, requested: Option<&str>) -> Result<Option<String>> {
+fn realtime_url(port: u16, live_asr: bool) -> String {
+    let suffix = if live_asr {
+        "?intent=transcription"
+    } else {
+        ""
+    };
+    format!("ws://127.0.0.1:{port}/v1/realtime{suffix}")
+}
+
+fn validate_session_update(updated: &Value, requested: Option<&str>) -> Result<Option<String>> {
+    anyhow::ensure!(
+        updated.pointer("/session/type").and_then(Value::as_str) == Some("transcription"),
+        "llama.cpp did not enter LFM3 transcription mode"
+    );
     let applied = updated
         .pointer("/session/audio/input/transcription/language")
         .and_then(Value::as_str);
@@ -427,6 +453,7 @@ mod tests {
     #[test]
     fn session_update_sets_pcm_rate_and_optional_language() {
         let event = session_update(Some("zh"));
+        assert_eq!(event["session"]["type"], "transcription");
         assert_eq!(
             event["session"]["audio"]["input"]["format"]["rate"],
             AUDIO_RATE
@@ -442,6 +469,7 @@ mod tests {
     fn session_update_acknowledgement_must_match_requested_language() {
         let response = json!({
             "session": {
+                "type": "transcription",
                 "audio": {
                     "input": {
                         "transcription": { "language": "zh" }
@@ -450,10 +478,27 @@ mod tests {
             }
         });
         assert_eq!(
-            validate_applied_language(&response, Some("zh")).unwrap(),
+            validate_session_update(&response, Some("zh")).unwrap(),
             Some("zh".into())
         );
-        assert!(validate_applied_language(&response, Some("en")).is_err());
-        assert!(validate_applied_language(&response, None).is_err());
+        assert!(validate_session_update(&response, Some("en")).is_err());
+        assert!(validate_session_update(&response, None).is_err());
+        assert!(validate_session_update(
+            &json!({"session":{"type":"transcription","audio":{"input":{"transcription":{"language":null}}}}}),
+            None
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn forced_language_uses_configurable_transcription_session() {
+        assert_eq!(
+            realtime_url(17_876, true),
+            "ws://127.0.0.1:17876/v1/realtime?intent=transcription"
+        );
+        assert_eq!(
+            realtime_url(17_876, false),
+            "ws://127.0.0.1:17876/v1/realtime"
+        );
     }
 }

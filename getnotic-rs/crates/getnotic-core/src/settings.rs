@@ -40,6 +40,13 @@ fn default_true() -> bool {
     true
 }
 
+fn transcription_base_url(config: &TranscriptionProviderConfig) -> &str {
+    match config {
+        TranscriptionProviderConfig::Local { .. } => "",
+        TranscriptionProviderConfig::Remote { base_url, .. } => base_url,
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum GlobalAskMode {
@@ -115,7 +122,7 @@ pub struct Settings {
     pub retention_days: u32,
     // Retained only to preserve the cleanup policy for legacy screen records.
     #[serde(rename = "keepOCRTextForever")]
-    pub keep_ocr_text_forever: bool,
+    pub keep_screen_text_forever: bool,
 
     // Models
     pub transcription_model: String,
@@ -204,7 +211,7 @@ impl Default for Settings {
             coding_agent_reads_codex: true,
 
             retention_days: 14,
-            keep_ocr_text_forever: false,
+            keep_screen_text_forever: false,
 
             transcription_model: "qwen3-asr-0.6b".into(),
             transcription_language: "auto".into(),
@@ -245,6 +252,74 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Strictly validates an imported settings object and merges its fields
+    /// over the current settings. Unknown keys are rejected instead of lost.
+    pub fn import_json(bytes: &[u8], current: &Self) -> anyhow::Result<(Self, Vec<String>)> {
+        anyhow::ensure!(
+            bytes.len() <= 1024 * 1024,
+            "Settings file is larger than 1 MiB."
+        );
+        let serde_json::Value::Object(imported) = serde_json::from_slice(bytes)? else {
+            anyhow::bail!("Settings file must contain a JSON object.");
+        };
+        let serde_json::Value::Object(mut merged) = serde_json::to_value(current)? else {
+            anyhow::bail!("Current settings could not be serialized.");
+        };
+        for (key, value) in imported {
+            anyhow::ensure!(merged.contains_key(&key), "Unknown setting: {key}");
+            merged.insert(key, value);
+        }
+        let imported: Self = serde_json::from_value(serde_json::Value::Object(merged.clone()))?;
+        imported.validate_import()?;
+        let serde_json::Value::Object(current) = serde_json::to_value(current)? else {
+            unreachable!();
+        };
+        let changed = merged
+            .iter()
+            .filter(|(key, value)| current.get(*key) != Some(*value))
+            .map(|(key, _)| key.clone())
+            .collect();
+        Ok((imported, changed))
+    }
+
+    fn validate_import(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            (1..=90).contains(&self.retention_days),
+            "Retention must be between 1 and 90 days."
+        );
+        anyhow::ensure!(
+            self.day_digest_hour < 24,
+            "Digest hour must be between 0 and 23."
+        );
+        anyhow::ensure!(
+            !self.app_language.trim().is_empty() && self.app_language.len() <= 32,
+            "Application language preference is invalid."
+        );
+        anyhow::ensure!(
+            matches!(
+                self.llama_backend.as_str(),
+                "auto" | "cuda" | "vulkan" | "cpu"
+            ),
+            "Unsupported llama.cpp backend."
+        );
+        for url in [
+            self.openai_base_url.as_str(),
+            self.ollama_base_url.as_str(),
+            transcription_base_url(&self.transcription_config.default),
+        ] {
+            if !url.trim().is_empty() {
+                validate_import_endpoint(url)?;
+            }
+        }
+        if let Some(config) = self.remote_transcription_config.as_ref() {
+            let url = transcription_base_url(config);
+            if !url.trim().is_empty() {
+                validate_import_endpoint(url)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Loads settings, falling back to defaults for anything missing or unreadable.
     /// A field with the wrong type falls back on its own; the rest still load.
     pub fn load(path: &Path) -> Self {
@@ -393,6 +468,22 @@ impl Settings {
     pub fn think_plan(&self) -> Option<SubscriptionPlan> {
         SubscriptionPlan::for_backend(self.summarizer_backend)
     }
+}
+
+fn validate_import_endpoint(value: &str) -> anyhow::Result<()> {
+    let origin = crate::access::origin_of(value);
+    let scheme = value.split_once("://").map(|(scheme, _)| scheme);
+    let authority = value
+        .split_once("://")
+        .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or_default());
+    anyhow::ensure!(
+        matches!(scheme, Some("http" | "https"))
+            && origin.is_some()
+            && !authority.unwrap_or_default().contains('@')
+            && crate::access::remote_endpoint_block_reason(value).is_none(),
+        "Configured model endpoints must be valid HTTP(S) URLs without embedded credentials, and public endpoints must use HTTPS."
+    );
+    Ok(())
 }
 
 pub fn split_list(raw: &str) -> Vec<String> {
@@ -622,6 +713,38 @@ impl ReasoningLevel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_import_merges_known_fields_and_reports_changes() {
+        let current = Settings {
+            app_language: "en".into(),
+            day_digest_hour: 9,
+            ..Settings::default()
+        };
+        let (imported, changed) =
+            Settings::import_json(br#"{"appTheme":"dark","retentionDays":30}"#, &current).unwrap();
+        assert_eq!(imported.app_theme, AppTheme::Dark);
+        assert_eq!(imported.retention_days, 30);
+        assert_eq!(imported.app_language, "en");
+        assert_eq!(imported.day_digest_hour, 9);
+        assert_eq!(changed, ["appTheme", "retentionDays"]);
+    }
+
+    #[test]
+    fn settings_import_rejects_unknown_invalid_and_unsafe_values() {
+        let current = Settings::default();
+        for bytes in [
+            br#"{"unknownSetting":true}"#.as_slice(),
+            br#"{"retentionDays":0}"#.as_slice(),
+            br#"{"dayDigestHour":24}"#.as_slice(),
+            br#"{"llamaBackend":"mystery"}"#.as_slice(),
+            br#"{"openAIBaseURL":"http://public.example/v1"}"#.as_slice(),
+            br#"{"openAIBaseURL":"https://user:password@example.com/v1"}"#.as_slice(),
+        ] {
+            assert!(Settings::import_json(bytes, &current).is_err());
+        }
+        assert!(Settings::import_json(&vec![b' '; 1024 * 1024 + 1], &current).is_err());
+    }
 
     #[test]
     fn translation_model_upgrade_preserves_summary_and_remote_configuration() {

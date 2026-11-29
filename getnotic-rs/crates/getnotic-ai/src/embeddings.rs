@@ -65,7 +65,11 @@ pub fn index_pending(
         match index_with(&embedder, library, meeting) {
             Ok(_) => done += 1,
             Err(err) if crate::error::is_cancelled(&err) => return Err(err),
-            Err(err) => log::warn!("embedding meeting {} failed: {err:#}", meeting.short_id()),
+            Err(err) => log::warn!(
+                "embedding meeting {} failed: error_code={}",
+                meeting.short_id(),
+                crate::diagnostic_code(&err)
+            ),
         }
     }
     progress(pending.len(), pending.len());
@@ -133,7 +137,10 @@ pub fn hybrid_search(
             match semantic_meeting_hits(embedder, library, &query.text, query.limit.max(1) * 3) {
                 Ok(hits) => hits,
                 Err(err) => {
-                    log::warn!("semantic search unavailable: {err:#}");
+                    log::warn!(
+                        "semantic search unavailable: error_code={}",
+                        crate::diagnostic_code(&err)
+                    );
                     Vec::new()
                 }
             }
@@ -303,7 +310,10 @@ pub fn hybrid_knowledge(
         {
             Ok(hits) => hits,
             Err(error) => {
-                log::warn!("local note meaning search unavailable: {error:#}");
+                log::warn!(
+                    "local note meaning search unavailable: error_code={}",
+                    crate::diagnostic_code(&error)
+                );
                 Vec::new()
             }
         },

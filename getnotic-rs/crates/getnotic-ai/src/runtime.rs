@@ -189,6 +189,71 @@ pub fn asset(backend: LlamaBackend) -> Option<&'static RuntimeAsset> {
     ASSETS.iter().find(|a| a.backend == backend)
 }
 
+/// Stages a locally supplied, pinned non-CUDA runtime archive so the normal
+/// installer can extract and probe it without downloading the archive again.
+pub fn import_runtime_archive(
+    paths: &LibraryPaths,
+    source: &Path,
+) -> anyhow::Result<&'static RuntimeAsset> {
+    let size = std::fs::metadata(source)?.len();
+    let candidates = ASSETS
+        .iter()
+        .filter(|asset| asset.backend != LlamaBackend::Cuda && asset.size == size)
+        .collect::<Vec<_>>();
+    anyhow::ensure!(
+        !candidates.is_empty(),
+        "No runtime archive matches this file size."
+    );
+    let digest = download::sha256_file(source, None)?;
+    let asset = candidates
+        .into_iter()
+        .find(|asset| digest.eq_ignore_ascii_case(asset.sha256))
+        .ok_or_else(|| anyhow!("The runtime archive does not match a pinned build."))?;
+    stage_runtime_archive(paths, source, asset, &digest)?;
+    Ok(asset)
+}
+
+fn stage_runtime_archive(
+    paths: &LibraryPaths,
+    source: &Path,
+    asset: &RuntimeAsset,
+    digest: &str,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        std::fs::metadata(source)?.len() == asset.size
+            && download::sha256_file(source, None)?.eq_ignore_ascii_case(digest)
+            && digest.eq_ignore_ascii_case(asset.sha256),
+        "The runtime archive failed its pinned integrity check."
+    );
+    let downloads = paths.runtimes_dir().join("llama-cpp").join(".downloads");
+    std::fs::create_dir_all(&downloads)?;
+    let destination = downloads.join(asset.name);
+    if destination.exists() {
+        anyhow::ensure!(
+            download::sha256_file(&destination, None)
+                .is_ok_and(|current| current.eq_ignore_ascii_case(asset.sha256)),
+            "A different runtime archive already exists."
+        );
+        download::write_sidecar(&destination, digest)?;
+        return Ok(());
+    }
+    let mut staged = tempfile::NamedTempFile::new_in(&downloads)?;
+    std::io::copy(&mut std::fs::File::open(source)?, &mut staged)?;
+    staged.as_file().sync_all()?;
+    anyhow::ensure!(
+        download::sha256_file(staged.path(), None)?.eq_ignore_ascii_case(asset.sha256),
+        "The runtime archive changed while importing."
+    );
+    staged
+        .persist_noclobber(&destination)
+        .map_err(|error| error.error)?;
+    if let Err(error) = download::write_sidecar(&destination, digest) {
+        let _ = std::fs::remove_file(destination);
+        return Err(error);
+    }
+    Ok(())
+}
+
 /// Upper bound before probing system CUDA libraries. Auto keeps its Vulkan /
 /// CPU policy until native NVIDIA validation supports changing that default.
 pub fn download_bytes(preference: &str) -> u64 {
@@ -591,7 +656,10 @@ impl Installer {
                 // the verified files: setup reports the failure, and a retry
                 // repeats the check without downloading them again.
                 if let Err(error) = &checked {
-                    log::warn!("llama.cpp CUDA: keeping the downloaded runtime; {error:#}");
+                    log::warn!(
+                        "llama.cpp CUDA: keeping the downloaded runtime; error_code={}",
+                        crate::diagnostic_code(error)
+                    );
                 }
                 (Some(libraries), checked.is_err())
             } else {
@@ -815,7 +883,10 @@ impl Installer {
                         match self.device(binary, LlamaBackend::Vulkan) {
                             Ok(device) => Some(device),
                             Err(error) => {
-                                log::warn!("llama.cpp Vulkan device detection failed: {error:#}");
+                                log::warn!(
+                                    "llama.cpp Vulkan device detection failed: error_code={}",
+                                    crate::diagnostic_code(&error)
+                                );
                                 None
                             }
                         }
@@ -940,9 +1011,11 @@ fn deploy_vc_runtime(bundled: &Path, server_dir: &Path) {
         let staged = server_dir.join(format!("{name}.new"));
         let placed =
             std::fs::write(&staged, &bytes).and_then(|()| std::fs::rename(&staged, &target));
-        if let Err(err) = placed {
+        if placed.is_err() {
             let _ = std::fs::remove_file(&staged);
-            log::info!("llama.cpp: kept the current {name} beside llama-server: {err}");
+            log::info!(
+                "llama.cpp: kept the current {name} beside llama-server: error_code=storage_failed"
+            );
         }
     }
 }
@@ -2279,8 +2352,10 @@ impl RuntimeManager {
                         }
                     }
                 });
-            if let Err(err) = spawned {
-                log::warn!("could not start the idle-unload thread: {err}");
+            if spawned.is_err() {
+                log::warn!(
+                    "could not start the idle-unload thread: error_code=thread_start_failed"
+                );
             }
         });
     }
@@ -2313,6 +2388,37 @@ impl RuntimeManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtime_archive_import_stages_only_the_pinned_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = LibraryPaths::new(dir.path().join("library"));
+        let source = dir.path().join("runtime.zip");
+        let bytes = b"pinned runtime fixture";
+        std::fs::write(&source, bytes).unwrap();
+        let asset = RuntimeAsset {
+            backend: LlamaBackend::Cpu,
+            tag: "fixture-cpu",
+            name: "fixture-runtime.zip",
+            size: 22,
+            sha256: "20d19703ab25f1f20d069f1c8a30c68338cd36ec977f5462a52d14b48b375483",
+        };
+        let digest = asset.sha256.to_string();
+
+        stage_runtime_archive(&paths, &source, &asset, &digest).unwrap();
+        let staged = paths
+            .runtimes_dir()
+            .join("llama-cpp/.downloads/fixture-runtime.zip");
+        assert_eq!(std::fs::read(&staged).unwrap(), bytes);
+        assert_eq!(
+            download::read_sidecar(&staged).as_deref(),
+            Some(digest.as_str())
+        );
+
+        std::fs::write(&source, b"changed archive bytes").unwrap();
+        assert!(stage_runtime_archive(&paths, &source, &asset, &digest).is_err());
+        assert_eq!(std::fs::read(&staged).unwrap(), bytes);
+    }
 
     #[test]
     fn ports_and_arguments_follow_the_roles() {

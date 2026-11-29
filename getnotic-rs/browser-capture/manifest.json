@@ -1,10 +1,10 @@
 {
   "manifest_version": 3,
   "name": "GetNotic Browser Capture",
-  "version": "0.3.6",
+  "version": "0.4.0",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA22znEcTHv+H0S7opW07HXw8np4K0mWMJjaCLWoAgzzXEiovVMZXc9mI9m80SzdRHOKGqKAvaUtIOr6P8ljxZP7UYygNjMP6pFN0F7Ji5j23d119zlsAOPUxVIJjjPaATG3N/1bWRoUUHilj0oJ1fWti1ds2GoMMBWlJlUk7TQhocgSiAU4r2Fam6bwflv/S3PS7zynces5lC2DBbkMh918AE6jBbmigoEohcA4Z0wpa+HrJPUAHChHM0Ww9oUUgKfGqC/6foXTeef4l4u/rr6LQnh6q8ARfFDy5i+r4bZ6PNOnKkopdvz5v/6pvNdAniRCtBHmasUln0MA6HhMcmkwIDAQAB",
-  "description": "Send the current page or media link to GetNotic on this device.",
-  "permissions": ["activeTab"],
+  "description": "Send the current page and its cookies to GetNotic on this device when you click the extension.",
+  "permissions": ["activeTab", "cookies"],
   "host_permissions": ["http://127.0.0.1/*"],
   "action": { "default_popup": "capture.html" }
 }

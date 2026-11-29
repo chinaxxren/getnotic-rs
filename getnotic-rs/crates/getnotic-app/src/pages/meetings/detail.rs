@@ -370,12 +370,14 @@ impl MeetingsPage {
         if let Some(stage) = self.data.read(cx).processing.get(&doc.meeting.id).cloned() {
             let (icon, color) = match &stage {
                 ProcessingStage::Failed(_) => (Ico::TriangleAlert, lb.attention_text),
-                ProcessingStage::WaitingForModels => (Ico::CircleArrowDown, lb.text_secondary),
+                ProcessingStage::WaitingForModels { .. } => {
+                    (Ico::CircleArrowDown, lb.text_secondary)
+                }
                 _ => (Ico::Sparkles, lb.text_secondary),
             };
             let button = match &stage {
                 ProcessingStage::Failed(_) => Some((getnotic_i18n::tr("Retry"), "status-retry")),
-                ProcessingStage::WaitingForModels => {
+                ProcessingStage::WaitingForModels { .. } => {
                     Some((getnotic_i18n::tr("Download & process"), "status-download"))
                 }
                 _ => None,
@@ -439,11 +441,31 @@ fn speed_label(speed: f32) -> String {
 pub(super) fn stage_label(stage: &ProcessingStage) -> String {
     match stage {
         ProcessingStage::Queued => getnotic_i18n::tr("Queued…").into(),
-        ProcessingStage::WaitingForModels => getnotic_i18n::tr("Waiting for models — the recording is saved. Download the selected models in Settings → Models, or use Download & process to fetch them now.").into(),
-        ProcessingStage::PreparingModel(name) => getnotic_i18n::format("Preparing {name}…", &[("name", format!("{}", name))]),
+        ProcessingStage::WaitingForModels { kind, models } => {
+            let models = super::waiting_model_names(models);
+            match kind {
+                getnotic_engine::ModelWaitKind::Transcription => getnotic_i18n::format(
+                    "Transcription model required: {models}. The recording is saved. Download it to finish transcription; the summary will continue automatically.",
+                    &[("models", models)],
+                ),
+                getnotic_engine::ModelWaitKind::Summary => getnotic_i18n::format(
+                    "Summary model required: {models}. The transcript is saved. Download it to continue the summary.",
+                    &[("models", models)],
+                ),
+                getnotic_engine::ModelWaitKind::Translation => getnotic_i18n::format(
+                    "Translation model required: {models}. The transcript is saved. Download it to finish translation and continue processing.",
+                    &[("models", models)],
+                ),
+            }
+        }
+        ProcessingStage::PreparingModel(name) => {
+            getnotic_i18n::format("Preparing {name}…", &[("name", format!("{}", name))])
+        }
         ProcessingStage::Transcribing => getnotic_i18n::tr("Transcribing…").into(),
         ProcessingStage::IdentifyingSpeakers => getnotic_i18n::tr("Identifying speakers…").into(),
         ProcessingStage::Summarizing => getnotic_i18n::tr("Summarizing…").into(),
-        ProcessingStage::Failed(reason) => getnotic_i18n::format("Failed: {reason}", &[("reason", format!("{}", reason))]),
+        ProcessingStage::Failed(reason) => {
+            getnotic_i18n::format("Failed: {reason}", &[("reason", format!("{}", reason))])
+        }
     }
 }

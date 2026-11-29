@@ -1,7 +1,8 @@
 //! Which models are installed, and downloading the ones a feature needs.
 //!
 //! Ids are shared with the UI: GGUF catalog ids (`qwen3.5-4b`), speech model
-//! ids (`qwen3-asr-0.6b`) and `llama-runtime` for the llama.cpp binaries.
+//! ids (`qwen3-asr-0.6b`), `llama-runtime` for the llama.cpp binaries and
+//! `pdf-ocr-ppocr-v6-small` for scanned PDF recognition.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -113,6 +114,7 @@ enum ModelRef {
     Gguf(&'static getnotic_ai::catalog::ModelEntry),
     Speech(&'static getnotic_speech::models::SpeechModel),
     Runtime,
+    Ocr,
     R2t2,
     Lfm3,
 }
@@ -135,6 +137,9 @@ impl Models {
         if id == RUNTIME_ID {
             return Some(ModelRef::Runtime);
         }
+        if id == getnotic_ai::pdf_ocr::MODEL_ID {
+            return Some(ModelRef::Ocr);
+        }
         if let Some(entry) = getnotic_ai::catalog::entry(id) {
             return Some(ModelRef::Gguf(entry));
         }
@@ -150,6 +155,7 @@ impl Models {
             Some(ModelRef::Gguf(entry)) => getnotic_ai::catalog::is_downloaded(paths, entry),
             Some(ModelRef::Speech(model)) => getnotic_speech::models::is_installed(paths, model),
             Some(ModelRef::Runtime) => self.shared.runtime.usable_backend().is_some(),
+            Some(ModelRef::Ocr) => getnotic_ai::pdf_ocr::is_installed(paths),
             Some(ModelRef::R2t2) => crate::r2t2::local::installed(paths),
             Some(ModelRef::Lfm3) => crate::lfm3::installed(paths),
             None => false,
@@ -260,6 +266,9 @@ impl Models {
         if self.shared.runtime.usable_backend().is_some() {
             installed.push(RUNTIME_ID.to_string());
         }
+        if getnotic_ai::pdf_ocr::is_installed(self.shared.library.paths()) {
+            installed.push(getnotic_ai::pdf_ocr::MODEL_ID.to_string());
+        }
         for id in speech_requirements
             .iter()
             .filter(|id| is_apple_language_asset(id))
@@ -360,12 +369,22 @@ impl Models {
     pub fn delete(&self, id: &str) {
         let paths = self.shared.library.paths().clone();
         let result = match Self::resolve(id) {
-            Some(ModelRef::Gguf(entry)) => {
-                std::fs::remove_file(getnotic_ai::catalog::model_path(&paths, entry))
-                    .map_err(anyhow::Error::from)
-            }
-            Some(ModelRef::Speech(model)) => getnotic_speech::models::uninstall(&paths, model),
+            Some(ModelRef::Gguf(entry)) => getnotic_ai::download::remove_download(
+                &getnotic_ai::catalog::model_path(&paths, entry),
+            ),
+            Some(ModelRef::Speech(model)) => (|| -> Result<()> {
+                for part in getnotic_speech::models::download_parts(model) {
+                    getnotic_ai::download::remove_download(
+                        &getnotic_speech::models::download_part_dest(&paths, model, part),
+                    )?;
+                }
+                getnotic_ai::download::remove_download(&getnotic_speech::models::download_dest(
+                    &paths, model,
+                ))?;
+                getnotic_speech::models::uninstall(&paths, model)
+            })(),
             Some(ModelRef::Runtime) => self.shared.runtime.uninstall(),
+            Some(ModelRef::Ocr) => getnotic_ai::pdf_ocr::delete(&paths),
             Some(ModelRef::R2t2) => {
                 std::fs::remove_dir_all(crate::r2t2::local::path(&paths)).map_err(Into::into)
             }
@@ -425,6 +444,7 @@ impl Models {
             ModelRef::Gguf(entry) => entry.display_name.to_string(),
             ModelRef::Speech(model) => model.display_name.to_string(),
             ModelRef::Runtime => "the llama.cpp runtime".to_string(),
+            ModelRef::Ocr => getnotic_ai::pdf_ocr::DISPLAY_NAME.to_string(),
             ModelRef::R2t2 => crate::r2t2::local::MODEL.into(),
             ModelRef::Lfm3 => crate::lfm3::MODEL.into(),
         };
@@ -517,6 +537,7 @@ impl Models {
                     .runtime
                     .ensure_runtime(&settings, cancel, &mut progress)
             }
+            ModelRef::Ocr => getnotic_ai::pdf_ocr::download(&paths, cancel, &mut progress),
         }
     }
 }

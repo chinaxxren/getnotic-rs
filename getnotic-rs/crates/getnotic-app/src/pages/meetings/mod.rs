@@ -42,6 +42,19 @@ use crate::state::{AppData, AppEvent, MeetingTab, RecordingState};
 use crate::theme::{LbThemeExt as _, metric};
 use crate::ui::{self, Ico};
 
+fn waiting_model_names(models: &[SharedString]) -> String {
+    let mut names = models
+        .iter()
+        .map(|id| crate::pages::settings::models::model_name(id))
+        .collect::<Vec<_>>();
+    names.dedup();
+    if names.is_empty() {
+        getnotic_i18n::tr("selected model").into()
+    } else {
+        names.join(", ")
+    }
+}
+
 // EchoMind's detail navigation is five visual modes. Modes without a native
 // data model currently reuse the closest existing panel until their data is wired.
 

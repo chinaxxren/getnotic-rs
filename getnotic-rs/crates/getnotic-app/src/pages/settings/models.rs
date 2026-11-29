@@ -8,21 +8,21 @@
 //! the llama.cpp binaries.
 
 use crate::i18n::h_flex;
-use getnotic_core::Settings;
 use getnotic_core::settings::{
     GenerationBudget, ModelSource, RemoteTranscriptionProvider, SubscriptionPlan,
     SummarizerBackend, TranscriptionProviderConfig,
 };
+use getnotic_core::{LibraryPaths, Settings};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, FontWeight, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Div, Entity, FontWeight, IntoElement as _,
+    ParentElement as _, SharedString, Styled as _, Subscription, Window, div, px,
 };
+use std::path::{Path, PathBuf};
 
 use super::{Section, SettingsPage};
 use crate::state::{AppData, AppEvent, DownloadProgress};
@@ -32,15 +32,20 @@ use crate::ui::{self, Ico, settings_row};
 /// A picker entry: label, whether it is current, and how to select it.
 type ModelChoice = (SharedString, bool, Box<dyn Fn(&mut Settings)>);
 
-fn local_text_model_choices(settings: &Settings, translation: bool) -> Vec<ModelChoice> {
+fn local_text_model_choices(
+    settings: &Settings,
+    installed: &[String],
+    translation: bool,
+) -> Vec<ModelChoice> {
     let mut choices: Vec<ModelChoice> = getnotic_ai::catalog::catalog()
         .iter()
         .filter(|model| {
-            if translation {
-                model.kind == getnotic_ai::ModelKind::Translation
-            } else {
-                model.kind == getnotic_ai::ModelKind::Text && model.think
-            }
+            installed.iter().any(|id| id == model.id)
+                && if translation {
+                    model.kind == getnotic_ai::ModelKind::Translation
+                } else {
+                    model.kind == getnotic_ai::ModelKind::Text && model.think
+                }
         })
         .map(|model| (model.id, model.display_name, model.size_bytes))
         .map(|(id, name, bytes)| {
@@ -194,6 +199,7 @@ pub fn model_name(id: &str) -> String {
         getnotic_engine::r2t2::local::ID => return "Confucius4-R2T2 · llama.cpp".into(),
         getnotic_engine::lfm3::ID => return "LFM3-Audio-2B · llama.cpp".into(),
         getnotic_engine::APPLE_TRANSLATION => return "Apple Translation".into(),
+        getnotic_ai::pdf_ocr::MODEL_ID => return getnotic_ai::pdf_ocr::DISPLAY_NAME.into(),
         _ => {}
     }
     if let Some(entry) = getnotic_ai::catalog::entry(id) {
@@ -215,6 +221,9 @@ pub fn model_bytes(id: &str, settings: &Settings) -> u64 {
     }
     if id == getnotic_engine::lfm3::ID {
         return getnotic_engine::lfm3::size_bytes();
+    }
+    if id == getnotic_ai::pdf_ocr::MODEL_ID {
+        return getnotic_ai::pdf_ocr::total_size();
     }
     if let Some(entry) = getnotic_ai::catalog::entry(id) {
         return entry.size_bytes;
@@ -273,6 +282,9 @@ pub fn unused_models(settings: &Settings, installed: &[String]) -> Vec<String> {
 
 /// What a downloaded model is for, for the storage list.
 fn model_purpose(id: &str) -> &'static str {
+    if id == getnotic_ai::pdf_ocr::MODEL_ID {
+        return getnotic_i18n::tr("Recognizes scanned PDF pages on this PC");
+    }
     if id == getnotic_engine::r2t2::local::ID {
         return getnotic_i18n::tr("Live transcription model");
     }
@@ -302,6 +314,38 @@ fn model_purpose(id: &str) -> &'static str {
         Some(_) => getnotic_i18n::tr("Separates speakers"),
         None => getnotic_i18n::tr("Model"),
     }
+}
+
+fn model_files_present(paths: &LibraryPaths, id: &str) -> bool {
+    if id == getnotic_ai::pdf_ocr::MODEL_ID {
+        return getnotic_ai::pdf_ocr::model_dir(paths).is_dir();
+    }
+    if id == RUNTIME_ID {
+        return paths.runtimes_dir().join("llama-cpp").is_dir();
+    }
+    if id == getnotic_engine::lfm3::ID {
+        return paths.models_dir().join(id).is_dir();
+    }
+    if id == getnotic_engine::r2t2::local::ID {
+        return paths.models_dir().join(id).is_dir();
+    }
+    if let Some(model) = getnotic_speech::models::find(id) {
+        let directory = getnotic_speech::models::model_dir(paths, model);
+        return directory.is_dir()
+            || paths
+                .models_dir()
+                .join("speech/.downloads")
+                .read_dir()
+                .is_ok_and(|mut entries| {
+                    entries.any(|entry| {
+                        entry
+                            .ok()
+                            .is_some_and(|entry| entry.file_name().to_string_lossy().contains(id))
+                    })
+                });
+    }
+    getnotic_ai::catalog::entry(id)
+        .is_some_and(|entry| getnotic_ai::catalog::model_path(paths, entry).exists())
 }
 
 /// "2.7 GB", "730 MB".
@@ -366,6 +410,123 @@ pub struct ModelsState {
     transcription_key: Entity<InputState>,
     transcription_provider: RemoteTranscriptionProvider,
     saved: Option<SharedString>,
+    storage_usage: Option<Result<StorageUsage, ()>>,
+    storage_usage_loading: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+struct StorageUsage {
+    meetings: u64,
+    documents: u64,
+    models: u64,
+    runtimes: u64,
+    staged_audio: u64,
+    activity: u64,
+    other: u64,
+    update_cache: u64,
+}
+
+impl StorageUsage {
+    fn total(self) -> u64 {
+        self.meetings
+            .saturating_add(self.documents)
+            .saturating_add(self.models)
+            .saturating_add(self.runtimes)
+            .saturating_add(self.staged_audio)
+            .saturating_add(self.activity)
+            .saturating_add(self.other)
+            .saturating_add(self.update_cache)
+    }
+}
+
+fn storage_usage(paths: &LibraryPaths, documents_root: &Path) -> std::io::Result<StorageUsage> {
+    use std::collections::HashSet;
+
+    let mut seen = HashSet::new();
+    let mut usage = StorageUsage::default();
+    usage.meetings = directory_bytes(&paths.meetings_dir(), &mut seen)?;
+    usage.staged_audio = directory_bytes(&paths.root().join("link-download-audio"), &mut seen)?;
+    usage.models = directory_bytes(&paths.models_dir(), &mut seen)?;
+    usage.runtimes = directory_bytes(&paths.runtimes_dir(), &mut seen)?;
+    usage.activity = directory_bytes(&paths.activity_dir(), &mut seen)?;
+    usage.update_cache = directory_bytes(&paths.updates_dir(), &mut seen)?;
+    usage.other = directory_bytes(&paths.journal_dir(), &mut seen)?
+        .saturating_add(directory_bytes(&paths.logs_dir(), &mut seen)?);
+    for name in [
+        "getnoticv3.sqlite",
+        "getnoticv3.sqlite-wal",
+        "getnoticv3.sqlite-shm",
+        "settings.json",
+    ] {
+        usage.other = usage
+            .other
+            .saturating_add(file_bytes(&paths.root().join(name), &mut seen)?);
+    }
+    for name in [
+        "library.sqlite3",
+        "library.sqlite3-wal",
+        "library.sqlite3-shm",
+    ] {
+        usage.documents = usage
+            .documents
+            .saturating_add(file_bytes(&documents_root.join(name), &mut seen)?);
+    }
+    usage.documents = usage
+        .documents
+        .saturating_add(directory_bytes(&documents_root.join("assets"), &mut seen)?);
+    Ok(usage)
+}
+
+fn directory_bytes(
+    path: &Path,
+    seen: &mut std::collections::HashSet<PathBuf>,
+) -> std::io::Result<u64> {
+    let mut pending = vec![path.to_path_buf()];
+    let mut bytes = 0u64;
+    while let Some(path) = pending.pop() {
+        let metadata = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        if metadata.is_file() {
+            bytes = bytes.saturating_add(file_bytes(&path, seen)?);
+        } else if metadata.is_dir() {
+            let entries = match std::fs::read_dir(path) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            for entry in entries {
+                pending.push(entry?.path());
+            }
+        }
+    }
+    Ok(bytes)
+}
+
+fn file_bytes(path: &Path, seen: &mut std::collections::HashSet<PathBuf>) -> std::io::Result<u64> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Ok(0);
+    }
+    let identity = match path.canonicalize() {
+        Ok(identity) => identity,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error),
+    };
+    if seen.insert(identity) {
+        Ok(metadata.len())
+    } else {
+        Ok(0)
+    }
 }
 
 impl ModelsState {
@@ -434,6 +595,8 @@ impl ModelsState {
             }),
             transcription_provider: live_provider(&config),
             saved: None,
+            storage_usage: None,
+            storage_usage_loading: false,
         }
     }
 
@@ -554,7 +717,40 @@ impl SettingsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<Section> {
-        self.combined_models(window, cx)
+        let data = self.data.clone();
+        let downloads = Section::new(None).row(
+            "settings.modelDownloadsLink",
+            settings_row::content_row(
+                "settings.modelDownloadsLink",
+                h_flex()
+                    .w_full()
+                    .gap(px(12.))
+                    .items_center()
+                    .child(div().flex_1().child(settings_row::help(
+                        getnotic_i18n::tr("Download and manage models, runtimes, and local tools."),
+                        cx,
+                    )))
+                    .child(
+                        Button::new("settings-open-model-downloads")
+                            .outline()
+                            .small()
+                            .label(getnotic_i18n::tr("Local resources"))
+                            .on_click(move |_, _, cx| {
+                                data.update(cx, |data, cx| {
+                                    data.open_settings(
+                                        crate::state::SettingsCategory::Resources,
+                                        cx,
+                                    )
+                                })
+                            }),
+                    ),
+                false,
+                cx,
+            ),
+        );
+        let mut sections = self.combined_models(window, cx);
+        sections.insert(0, downloads);
+        sections
     }
 
     fn combined_models(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Section> {
@@ -869,9 +1065,7 @@ impl SettingsPage {
             .iter()
             .position(|b| settings.llama_backend.trim().eq_ignore_ascii_case(b))
             .unwrap_or(0);
-        let cuda_selected = selected_backend == 2;
         let runtime_progress = downloads.get(RUNTIME_ID);
-        let runtime_downloading = runtime_progress.is_some_and(|d| d.error.is_none());
         let runtime_detail = match runtime_progress {
             Some(progress) if progress.error.is_some() => progress
                 .error
@@ -891,16 +1085,9 @@ impl SettingsPage {
             None if status.runtime_needs_check => {
                 format!("{} · CUDA", getnotic_i18n::tr("Not ready"))
             }
-            None => getnotic_i18n::format(
-                "About {0} to download",
-                &[(
-                    "0",
-                    size_label(getnotic_ai::runtime::download_bytes(
-                        &settings.llama_backend,
-                    )),
-                )],
-            ),
+            None => getnotic_i18n::tr("Current model unavailable").to_string(),
         };
+        let runtime_missing = status.runtime_backend.is_none();
         let runtime_data = self.data.clone();
         let runtime = Section::new("llama.cpp").row(
             "settings.llamaBackend",
@@ -932,40 +1119,22 @@ impl SettingsPage {
                             .gap(px(12.))
                             .items_center()
                             .child(div().flex_1().child(settings_row::help(runtime_detail, cx)))
-                            .child(
-                                Button::new("settings-runtime-download")
-                                    .outline()
-                                    .small()
-                                    .label(if runtime_downloading {
-                                        getnotic_i18n::tr("Cancel")
-                                    } else if cuda_selected
-                                        && (status.runtime_backend.is_some()
-                                            || status.runtime_needs_check)
-                                    {
-                                        // Setup repeats the GPU check and repairs
-                                        // missing libraries without a full download.
-                                        getnotic_i18n::tr("Check again")
-                                    } else {
-                                        getnotic_i18n::tr("Download")
-                                    })
-                                    .disabled(
-                                        status.runtime_backend.is_some()
-                                            && !cuda_selected
-                                            && runtime_progress.is_none(),
-                                    )
-                                    .on_click(move |_, _, cx| {
-                                        runtime_data.update(cx, |data, cx| {
-                                            data.request(
-                                                if runtime_downloading {
-                                                    AppEvent::CancelDownload(RUNTIME_ID.into())
-                                                } else {
-                                                    AppEvent::DownloadModel(RUNTIME_ID.into())
-                                                },
-                                                cx,
-                                            )
-                                        });
-                                    }),
-                            ),
+                            .when(runtime_missing, |this| {
+                                this.child(
+                                    Button::new("settings-runtime-download")
+                                        .outline()
+                                        .small()
+                                        .label(getnotic_i18n::tr("Local resources"))
+                                        .on_click(move |_, _, cx| {
+                                            runtime_data.update(cx, |data, cx| {
+                                                data.open_settings(
+                                                    crate::state::SettingsCategory::Resources,
+                                                    cx,
+                                                )
+                                            });
+                                        }),
+                                )
+                            }),
                     ),
                 self.is_focused("settings.llamaBackend"),
                 cx,
@@ -993,7 +1162,459 @@ impl SettingsPage {
         [roles, translation_role, text_role, local_settings]
     }
 
-    pub(super) fn storage_sections(&self, cx: &mut Context<Self>) -> Vec<Section> {
+    pub(super) fn resource_sections(&mut self, cx: &mut Context<Self>) -> Vec<Section> {
+        let paths = self.data.read(cx).library.paths().clone();
+        let open_dir = paths.root().to_path_buf();
+        let library_root = paths.root().to_path_buf();
+        let import_data = self.data.clone();
+        let controls = Section::new(None).row(
+            "settings.modelStorage",
+            settings_row::content_row(
+                "settings.modelStorage",
+                h_flex()
+                    .w_full()
+                    .gap(px(8.))
+                    .child(
+                        Button::new("manage-import-model")
+                            .outline()
+                            .small()
+                            .label(getnotic_i18n::tr("Import model files"))
+                            .on_click(move |_, _, cx| {
+                                import_local_model(import_data.clone(), cx);
+                            }),
+                    )
+                    .child(
+                        Button::new("manage-open-model-folder")
+                            .outline()
+                            .small()
+                            .label(getnotic_i18n::tr("Show in Folder"))
+                            .on_click(move |_, _, cx| {
+                                cx.open_with_system(if open_dir.is_dir() {
+                                    &open_dir
+                                } else {
+                                    &library_root
+                                })
+                            }),
+                    ),
+                false,
+                cx,
+            ),
+        );
+        let groups = [
+            (
+                "Transcription models",
+                getnotic_speech::models::transcription_models()
+                    .iter()
+                    .map(|model| model.id.to_string())
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                "Live transcription models",
+                vec![
+                    getnotic_engine::lfm3::ID.into(),
+                    getnotic_engine::r2t2::local::ID.into(),
+                ],
+            ),
+            (
+                "Summary models",
+                getnotic_ai::catalog::catalog()
+                    .iter()
+                    .filter(|model| model.kind == getnotic_ai::ModelKind::Text && model.think)
+                    .map(|model| model.id.to_string())
+                    .collect(),
+            ),
+            (
+                "Translation models",
+                getnotic_ai::catalog::translation_entries()
+                    .map(|model| model.id.to_string())
+                    .collect(),
+            ),
+            (
+                "Search models",
+                vec![getnotic_ai::catalog::EMBEDDING_MODEL_ID.into()],
+            ),
+            (
+                "PDF OCR models",
+                vec![getnotic_ai::pdf_ocr::MODEL_ID.into()],
+            ),
+            (
+                "Supporting models",
+                getnotic_speech::models::all()
+                    .iter()
+                    .filter(|model| {
+                        !getnotic_speech::models::transcription_models()
+                            .iter()
+                            .any(|transcription| transcription.id == model.id)
+                    })
+                    .map(|model| model.id.to_string())
+                    .collect(),
+            ),
+            ("Runtime components", vec![RUNTIME_ID.into()]),
+        ];
+        let mut sections = vec![controls];
+        for (title, ids) in groups {
+            let mut section = Section::new(getnotic_i18n::tr(title));
+            for id in ids {
+                section = section.row("settings.modelStorage", self.managed_model_row(id, cx));
+            }
+            sections.push(section);
+        }
+        let mut tools = Section::new(getnotic_i18n::tr("Media tools"));
+        for tool in getnotic_engine::link_download::Tool::ALL {
+            tools = tools.row("settings.modelStorage", self.managed_tool_row(tool, cx));
+        }
+        sections.push(tools);
+        sections
+    }
+
+    fn managed_tool_row(
+        &self,
+        tool: getnotic_engine::link_download::Tool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use getnotic_engine::link_download::{ToolStatus, tool_status};
+
+        let (status, progress) = {
+            let data = self.data.read(cx);
+            (
+                tool_status(data.library.paths(), tool),
+                data.downloads.get(tool.resource_id()).cloned(),
+            )
+        };
+        let lb = cx.lb().clone();
+        let status_label = if let Some(download) = &progress {
+            if download.error.is_some() {
+                getnotic_i18n::tr("Download failed").to_string()
+            } else {
+                getnotic_i18n::format(
+                    "Downloading · {0}%",
+                    &[("0", format!("{}", (download.fraction() * 100.).round()))],
+                )
+            }
+        } else {
+            getnotic_i18n::tr(match status {
+                ToolStatus::AppManaged => "Downloaded",
+                ToolStatus::SystemProvided => "System provided",
+                ToolStatus::UpdateRequired => "Update required",
+                ToolStatus::Missing => "Not downloaded",
+            })
+            .to_string()
+        };
+        let detail = if status == ToolStatus::SystemProvided && progress.is_none() {
+            status_label
+        } else {
+            format!(
+                "{} · {} · {}",
+                status_label,
+                size_label(tool.download_bytes()),
+                tool.version()
+            )
+        };
+        let action: AnyElement = if progress
+            .as_ref()
+            .is_some_and(|download| download.error.is_none())
+        {
+            let data = self.data.clone();
+            Button::new(SharedString::from(format!(
+                "resource-cancel-{}",
+                tool.resource_id()
+            )))
+            .outline()
+            .small()
+            .label(getnotic_i18n::tr("Cancel"))
+            .on_click(move |_, _, cx| {
+                data.update(cx, |data, cx| {
+                    data.request(
+                        AppEvent::CancelResource(getnotic_engine::ResourceId::Tool(tool)),
+                        cx,
+                    )
+                })
+            })
+            .into_any_element()
+        } else {
+            match status {
+                ToolStatus::AppManaged => {
+                    let data = self.data.clone();
+                    Button::new(SharedString::from(format!(
+                        "resource-delete-{}",
+                        tool.resource_id()
+                    )))
+                    .outline()
+                    .small()
+                    .label(getnotic_i18n::tr("Delete"))
+                    .on_click(move |_, window, cx| {
+                        confirm_remove_tool(data.clone(), tool, window, cx)
+                    })
+                    .into_any_element()
+                }
+                ToolStatus::SystemProvided => div().into_any_element(),
+                ToolStatus::UpdateRequired => {
+                    let download_data = self.data.clone();
+                    let delete_data = self.data.clone();
+                    h_flex()
+                        .gap(px(6.))
+                        .child(
+                            Button::new(SharedString::from(format!(
+                                "resource-update-{}",
+                                tool.resource_id()
+                            )))
+                            .outline()
+                            .small()
+                            .label(getnotic_i18n::tr("Update"))
+                            .on_click(move |_, _, cx| {
+                                download_data.update(cx, |data, cx| {
+                                    data.request(
+                                        AppEvent::DownloadResource(
+                                            getnotic_engine::ResourceId::Tool(tool),
+                                        ),
+                                        cx,
+                                    )
+                                })
+                            }),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!(
+                                "resource-delete-partial-{}",
+                                tool.resource_id()
+                            )))
+                            .outline()
+                            .small()
+                            .label(getnotic_i18n::tr("Delete"))
+                            .on_click(move |_, window, cx| {
+                                confirm_remove_tool(delete_data.clone(), tool, window, cx)
+                            }),
+                        )
+                        .into_any_element()
+                }
+                ToolStatus::Missing => {
+                    let data = self.data.clone();
+                    Button::new(SharedString::from(format!(
+                        "resource-download-{}",
+                        tool.resource_id()
+                    )))
+                    .outline()
+                    .small()
+                    .label(getnotic_i18n::tr("Download"))
+                    .on_click(move |_, _, cx| {
+                        data.update(cx, |data, cx| {
+                            data.request(
+                                AppEvent::DownloadResource(getnotic_engine::ResourceId::Tool(tool)),
+                                cx,
+                            )
+                        })
+                    })
+                    .into_any_element()
+                }
+            }
+        };
+
+        settings_row::content_row(
+            SharedString::from(format!("manage-tool-{}", tool.resource_id())),
+            h_flex()
+                .w_full()
+                .gap(px(12.))
+                .items_center()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(ty::BODY)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(lb.text)
+                                .child(tool.label()),
+                        )
+                        .child(
+                            div()
+                                .text_size(ty::SECONDARY)
+                                .text_color(
+                                    if progress
+                                        .as_ref()
+                                        .is_some_and(|download| download.error.is_some())
+                                    {
+                                        lb.attention_text
+                                    } else {
+                                        lb.text_secondary
+                                    },
+                                )
+                                .child(detail),
+                        ),
+                )
+                .child(action),
+            false,
+            cx,
+        )
+        .into_any_element()
+    }
+
+    fn managed_model_row(&self, id: String, cx: &mut Context<Self>) -> AnyElement {
+        let (settings, installed, in_use, progress, has_files) = {
+            let data = self.data.read(cx);
+            let settings = data.settings.clone();
+            (
+                settings.clone(),
+                data.models.installed.contains(&id),
+                models_in_use(&settings).contains(&id),
+                data.downloads.get(&id).cloned(),
+                model_files_present(data.library.paths(), &id),
+            )
+        };
+        let lb = cx.lb().clone();
+
+        let status = if let Some(download) = &progress {
+            if download.error.is_some() {
+                getnotic_i18n::tr("Download failed").to_string()
+            } else {
+                getnotic_i18n::format(
+                    "Downloading · {0}%",
+                    &[("0", format!("{}", (download.fraction() * 100.).round()))],
+                )
+            }
+        } else if in_use {
+            getnotic_i18n::tr("In use").to_string()
+        } else if installed {
+            getnotic_i18n::tr("Downloaded").to_string()
+        } else if has_files {
+            getnotic_i18n::tr("Update required").to_string()
+        } else {
+            getnotic_i18n::tr("Not downloaded").to_string()
+        };
+
+        let action: AnyElement = if progress
+            .as_ref()
+            .is_some_and(|download| download.error.is_none())
+        {
+            let data = self.data.clone();
+            let cancel = id.clone();
+            Button::new(SharedString::from(format!("manage-cancel-{id}")))
+                .outline()
+                .small()
+                .label(getnotic_i18n::tr("Cancel"))
+                .on_click(move |_, _, cx| {
+                    data.update(cx, |data, cx| {
+                        data.request(
+                            AppEvent::CancelResource(getnotic_engine::ResourceId::Model(
+                                cancel.clone(),
+                            )),
+                            cx,
+                        )
+                    })
+                })
+                .into_any_element()
+        } else if installed {
+            let data = self.data.clone();
+            let remove = id.clone();
+            Button::new(SharedString::from(format!("manage-remove-{id}")))
+                .outline()
+                .small()
+                .disabled(in_use)
+                .label(getnotic_i18n::tr(if in_use { "In use" } else { "Delete" }))
+                .on_click(move |_, window, cx| {
+                    confirm_remove(data.clone(), remove.clone(), window, cx)
+                })
+                .into_any_element()
+        } else if has_files {
+            let update_data = self.data.clone();
+            let update = id.clone();
+            let mut actions = h_flex().gap(px(6.)).child(
+                Button::new(SharedString::from(format!("manage-update-{id}")))
+                    .outline()
+                    .small()
+                    .label(getnotic_i18n::tr("Update"))
+                    .on_click(move |_, _, cx| {
+                        update_data.update(cx, |data, cx| {
+                            data.request(
+                                AppEvent::DownloadResource(getnotic_engine::ResourceId::Model(
+                                    update.clone(),
+                                )),
+                                cx,
+                            )
+                        })
+                    }),
+            );
+            if !in_use {
+                let delete_data = self.data.clone();
+                let remove = id.clone();
+                actions = actions.child(
+                    Button::new(SharedString::from(format!("manage-delete-partial-{id}")))
+                        .outline()
+                        .small()
+                        .label(getnotic_i18n::tr("Delete"))
+                        .on_click(move |_, window, cx| {
+                            confirm_remove(delete_data.clone(), remove.clone(), window, cx)
+                        }),
+                );
+            }
+            actions.into_any_element()
+        } else {
+            let data = self.data.clone();
+            let download = id.clone();
+            Button::new(SharedString::from(format!("manage-download-{id}")))
+                .outline()
+                .small()
+                .label(getnotic_i18n::tr("Download"))
+                .on_click(move |_, _, cx| {
+                    data.update(cx, |data, cx| {
+                        data.request(
+                            AppEvent::DownloadResource(getnotic_engine::ResourceId::Model(
+                                download.clone(),
+                            )),
+                            cx,
+                        )
+                    })
+                })
+                .into_any_element()
+        };
+
+        settings_row::content_row(
+            SharedString::from(format!("manage-model-{id}")),
+            h_flex()
+                .w_full()
+                .gap(px(12.))
+                .items_center()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(ty::BODY)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(lb.text)
+                                .truncate()
+                                .child(model_name(&id)),
+                        )
+                        .child(
+                            div()
+                                .text_size(ty::SECONDARY)
+                                .text_color(
+                                    if progress
+                                        .as_ref()
+                                        .is_some_and(|download| download.error.is_some())
+                                    {
+                                        lb.attention_text
+                                    } else {
+                                        lb.text_secondary
+                                    },
+                                )
+                                .child(format!(
+                                    "{} · {}",
+                                    status,
+                                    size_label(model_bytes(&id, &settings))
+                                )),
+                        ),
+                )
+                .child(action),
+            false,
+            cx,
+        )
+        .into_any_element()
+    }
+
+    pub(super) fn storage_sections(&mut self, cx: &mut Context<Self>) -> Vec<Section> {
         let data = self.data.read(cx);
         let settings = &data.settings;
         let status = &data.models;
@@ -1003,6 +1624,37 @@ impl SettingsPage {
         let models_dir = root.models_dir();
         let open_dir = models_dir.clone();
         let library_root = root.root().to_path_buf();
+        let import_data = self.data.clone();
+        let updates = crate::updates::global(cx);
+        let clearing_cache = updates
+            .as_ref()
+            .is_some_and(|updates| updates.read(cx).clearing_cache());
+        let cache_available = self
+            .models
+            .storage_usage
+            .is_some_and(|usage| matches!(usage, Ok(usage) if usage.update_cache > 0));
+        if self.models.storage_usage.is_none()
+            && !self.models.storage_usage_loading
+            && !clearing_cache
+        {
+            self.models.storage_usage_loading = true;
+            let page = cx.entity();
+            let paths = root.clone();
+            let documents_root = getnotic_document_core::store::Store::root_dir();
+            cx.spawn(async move |_, cx| {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { storage_usage(&paths, &documents_root) })
+                    .await
+                    .map_err(|_| ());
+                let _ = page.update(cx, |page, cx| {
+                    page.models.storage_usage = Some(result);
+                    page.models.storage_usage_loading = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         let stored = status
             .installed
             .iter()
@@ -1041,18 +1693,31 @@ impl SettingsPage {
                             ),
                     )
                     .child(
-                        Button::new("settings-open-models")
-                            .outline()
-                            .small()
-                            .label(getnotic_i18n::tr("Show in Folder"))
-                            .on_click(move |_, _, cx| {
-                                let target = if open_dir.is_dir() {
-                                    open_dir.clone()
-                                } else {
-                                    library_root.clone()
-                                };
-                                cx.open_with_system(&target);
-                            }),
+                        h_flex()
+                            .gap(px(6.))
+                            .child(
+                                Button::new("settings-import-model")
+                                    .outline()
+                                    .small()
+                                    .label(getnotic_i18n::tr("Import model files"))
+                                    .on_click(move |_, _, cx| {
+                                        import_local_model(import_data.clone(), cx);
+                                    }),
+                            )
+                            .child(
+                                Button::new("settings-open-models")
+                                    .outline()
+                                    .small()
+                                    .label(getnotic_i18n::tr("Show in Folder"))
+                                    .on_click(move |_, _, cx| {
+                                        let target = if open_dir.is_dir() {
+                                            open_dir.clone()
+                                        } else {
+                                            library_root.clone()
+                                        };
+                                        cx.open_with_system(&target);
+                                    }),
+                            ),
                     ),
                 self.is_focused("settings.modelStorage"),
                 cx,
@@ -1156,8 +1821,131 @@ impl SettingsPage {
                 ),
             );
         }
+        let _ = storage;
 
-        vec![storage]
+        let usage = match self.models.storage_usage {
+            Some(Ok(usage)) => v_flex()
+                .gap(px(4.))
+                .child(storage_usage_line("Measured total", usage.total(), cx))
+                .child(storage_usage_line(
+                    "Meetings and recordings",
+                    usage.meetings.saturating_add(usage.staged_audio),
+                    cx,
+                ))
+                .child(storage_usage_line(
+                    "Text notes and images",
+                    usage.documents,
+                    cx,
+                ))
+                .child(storage_usage_line("Activity data", usage.activity, cx))
+                .child(storage_usage_line("Other app data", usage.other, cx))
+                .child(storage_usage_line("Update cache", usage.update_cache, cx)),
+            Some(Err(())) => v_flex().child(settings_row::help(
+                getnotic_i18n::tr("Could not calculate storage usage."),
+                cx,
+            )),
+            None => v_flex().child(settings_row::help(
+                getnotic_i18n::tr("Calculating storage usage…"),
+                cx,
+            )),
+        };
+        let mut actions = h_flex().gap(px(8.)).child(
+            Button::new("settings-refresh-storage-usage")
+                .ghost()
+                .small()
+                .label(getnotic_i18n::tr("Refresh"))
+                .disabled(self.models.storage_usage_loading || clearing_cache)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.models.storage_usage = None;
+                    cx.notify();
+                })),
+        );
+        if let Some(updates) = updates {
+            let busy = updates.read(cx).busy();
+            actions = actions.child(
+                Button::new("settings-clear-update-cache")
+                    .outline()
+                    .small()
+                    .label(getnotic_i18n::tr(if clearing_cache {
+                        "Clearing update cache…"
+                    } else {
+                        "Clear update cache…"
+                    }))
+                    .disabled(!cache_available || busy)
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        let page = cx.entity().downgrade();
+                        let updates = updates.clone();
+                        window.open_alert_dialog(cx, move |alert, _, _| {
+                            let page = page.clone();
+                            let updates = updates.clone();
+                            alert
+                                .title(getnotic_i18n::tr("Clear update cache?"))
+                                .description(getnotic_i18n::tr(
+                                    "This deletes temporary update files. An incomplete update will download again.",
+                                ))
+                                .confirm()
+                                .ok_text(getnotic_i18n::tr("Clear"))
+                                .ok_variant(ButtonVariant::Danger)
+                                .cancel_text(getnotic_i18n::tr("Cancel"))
+                                .on_ok(move |_, _, cx| {
+                                    let page = page.clone();
+                                    let _ = page.update(cx, |this, cx| {
+                                        this.clear_update_cache(&updates, cx);
+                                    });
+                                    true
+                                })
+                        });
+                    })),
+            );
+        }
+        let usage_section = Section::new(getnotic_i18n::tr("Library storage usage")).row(
+            "settings.libraryStorageUsage",
+            settings_row::content_row(
+                "settings.libraryStorageUsage",
+                v_flex().gap(px(8.)).child(usage).child(actions),
+                self.is_focused("settings.libraryStorageUsage"),
+                cx,
+            ),
+        );
+        // Models, runtimes and tools are managed in Local resources.
+        vec![usage_section]
+    }
+
+    fn clear_update_cache(
+        &mut self,
+        updates: &Entity<crate::updates::Updates>,
+        cx: &mut Context<Self>,
+    ) {
+        let task = if self.models.storage_usage_loading {
+            None
+        } else {
+            updates.update(cx, |updates, cx| updates.clear_download_cache(cx))
+        };
+        let Some(task) = task else {
+            self.data.update(cx, |data, cx| {
+                data.show_error(
+                    getnotic_i18n::tr("Update cache is busy. Try again shortly."),
+                    cx,
+                );
+            });
+            return;
+        };
+        let data = self.data.clone();
+        cx.spawn(async move |page, cx| {
+            let result = task.await;
+            let _ = page.update(cx, |page, cx| {
+                page.models.storage_usage = None;
+                cx.notify();
+            });
+            let _ = data.update(cx, |data, cx| match result {
+                Ok(()) => data.show_message(getnotic_i18n::tr("Update cache cleared."), cx),
+                Err(err) => {
+                    log::warn!("could not clear update cache: {err}");
+                    data.show_error(getnotic_i18n::tr("Could not clear the update cache."), cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn role_row(&self, row: RoleRow, choices: RoleChoices, cx: &mut Context<Self>) -> AnyElement {
@@ -1178,21 +1966,6 @@ impl SettingsPage {
             (None, true) => getnotic_i18n::tr("On this PC · Downloaded").into(),
             (None, false) => getnotic_i18n::tr("On this PC").into(),
         };
-        // What this role still has to download.
-        let missing: Vec<String> = row
-            .needs
-            .iter()
-            .filter(|id| !row.installed.contains(id))
-            .cloned()
-            .collect();
-        let missing_bytes: u64 = missing.iter().map(|id| model_bytes(id, &settings)).sum();
-        let download_error = row.needs.iter().find_map(|id| {
-            self.data
-                .read(cx)
-                .downloads
-                .get(id)
-                .and_then(|d| d.error.clone())
-        });
         let status: Option<(SharedString, gpui_kit::Hsla)> =
             match (row.downloading, row.ready, &remote) {
                 (Some(_), _, _) if system_assets => Some((
@@ -1205,26 +1978,14 @@ impl SettingsPage {
                 )),
                 (Some(fraction), _, _) => Some((
                     getnotic_i18n::format(
-                        "Downloading · {0}%",
+                        "Downloading in Local Resources · {0}%",
                         &[("0", format!("{}", (fraction * 100.).round()))],
                     )
                     .into(),
                     lb.text_secondary,
                 )),
-                (None, _, None) if download_error.is_some() => Some((
-                    getnotic_i18n::tr("Download failed").into(),
-                    lb.attention_text,
-                )),
-                (None, false, None) if missing_bytes > 0 => Some((
-                    getnotic_i18n::format(
-                        "Download required · {0}",
-                        &[("0", size_label(missing_bytes).to_string())],
-                    )
-                    .into(),
-                    lb.attention_text,
-                )),
                 (None, false, None) => Some((
-                    getnotic_i18n::tr("Download required").into(),
+                    getnotic_i18n::tr("Current model unavailable").into(),
                     lb.attention_text,
                 )),
                 _ => None,
@@ -1234,6 +1995,7 @@ impl SettingsPage {
             RoleChoices::SpeechLocal => {
                 let mut items: Vec<ModelChoice> = getnotic_speech::models::transcription_models()
                     .iter()
+                    .filter(|model| row.installed.iter().any(|id| id == model.id))
                     .map(|m| {
                         let id = m.id;
                         (
@@ -1251,7 +2013,12 @@ impl SettingsPage {
                         )
                     })
                     .collect();
-                if getnotic_engine::lfm3::available() {
+                if getnotic_engine::lfm3::available()
+                    && row
+                        .installed
+                        .iter()
+                        .any(|installed| installed == getnotic_engine::lfm3::ID)
+                {
                     let id = getnotic_engine::lfm3::ID;
                     items.push((
                         format!(
@@ -1269,7 +2036,12 @@ impl SettingsPage {
                         }),
                     ));
                 }
-                if getnotic_engine::r2t2::local::available() {
+                if getnotic_engine::r2t2::local::available()
+                    && row
+                        .installed
+                        .iter()
+                        .any(|installed| installed == getnotic_engine::r2t2::local::ID)
+                {
                     let id = getnotic_engine::r2t2::local::ID;
                     items.push((
                         format!(
@@ -1301,34 +2073,63 @@ impl SettingsPage {
                 }
                 items
             }
-            RoleChoices::ThinkLocal => local_text_model_choices(&settings, false),
-            RoleChoices::TranslationLocal => local_text_model_choices(&settings, true),
+            RoleChoices::ThinkLocal => local_text_model_choices(&settings, &row.installed, false),
+            RoleChoices::TranslationLocal => {
+                local_text_model_choices(&settings, &row.installed, true)
+            }
         };
+        let no_options = options.is_empty();
         let options = std::rc::Rc::new(options);
-        let change = Button::new(SharedString::from(format!("{}-change", row.id)))
-            .outline()
-            .small()
-            .label(row.model.clone())
-            .dropdown_menu(move |mut menu, _, _| {
-                menu =
-                    menu.item(PopupMenuItem::new(getnotic_i18n::tr("Select model")).checked(false));
-                for (index, (label, checked, _)) in options.iter().enumerate() {
-                    let data = data.clone();
-                    let options = options.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(label.clone())
-                            .checked(*checked)
-                            .on_click(move |_, _, cx| {
-                                if let Some((_, _, apply)) = options.get(index) {
-                                    data.update(cx, |data, cx| {
-                                        data.update_settings(|s| apply(s), cx)
-                                    });
-                                }
-                            }),
-                    );
-                }
-                menu
-            });
+        let control: AnyElement = if no_options {
+            let downloads_data = self.data.clone();
+            h_flex()
+                .gap(px(8.))
+                .items_center()
+                .child(
+                    div()
+                        .text_size(ty::SECONDARY)
+                        .text_color(lb.text_secondary)
+                        .child(getnotic_i18n::tr("No downloaded models available")),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("{}-downloads", row.id)))
+                        .outline()
+                        .small()
+                        .label(getnotic_i18n::tr("Go to Local Resources"))
+                        .on_click(move |_, _, cx| {
+                            downloads_data.update(cx, |data, cx| {
+                                data.open_settings(crate::state::SettingsCategory::Resources, cx)
+                            })
+                        }),
+                )
+                .into_any_element()
+        } else {
+            Button::new(SharedString::from(format!("{}-change", row.id)))
+                .outline()
+                .small()
+                .label(row.model.clone())
+                .dropdown_menu(move |mut menu, _, _| {
+                    menu = menu
+                        .item(PopupMenuItem::new(getnotic_i18n::tr("Select model")).checked(false));
+                    for (index, (label, checked, _)) in options.iter().enumerate() {
+                        let data = data.clone();
+                        let options = options.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(label.clone())
+                                .checked(*checked)
+                                .on_click(move |_, _, cx| {
+                                    if let Some((_, _, apply)) = options.get(index) {
+                                        data.update(cx, |data, cx| {
+                                            data.update_settings(|s| apply(s), cx)
+                                        });
+                                    }
+                                }),
+                        );
+                    }
+                    menu
+                })
+                .into_any_element()
+        };
 
         settings_row::content_row(
             row.id,
@@ -1355,54 +2156,6 @@ impl SettingsPage {
                             .child(location_label(location, false, cx))
                         })
                         .when_some(status, |this, (text, color)| {
-                            let cancel = (row.downloading.is_some() && !system_assets).then(|| {
-                                let data = self.data.clone();
-                                let ids = row.needs.clone();
-                                div()
-                                    .id(SharedString::from(format!("{}-cancel", row.id)))
-                                    .cursor_pointer()
-                                    .text_color(lb.accent_text)
-                                    .hover(|s| s.underline())
-                                    .child(crate::ui::text::paragraph(getnotic_i18n::tr("Cancel")))
-                                    .on_click(move |_, _, cx| {
-                                        data.update(cx, |data, cx| {
-                                            for id in &ids {
-                                                data.request(
-                                                    AppEvent::CancelDownload(id.clone()),
-                                                    cx,
-                                                );
-                                            }
-                                        })
-                                    })
-                            });
-                            let download = (row.downloading.is_none()
-                                && !missing.is_empty()
-                                && !auto_language)
-                                .then(|| {
-                                    let data = self.data.clone();
-                                    let ids = missing.clone();
-                                    Button::new(SharedString::from(format!("{}-download", row.id)))
-                                        .ghost()
-                                        .xsmall()
-                                        .text_color(lb.accent_text)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .label(getnotic_i18n::tr(if download_error.is_some() {
-                                            "Retry"
-                                        } else {
-                                            "Download"
-                                        }))
-                                        .on_click(move |_, _, cx| {
-                                            data.update(cx, |data, cx| {
-                                                for id in &ids {
-                                                    data.request(
-                                                        AppEvent::DownloadModel(id.clone()),
-                                                        cx,
-                                                    );
-                                                }
-                                            });
-                                        })
-                                });
-                            // Download only what this role is missing.
                             this.child(
                                 h_flex()
                                     .gap(px(5.))
@@ -1410,13 +2163,11 @@ impl SettingsPage {
                                     .text_size(ty::SECONDARY)
                                     .text_color(color)
                                     .child(ui::icon(Ico::CircleAlert, px(13.), color))
-                                    .child(text)
-                                    .children(cancel)
-                                    .children(download),
+                                    .child(text),
                             )
                         }),
                 )
-                .child(change),
+                .child(control),
             self.is_focused(row.id),
             cx,
         )
@@ -1443,7 +2194,7 @@ impl SettingsPage {
                         .ghost()
                         .small()
                         .icon(ui::violet_icon(Ico::ChevronLeft))
-                        .label(getnotic_i18n::tr("Models"))
+                        .label(getnotic_i18n::tr("Model configuration"))
                         .on_click(move |_, _, cx| {
                             back_page.update(cx, |_page, cx| {
                                 cx.notify();
@@ -1873,6 +2624,107 @@ impl SettingsPage {
     }
 }
 
+fn import_local_model(data: Entity<AppData>, cx: &mut App) {
+    let picker = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: true,
+        prompt: Some(getnotic_i18n::tr("Import model files").into()),
+    });
+    let paths = data.read(cx).library.paths().clone();
+    cx.spawn(async move |cx| {
+        let Ok(Ok(Some(selected))) = picker.await else {
+            return;
+        };
+        if selected.is_empty() {
+            return;
+        }
+        let result = cx
+            .background_executor()
+            .spawn(async move {
+                let one_gguf = selected.len() == 1
+                    && selected[0]
+                        .extension()
+                        .is_some_and(|extension| extension.eq_ignore_ascii_case("gguf"));
+                let (id, runtime_backend) = if one_gguf {
+                    (
+                        getnotic_ai::catalog::import_local(&paths, &selected[0])?
+                            .id
+                            .to_string(),
+                        None,
+                    )
+                } else if selected.len() == 1
+                    && let Ok(asset) =
+                        getnotic_ai::runtime::import_runtime_archive(&paths, &selected[0])
+                {
+                    let backend = match asset.backend {
+                        getnotic_ai::runtime::LlamaBackend::Cpu => "cpu",
+                        getnotic_ai::runtime::LlamaBackend::Vulkan => "vulkan",
+                        getnotic_ai::runtime::LlamaBackend::Cuda => unreachable!(
+                            "the offline runtime importer excludes CUDA bundles"
+                        ),
+                    };
+                    (RUNTIME_ID.to_string(), Some(backend.to_string()))
+                } else {
+                    (
+                        getnotic_speech::models::import_local(&paths, &selected)?
+                            .id
+                            .to_string(),
+                        None,
+                    )
+                };
+                anyhow::Ok((id, runtime_backend))
+            })
+            .await;
+        let _ = data.update(cx, |data, cx| match result {
+            Ok((id, runtime_backend)) => {
+                if let Some(backend) = runtime_backend {
+                    data.update_settings(|settings| settings.llama_backend = backend, cx);
+                }
+                data.request(
+                    AppEvent::DownloadResource(getnotic_engine::ResourceId::Model(id)),
+                    cx,
+                );
+                data.show_message(
+                    getnotic_i18n::tr("Model files verified. Completing setup…"),
+                    cx,
+                );
+            }
+            Err(_) => data.show_error(
+                getnotic_i18n::tr(
+                    "Could not import these files. Select a supported model file or all files for one multi-file model.",
+                ),
+                cx,
+            ),
+        });
+    })
+    .detach();
+}
+
+fn storage_usage_line(
+    label: &'static str,
+    bytes: u64,
+    cx: &mut Context<SettingsPage>,
+) -> AnyElement {
+    let lb = cx.lb();
+    h_flex()
+        .justify_between()
+        .gap(px(12.))
+        .child(
+            div()
+                .text_size(ty::SECONDARY)
+                .text_color(lb.text_secondary)
+                .child(getnotic_i18n::tr(label)),
+        )
+        .child(
+            div()
+                .text_size(ty::SECONDARY)
+                .text_color(lb.text)
+                .child(size_label(bytes)),
+        )
+        .into_any_element()
+}
+
 /// The selected subscription model, or its provider name before selection.
 fn plan_model_name(settings: &Settings) -> String {
     let Some(plan) = settings.think_plan() else {
@@ -1953,8 +2805,45 @@ fn confirm_remove(data: Entity<AppData>, id: String, window: &mut Window, cx: &m
                 data.update(cx, |data, cx| {
                     // Settings may have changed while the dialog was open.
                     if !models_in_use(&data.settings).contains(&id) {
-                        data.request(AppEvent::DeleteModel(id), cx);
+                        data.request(
+                            AppEvent::DeleteResource(getnotic_engine::ResourceId::Model(id)),
+                            cx,
+                        );
                     }
+                });
+                true
+            })
+    });
+}
+
+fn confirm_remove_tool(
+    data: Entity<AppData>,
+    tool: getnotic_engine::link_download::Tool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let name = tool.label();
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let data = data.clone();
+        alert
+            .title(getnotic_i18n::format(
+                "Remove {name}?",
+                &[("name", name.to_string())],
+            ))
+            .description(getnotic_i18n::format(
+                "This removes GetNotic's downloaded copy of {name}. System-installed copies are not changed.",
+                &[("name", name.to_string())],
+            ))
+            .confirm()
+            .ok_text(getnotic_i18n::tr("Remove"))
+            .ok_variant(ButtonVariant::Danger)
+            .cancel_text(getnotic_i18n::tr("Cancel"))
+            .on_ok(move |_, _, cx| {
+                data.update(cx, |data, cx| {
+                    data.request(
+                        AppEvent::DeleteResource(getnotic_engine::ResourceId::Tool(tool)),
+                        cx,
+                    )
                 });
                 true
             })
@@ -1964,6 +2853,63 @@ fn confirm_remove(data: Entity<AppData>, id: String, window: &mut Window, cx: &m
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storage_usage_counts_library_files_without_following_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = LibraryPaths::new(dir.path().join("library"));
+        let documents = dir.path().join("documents");
+        for (path, contents) in [
+            (
+                paths.meetings_dir().join("audio.wav"),
+                b"12345678901".as_slice(),
+            ),
+            (
+                paths.root().join("link-download-audio/pending.wav"),
+                b"1234567890123",
+            ),
+            (paths.models_dir().join("model.gguf"), b"12345678901234567"),
+            (paths.runtimes_dir().join("server"), b"1234567890123456789"),
+            (
+                paths.activity_dir().join("capture.bin"),
+                b"12345678901234567890123",
+            ),
+            (paths.journal_dir().join("day.md"), b"1234567"),
+            (paths.logs_dir().join("app.log"), b"12345678"),
+            (paths.updates_dir().join("release/update.part"), b"1234"),
+            (paths.root().join("getnoticv3.sqlite"), b"123456789"),
+            (paths.root().join("settings.json"), b"1234567890"),
+            (documents.join("library.sqlite3"), b"1234567"),
+            (documents.join("assets/cover.png"), b"12345"),
+        ] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let external = dir.path().join("external.bin");
+            std::fs::write(&external, b"outside path contents").unwrap();
+            symlink(external, paths.activity_dir().join("outside.bin")).unwrap();
+            symlink(&documents, paths.updates_dir().join("outside")).unwrap();
+        }
+
+        let usage = storage_usage(&paths, &documents).unwrap();
+        assert_eq!(usage.meetings, 11);
+        assert_eq!(usage.staged_audio, 13);
+        assert_eq!(usage.models, 17);
+        assert_eq!(usage.runtimes, 19);
+        assert_eq!(usage.activity, 23);
+        assert_eq!(usage.other, 34);
+        assert_eq!(usage.update_cache, 4);
+        assert_eq!(usage.documents, 12);
+        assert_eq!(usage.total(), 133);
+        getnotic_update::remove_update_cache(&paths.updates_dir()).unwrap();
+        let after = storage_usage(&paths, &documents).unwrap();
+        assert_eq!(after.update_cache, 0);
+        assert_eq!(after.documents, usage.documents);
+        assert_eq!(after.total(), 129);
+    }
 
     #[test]
     fn local_translation_keeps_its_model_in_use_with_remote_summaries() {
@@ -2001,7 +2947,10 @@ mod tests {
             ..Default::default()
         };
         let expected = settings.clone();
-        let options = local_text_model_choices(&settings, true);
+        let installed = getnotic_ai::catalog::translation_entries()
+            .map(|model| model.id.to_string())
+            .collect::<Vec<_>>();
+        let options = local_text_model_choices(&settings, &installed, true);
         let ids = getnotic_ai::catalog::translation_entries()
             .map(|m| m.id)
             .chain(
@@ -2017,6 +2966,21 @@ mod tests {
             changed.translation_model_id = id.into();
             assert_eq!(settings, changed);
         }
+    }
+
+    #[test]
+    fn model_configuration_excludes_undownloaded_text_models() {
+        let settings = Settings::default();
+        let installed = getnotic_ai::catalog::catalog()
+            .iter()
+            .find(|model| model.kind == getnotic_ai::ModelKind::Text && model.think)
+            .map(|model| vec![model.id.to_string()])
+            .unwrap_or_default();
+        let options = local_text_model_choices(&settings, &installed, false);
+        assert_eq!(options.len(), installed.len());
+
+        let no_models = local_text_model_choices(&settings, &[], false);
+        assert!(no_models.is_empty());
     }
 
     #[test]

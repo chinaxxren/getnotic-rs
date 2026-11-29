@@ -23,7 +23,7 @@ this repository only and one permission, Administration: read-only. Only the
 Pick runners job, on GitHub's machine, ever sees it. When it expires, runs
 fall back to GitHub's runners.
 
-Notepad, screen capture and OCR) take over the screen, so they never run on
+Notepad and screen capture) take over the screen, so they never run on
 the maintainer's PC. When the Windows job runs there, it uploads
 `getnotic.exe` and the three check programs, and the **Windows desktop
 checks** job runs them on GitHub's Windows runner. On GitHub's runner, the

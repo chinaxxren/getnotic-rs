@@ -263,12 +263,10 @@ impl LocalServer {
                     .checkpoint_transcript(&saved_meeting, transcript)
             })),
         ));
-        if r2t2 {
+        if r2t2 || lfm3 {
             journal.transcript.lock().local_asr_model =
                 getnotic_speech::models::find(&settings.transcription_model)
                     .map(|model| model.id.into());
-        } else if lfm3 {
-            journal.transcript.lock().local_asr_model = Some(crate::lfm3::ID.into());
         }
         shared
             .library
@@ -1043,6 +1041,9 @@ fn process(
             .chain(remote_updates)
         {
             segment.text = getnotic_core::Transcript::display_text(&segment.text);
+            if provider == "local" {
+                segment.text = normalize_local_transcript(&segment.text);
+            }
             if segment.text.is_empty() {
                 continue;
             }
@@ -1120,6 +1121,37 @@ fn process(
     }
     translation_cancel.store(true, Ordering::Relaxed);
     Ok(())
+}
+
+fn normalize_local_transcript(text: &str) -> String {
+    let text = strip_asr_metadata(text);
+    let cjk = text.chars().filter(|c| is_cjk(*c)).count();
+    let commas = text.chars().filter(|c| matches!(c, ',' | '，')).count();
+    if cjk >= 12 && commas >= 4 && commas * 8 >= cjk {
+        text.chars().filter(|c| !matches!(c, ',' | '，')).collect()
+    } else {
+        text.to_string()
+    }
+}
+
+fn strip_asr_metadata(text: &str) -> &str {
+    let trimmed = text.trim();
+    if trimmed
+        .get(..9)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("language "))
+        && let Some(tag) = trimmed.find("<asr")
+        && let Some(end) = trimmed[tag..].find('>')
+    {
+        return trimmed[tag + end + 1..].trim();
+    }
+    trimmed
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -1200,6 +1232,24 @@ mod tests {
     use super::*;
     use crate::realtime::{RealtimeEvent, RealtimeTranscriber};
     use getnotic_ai::getnotic_realtime::{GetNoticConfig, GetNoticSession, ServerEvent};
+
+    #[test]
+    fn local_transcript_removes_asr_metadata_and_dense_word_commas() {
+        assert_eq!(
+            normalize_local_transcript(
+                r#"language Chinese<asr="8.993">三，随，时准，备合法开除你，干了两三个月，公司突然以考，核不达标。"#
+            ),
+            "三随时准备合法开除你干了两三个月公司突然以考核不达标。"
+        );
+    }
+
+    #[test]
+    fn local_transcript_preserves_normal_sentence_commas() {
+        assert_eq!(
+            normalize_local_transcript("今天开会，讨论预算、进度和风险，最后确认负责人。"),
+            "今天开会，讨论预算、进度和风险，最后确认负责人。"
+        );
+    }
 
     fn server(translate: Option<Translate>) -> LocalServer {
         LocalServer::start_with(

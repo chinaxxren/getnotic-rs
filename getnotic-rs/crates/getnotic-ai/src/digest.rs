@@ -1699,7 +1699,11 @@ pub fn generate_overview(
             Err(err) if crate::error::is_cancelled(&err) => return Err(err),
             Err(err) => {
                 degraded = true;
-                log::warn!("day digest segment {} stopped: {err:#}", index + 1);
+                log::warn!(
+                    "day digest segment {} stopped: error_code={}",
+                    index + 1,
+                    crate::diagnostic_code(&err)
+                );
                 break;
             }
         };
@@ -1842,7 +1846,10 @@ pub fn generate_overview(
         }
         Err(err) if crate::error::is_cancelled(&err) => return Err(err),
         Err(err) => {
-            log::warn!("day digest aggregation fell back: {err:#}");
+            log::warn!(
+                "day digest aggregation fell back: error_code={}",
+                crate::diagnostic_code(&err)
+            );
             None
         }
     };
@@ -1885,7 +1892,10 @@ pub fn generate_day_digest(
         Ok(overview) => overview,
         Err(err) if crate::error::is_cancelled(&err) => return Err(err),
         Err(err) => {
-            log::warn!("day digest model pass failed: {err:#}");
+            log::warn!(
+                "day digest model pass failed: error_code={}",
+                crate::diagnostic_code(&err)
+            );
             Overview {
                 summary: fallback_summary(&evidence),
                 quality: DigestQuality::Fallback,

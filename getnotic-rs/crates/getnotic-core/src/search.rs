@@ -633,16 +633,16 @@ impl Library {
         limit: usize,
     ) -> Result<Vec<ScreenHit>> {
         let interval = day.map(crate::time::local_day_bounds);
-        let hits = self.search_ocr(text, MatchMode::All, interval, app, limit)?;
+        let hits = self.search_legacy_screen_text(text, MatchMode::All, interval, app, limit)?;
         if !hits.is_empty() {
             return Ok(hits);
         }
-        self.search_ocr(text, MatchMode::Any, interval, app, limit)
+        self.search_legacy_screen_text(text, MatchMode::Any, interval, app, limit)
     }
 
-    /// `ActivityStore.searchOCR` in grouped mode; `interval` is half-open and
-    /// `app` matches the stored name case-insensitively.
-    pub fn search_ocr(
+    /// Searches legacy screen-text tables in grouped mode; `interval` is
+    /// half-open and `app` matches the stored name case-insensitively.
+    fn search_legacy_screen_text(
         &self,
         text: &str,
         mode: MatchMode,

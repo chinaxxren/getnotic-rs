@@ -63,7 +63,7 @@ fn main() -> Result<()> {
             EngineEvent::Processing { meeting_id, stage } if meeting_id == meeting.id => {
                 match stage {
                     Some(Stage::Failed(message)) => bail!("processing failed: {message}"),
-                    Some(Stage::WaitingForModels) => {
+                    Some(Stage::WaitingForModels { .. }) => {
                         bail!("the library is missing models for these settings (try --prepare)")
                     }
                     Some(stage) => println!("[{:>6.1}s] {stage:?}", clock.elapsed().as_secs_f64()),

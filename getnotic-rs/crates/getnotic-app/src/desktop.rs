@@ -154,7 +154,7 @@ fn tray_update(cx: &App) -> Option<TrayUpdate> {
             crate::updates::Route::Download => TrayUpdateAction::Download,
             crate::updates::Route::PackageManager => TrayUpdateAction::Show,
         },
-        busy: updates.status.busy(),
+        busy: updates.busy(),
     })
 }
 

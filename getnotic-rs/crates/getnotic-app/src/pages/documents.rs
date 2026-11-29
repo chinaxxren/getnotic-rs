@@ -1284,7 +1284,7 @@ impl DocumentsPage {
                         )
                         .child(
                             div().text_color(lb.text_secondary).child(getnotic_i18n::tr(
-                                "XML must be DocxXML. PDF requires a text layer; scanned PDFs are not supported.",
+                                "XML must be DocxXML. Scanned PDF pages use the optional local PP-OCRv6 model.",
                             )),
                         ),
                 )
@@ -1319,6 +1319,7 @@ impl DocumentsPage {
             return;
         };
         let store = store.clone();
+        let library_paths = self.data.read(cx).library.paths().clone();
         let receiver = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
             files: true,
             directories: false,
@@ -1339,9 +1340,20 @@ impl DocumentsPage {
                     .to_ascii_lowercase();
                 let converted = if getnotic_document_editor::import::can_convert(&path) {
                     let path = path.clone();
+                    let library_paths = library_paths.clone();
                     Some(
                         cx.background_spawn(async move {
-                            getnotic_document_editor::import::converted(&path)
+                            match getnotic_document_editor::import::converted(&path) {
+                                Err(error)
+                                    if getnotic_document_editor::import::needs_pdf_ocr(&error) =>
+                                {
+                                    getnotic_document_editor::import::converted_pdf_with_ocr(
+                                        &path,
+                                        &library_paths,
+                                    )
+                                }
+                                result => result,
+                            }
                         })
                         .await,
                     )

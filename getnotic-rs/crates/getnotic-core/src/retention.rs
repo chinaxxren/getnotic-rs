@@ -36,7 +36,7 @@ impl Library {
     ) -> Result<RetentionReport> {
         let days = settings.retention_days.max(1);
         let cutoff = crate::time::to_epoch(now) - f64::from(days) * 86_400.0;
-        let keep_text = settings.keep_ocr_text_forever;
+        let keep_text = settings.keep_screen_text_forever;
         let root = self.paths().root().to_path_buf();
         let mut report = RetentionReport::default();
 

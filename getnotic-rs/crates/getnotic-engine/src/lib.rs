@@ -7,8 +7,8 @@ mod ask;
 pub mod deepgram;
 pub mod events;
 pub mod groq;
-pub mod lfm3;
 mod indexing;
+pub mod lfm3;
 pub mod library_ops;
 pub mod link_download;
 mod live_segments;
@@ -200,6 +200,7 @@ impl Drop for Engine {
 
 fn dispatch(shared: Arc<Shared>, receiver: Receiver<Command>) {
     let models = models::Models::new(shared.clone());
+    let tools = link_download::ToolManager::new(shared.clone());
     let pipeline = pipeline::Pipeline::start(shared.clone(), models.clone());
     let recording = recording::Recording::new(shared.clone(), pipeline.clone());
     models.publish_status();
@@ -294,9 +295,12 @@ fn dispatch(shared: Arc<Shared>, receiver: Receiver<Command>) {
             }
             // Legacy work-memory command retained for protocol compatibility.
             Command::RegenerateDigest(_) => shared.message("Daily digest is disabled."),
-            Command::DownloadModel(id) => models.download(&id),
-            Command::CancelDownload(id) => models.cancel(&id),
-            Command::DeleteModel(id) => models.delete(&id),
+            Command::DownloadResource(ResourceId::Model(id)) => models.download(&id),
+            Command::DownloadResource(ResourceId::Tool(tool)) => tools.install(tool),
+            Command::CancelResource(ResourceId::Model(id)) => models.cancel(&id),
+            Command::CancelResource(ResourceId::Tool(tool)) => tools.cancel(tool),
+            Command::DeleteResource(ResourceId::Model(id)) => models.delete(&id),
+            Command::DeleteResource(ResourceId::Tool(tool)) => tools.delete(tool),
             Command::PrepareModels => models.prepare_for_settings(),
             Command::UpdateSettings(settings) => {
                 shared

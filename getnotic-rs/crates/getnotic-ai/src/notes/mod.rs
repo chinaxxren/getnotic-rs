@@ -1415,8 +1415,8 @@ fn save_checkpoint(
     revision: &str,
 ) {
     let write = |name: &str, bytes: &[u8]| {
-        if let Err(err) = getnotic_core::library::write_atomic(&dir.join(name), bytes) {
-            log::warn!("could not save notes progress ({name}): {err}");
+        if getnotic_core::library::write_atomic(&dir.join(name), bytes).is_err() {
+            log::warn!("could not save notes progress ({name}): error_code=storage_failed");
         }
     };
     if let Ok(bytes) = serde_json::to_vec(checkpoint) {

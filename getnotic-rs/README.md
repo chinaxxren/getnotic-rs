@@ -42,11 +42,12 @@ editable notes, with a 64 MiB limit per source file:
 | Excel | `.xls`, `.xlsx`, `.xlsm`, `.xlsb` |
 | OpenDocument | `.odt`, `.ods`, `.odp` |
 | Rich Text, EPUB, CSV | `.rtf`, `.epub`, `.csv` |
-| PDF with a text layer | `.pdf` |
+| PDF, including scanned pages with local OCR | `.pdf` |
 
-Conversion does not preserve the original layout or embedded images. PDFs
-with scanned pages that need OCR are rejected rather than uploaded or
-partially imported.
+Conversion does not preserve the original layout or embedded images. Native
+text layers are used first. Pages without usable text are recognized locally
+with the optional PP-OCRv6 Small model; PDF pages and recognized text are not
+uploaded. The model is downloaded explicitly under Settings → Local Resources.
 
 <p>
   <img src="docs/screenshots/linux-desktop-meetings.png" width="49%" alt="GetNotic Meetings on Linux">
@@ -286,6 +287,9 @@ package.
 
 On first launch GetNotic asks you to choose Chinese or English and offers a microphone and system-audio
 check. Choose and download transcription, summary, and semantic-search models later in Settings → Models.
+In Settings → Storage, **Import model files** accepts catalog GGUF models, pinned CPU/Vulkan llama.cpp runtime archives, speech-model archives/direct files, and complete sets for multi-file speech models. Every imported file is checked against its pinned size and SHA-256 digest. For a multi-file speech model, select every catalog file together.
+
+Settings → Storage also shows the size of the app's temporary update files. **Clear update cache** removes these files while the updater is idle. The next install downloads the update again if needed.
 
 Your library lives in `~/.local/share/GetNotic` on Linux and `%LOCALAPPDATA%\GetNotic` on Windows.
 Set `GETNOTIC_STORAGE_ROOT` or pass `--getnotic-storage-root <dir>` to use another folder. Logs are in
@@ -543,11 +547,14 @@ provider. Pending work survives restart. For an older downloaded note, **Generat
 summary / Retry** also prepares any missing translation tasks without downloading the
 video again.
 
-Media downloads first run without cookies. After a login/access failure, a media
-link submitted from **Add downloads** may retry once using the system default
-browser's recent profile while the download page remains open. Extension-submitted
-media links and later retries without a current grant can authorize browser use
-from the failure details. Web tasks never read browser cookies.
+Media links submitted directly from **Add downloads** first run without cookies.
+Extension-submitted web and media links include cookies for the current HTTPS site
+using the temporary access granted to the active tab; those cookies are saved per
+hostname and reused. After a login/access failure, a direct media link submitted from **Add
+downloads** may retry once using the system default browser's recent profile while
+the download page remains open. Extension-submitted media links and later retries
+without a current grant can authorize browser-profile fallback from the failure
+details.
 Supported handlers are Chrome, Chromium, Edge, Brave, Firefox and
 Safari (macOS). Chromium uses `Local State`; Firefox uses session activity, not
 profile-folder modification times. Safari uses cookie-store activity as a heuristic.
@@ -571,17 +578,20 @@ tries available subtitles before downloading audio for transcription.
 Douyin, TikTok, Weibo and Zhihu use fixed platform referers when calling yt-dlp.
 Availability depends on the installed extractor and the site's response.
 
-For repeat media downloads from an HTTPS site, use the task's **More → Import site cookies…**
-and select a Netscape `cookies.txt` file. GetNotic stores one credential per hostname in
-the system credential store and reuses it for later media tasks for that hostname, including
-links submitted by the extension. Import again to replace it, or use **Remove site cookies**
-to stop reuse. This does not change web-page capture or give the extension access to browser cookies.
+When a capture is submitted by the browser extension, the user click grants temporary
+`activeTab` access for the current page; the extension reads that HTTPS site's applicable
+cookies and sends them with the URL to the desktop app without a separate site prompt.
+GetNotic validates and stores one current cookie set per hostname in the system credential
+store. Later media and web tasks reuse it. Use **More → Remove site cookies** to stop
+reuse. The extension never sends page HTML or article contents.
 
 ### Web pages
 
-Select **Web page** in the same dialog and paste one link per line. Web tasks can
-reuse a `cookies.txt` file explicitly imported via **More → Import site cookies…**.
-Cookies accompany HTML requests only to the original HTTPS origin. The main content becomes a text note;
+Select **Web page** in the same dialog and paste one link per line. Web tasks from the
+browser extension automatically submit the active HTTPS site's cookies using the
+temporary access granted to the active tab. URLs pasted directly into the desktop app can reuse cookies
+previously saved by an extension capture. Cookies accompany HTML requests only to the
+original HTTPS origin. The main content becomes a text note;
 its task menu opens the note, exports Markdown, or runs **Organize Markdown**
 to repair recognizable Markdown syntax captured as plain text. The built-in local
 text model removes obvious page clutter and can fill a missing title. If the model
@@ -593,10 +603,11 @@ The desktop extractor selects the WeChat article container, preserves X post
 line breaks and images, and reads Xiaohongshu's embedded data for the requested
 note. Xiaohongshu metadata-only results are labeled as previews.
 
-The optional [browser extension](browser-capture/README.md) submits only the current
-URL for either task type. The desktop app fetches the page, extracts the article
-and stores downloaded images as local assets. Browser sign-in does not carry over
-to web capture. The desktop app can still import a separately saved HTML file.
+The optional [browser extension](browser-capture/README.md) submits the current URL
+and cookies matching that HTTPS site. The desktop app performs the
+network request, extracts the article and stores downloaded images as local assets.
+The extension does not read or submit HTML, article text or image data. The desktop
+app can still import a separately saved HTML file.
 
 ## Interface languages
 

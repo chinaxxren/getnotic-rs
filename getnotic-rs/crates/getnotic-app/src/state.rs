@@ -46,6 +46,7 @@ pub enum SettingsCategory {
     #[default]
     General,
     Models,
+    Resources,
     Storage,
     Privacy,
 }
@@ -82,7 +83,10 @@ impl RecordingState {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ProcessingStage {
     Queued,
-    WaitingForModels,
+    WaitingForModels {
+        kind: getnotic_engine::ModelWaitKind,
+        models: Vec<SharedString>,
+    },
     PreparingModel(SharedString),
     Transcribing,
     IdentifyingSpeakers,
@@ -190,7 +194,7 @@ pub struct AppData {
     pub toast: Option<Toast>,
     pub inference_label: SharedString,
     pub remote_hosts: Vec<SharedString>,
-    /// Model downloads by catalog id.
+    /// Model, runtime and tool downloads by stable resource id.
     pub downloads: HashMap<String, DownloadProgress>,
     /// Which models are present and which runtime the Think role uses.
     pub models: ModelStatus,
@@ -878,6 +882,22 @@ impl AppData {
     pub fn update_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
         let before = self.settings.clone();
         change(&mut self.settings);
+        self.settings_changed(before, true, cx);
+    }
+
+    /// Saves a fully validated imported snapshot before making it active.
+    pub fn import_settings(
+        &mut self,
+        settings: Settings,
+        cx: &mut Context<Self>,
+    ) -> std::io::Result<()> {
+        settings.save(&self.library.paths().settings_file())?;
+        let before = std::mem::replace(&mut self.settings, settings);
+        self.settings_changed(before, false, cx);
+        Ok(())
+    }
+
+    fn settings_changed(&mut self, before: Settings, persist: bool, cx: &mut Context<Self>) {
         if self.settings == before {
             return;
         }
@@ -888,14 +908,16 @@ impl AppData {
         let (label, hosts) = inference_presentation(&self.settings);
         self.inference_label = label;
         self.remote_hosts = hosts;
-        let path = self.library.paths().settings_file();
-        let settings = self.settings.clone();
-        cx.background_spawn(async move {
-            if let Err(err) = settings.save(&path) {
-                log::error!("saving settings failed: {err}");
-            }
-        })
-        .detach();
+        if persist {
+            let path = self.library.paths().settings_file();
+            let settings = self.settings.clone();
+            cx.background_spawn(async move {
+                if let Err(err) = settings.save(&path) {
+                    log::error!("saving settings failed: {err}");
+                }
+            })
+            .detach();
+        }
         if before.app_theme != self.settings.app_theme {
             cx.emit(AppEvent::AppearanceChanged);
         }
@@ -1047,9 +1069,9 @@ pub enum AppEvent {
     /// Write or rewrite the day digest.
     /// Ask a question in a conversation (a new id starts a new conversation).
     /// Download a model by catalog id (Think, embeddings or speech).
-    DownloadModel(String),
-    CancelDownload(String),
-    DeleteModel(String),
+    DownloadResource(getnotic_engine::ResourceId),
+    CancelResource(getnotic_engine::ResourceId),
+    DeleteResource(getnotic_engine::ResourceId),
     /// Start, pause, resume or retry the live transcript preview.
     LivePreview(getnotic_engine::LivePreviewCommand),
     /// Store the API key for the OpenAI-compatible server in the system

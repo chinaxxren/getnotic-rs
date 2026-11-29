@@ -671,6 +671,25 @@ pub fn write_sidecar(path: &Path, digest: &str) -> Result<()> {
     .with_context(|| format!("recording the digest of {}", path.display()))
 }
 
+/// Removes a finished or resumable download and its integrity metadata.
+pub fn remove_download(path: &Path) -> Result<()> {
+    for file in [
+        path.to_path_buf(),
+        sidecar_path(path),
+        with_suffix(path, ".part"),
+        with_suffix(path, ".part.json"),
+    ] {
+        match fs::remove_file(&file) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error).with_context(|| format!("removing {}", file.display()));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path
         .file_name()
@@ -1372,5 +1391,25 @@ mod tests {
             safe_relative(Path::new("./a/b")),
             Some(PathBuf::from("a/b"))
         );
+    }
+
+    #[test]
+    fn removes_finished_and_resumable_download_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("model.gguf");
+        for file in [
+            target.clone(),
+            sidecar_path(&target),
+            with_suffix(&target, ".part"),
+            with_suffix(&target, ".part.json"),
+        ] {
+            fs::write(file, b"x").unwrap();
+        }
+        remove_download(&target).unwrap();
+        assert!(!target.exists());
+        assert!(!sidecar_path(&target).exists());
+        assert!(!with_suffix(&target, ".part").exists());
+        assert!(!with_suffix(&target, ".part.json").exists());
+        remove_download(&target).unwrap();
     }
 }

@@ -2,19 +2,34 @@ use super::{Progress, binary_name, checked, executable, run, usable_executable, 
 use anyhow::{Context as _, Result, ensure};
 use getnotic_ai::download::{DownloadSpec, download, extract_archive};
 use getnotic_core::LibraryPaths;
+use parking_lot::Mutex;
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::AtomicBool,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+use crate::{BackgroundItem, BackgroundKind, DownloadUpdate, EngineEvent, Shared};
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Tool {
     YtDlp,
     Ffmpeg,
     Deno,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ToolStatus {
+    AppManaged,
+    SystemProvided,
+    UpdateRequired,
+    Missing,
 }
 
 struct Asset(&'static str, u64, &'static str);
@@ -26,6 +41,20 @@ const BTBN: &str =
 const DENO: &str = "https://github.com/denoland/deno/releases/download/v2.9.8";
 
 impl Tool {
+    pub const ALL: [Self; 3] = [Self::YtDlp, Self::Ffmpeg, Self::Deno];
+
+    pub const fn resource_id(self) -> &'static str {
+        match self {
+            Self::YtDlp => "tool:yt-dlp",
+            Self::Ffmpeg => "tool:ffmpeg",
+            Self::Deno => "tool:deno",
+        }
+    }
+
+    pub fn from_resource_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|tool| tool.resource_id() == id)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::YtDlp => "yt-dlp",
@@ -202,6 +231,10 @@ impl Tool {
         self.release().1.iter().map(|asset| asset.1).sum()
     }
 
+    pub fn version(self) -> &'static str {
+        self.release().0.rsplit('/').next().unwrap_or_default()
+    }
+
     fn directory(self, paths: &LibraryPaths) -> PathBuf {
         let (release, _) = self.release();
         paths.runtimes_dir().join("link-download").join(format!(
@@ -217,6 +250,164 @@ impl Tool {
             Self::YtDlp => &["yt-dlp"],
             Self::Ffmpeg => &["ffmpeg", "ffprobe"],
             Self::Deno => &["deno"],
+        }
+    }
+}
+
+pub fn status(paths: &LibraryPaths, tool: Tool) -> ToolStatus {
+    let current = tool.directory(paths);
+    if tool.download_bytes() != 0
+        && tool
+            .binaries()
+            .iter()
+            .all(|name| usable_executable(&current.join(binary_name(name))))
+    {
+        return ToolStatus::AppManaged;
+    }
+    if managed_directories(paths, tool).next().is_some() {
+        return ToolStatus::UpdateRequired;
+    }
+    if executable(tool.name()).is_some() {
+        return ToolStatus::SystemProvided;
+    }
+    ToolStatus::Missing
+}
+
+pub fn remove_tool(paths: &LibraryPaths, tool: Tool) -> Result<()> {
+    for directory in managed_directories(paths, tool).collect::<Vec<_>>() {
+        fs::remove_dir_all(&directory)
+            .with_context(|| format!("removing {}", directory.display()))?;
+    }
+    Ok(())
+}
+
+fn managed_directories(paths: &LibraryPaths, tool: Tool) -> impl Iterator<Item = PathBuf> {
+    let parent = paths.runtimes_dir().join("link-download");
+    let prefix = format!("{}-", tool.name());
+    fs::read_dir(parent)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(move |path| {
+            path.is_dir()
+                && path
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with(&prefix))
+        })
+}
+
+#[derive(Clone)]
+pub(crate) struct ToolManager {
+    shared: Arc<Shared>,
+    active: Arc<Mutex<HashMap<Tool, Arc<AtomicBool>>>>,
+}
+
+impl ToolManager {
+    pub(crate) fn new(shared: Arc<Shared>) -> Self {
+        Self {
+            shared,
+            active: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub(crate) fn install(&self, tool: Tool) {
+        let this = self.clone();
+        std::thread::spawn(move || this.install_blocking(tool));
+    }
+
+    pub(crate) fn cancel(&self, tool: Tool) {
+        if let Some(cancel) = self.active.lock().get(&tool) {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn delete(&self, tool: Tool) {
+        if self.active.lock().contains_key(&tool) {
+            self.shared.error(getnotic_i18n::format(
+                "Cannot remove {name} while it is downloading.",
+                &[("name", tool.label().to_string())],
+            ));
+            return;
+        }
+        match remove_tool(self.shared.library.paths(), tool) {
+            Ok(()) => self.shared.message(getnotic_i18n::format(
+                "{name} removed.",
+                &[("name", tool.label().to_string())],
+            )),
+            Err(error) => self.shared.error(getnotic_i18n::format(
+                "Could not remove {name}: {error}",
+                &[
+                    ("name", tool.label().to_string()),
+                    ("error", format!("{error:#}")),
+                ],
+            )),
+        }
+    }
+
+    fn install_blocking(&self, tool: Tool) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
+            let mut active = self.active.lock();
+            if active.contains_key(&tool) {
+                return;
+            }
+            active.insert(tool, cancel.clone());
+        }
+        let id = tool.resource_id();
+        let shared = self.shared.clone();
+        let result = install_tool(
+            self.shared.library.paths(),
+            tool,
+            &cancel,
+            &mut |progress| {
+                let Progress::Installing(_, done, total) = progress else {
+                    return;
+                };
+                let fraction = if total == 0 {
+                    0.0
+                } else {
+                    done as f32 / total as f32
+                };
+                shared.set_background(BackgroundItem {
+                    id: format!("download:{id}"),
+                    kind: BackgroundKind::Download,
+                    title: getnotic_i18n::format(
+                        "Downloading {name}…",
+                        &[("name", tool.label().to_string())],
+                    ),
+                    detail: format!("{:.0}%", fraction * 100.0),
+                    progress: Some(fraction),
+                });
+                shared.emit(EngineEvent::Download(DownloadUpdate {
+                    id: id.to_string(),
+                    done_bytes: done,
+                    total_bytes: total,
+                    finished: false,
+                    error: None,
+                }));
+            },
+        );
+        self.active.lock().remove(&tool);
+        self.shared.clear_background(&format!("download:{id}"));
+        let error = result.as_ref().err().map(|error| format!("{error:#}"));
+        self.shared.emit(EngineEvent::Download(DownloadUpdate {
+            id: id.to_string(),
+            done_bytes: 0,
+            total_bytes: 0,
+            finished: result.is_ok(),
+            error,
+        }));
+        if let Err(error) = result
+            && !cancel.load(Ordering::Relaxed)
+        {
+            self.shared.error(getnotic_i18n::format(
+                "Downloading {name} failed: {error}",
+                &[
+                    ("name", tool.label().to_string()),
+                    ("error", format!("{error:#}")),
+                ],
+            ));
         }
     }
 }
@@ -373,6 +564,36 @@ fn publish(ready: &Path, target: &Path, previous: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resource_ids_are_stable_and_unique() {
+        let ids = Tool::ALL.map(Tool::resource_id);
+        assert_eq!(ids, ["tool:yt-dlp", "tool:ffmpeg", "tool:deno"]);
+        assert_eq!(Tool::from_resource_id(ids[1]), Some(Tool::Ffmpeg));
+        assert_eq!(Tool::from_resource_id("model:qwen"), None);
+    }
+
+    #[test]
+    fn app_managed_tools_can_be_detected_and_removed() {
+        let temporary = tempfile::tempdir().unwrap();
+        let paths = LibraryPaths::new(temporary.path());
+        let tool = Tool::Ffmpeg;
+        let directory = tool.directory(&paths);
+        fs::create_dir_all(&directory).unwrap();
+        for name in tool.binaries() {
+            let path = directory.join(binary_name(name));
+            fs::write(&path, "tool").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        assert_eq!(status(&paths, tool), ToolStatus::AppManaged);
+        remove_tool(&paths, tool).unwrap();
+        assert!(!directory.exists());
+        assert_ne!(status(&paths, tool), ToolStatus::AppManaged);
+    }
 
     #[test]
     fn failed_activation_restores_the_previous_tool() {

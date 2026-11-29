@@ -1,3 +1,4 @@
+use getnotic_engine::link_download::site_cookies::BrowserCookie;
 use serde::Deserialize;
 use smol::{
     Task, Timer,
@@ -8,14 +9,22 @@ use smol::{
 use std::{io, time::Duration};
 const PORT: u16 = 48631;
 const EXTENSION_ORIGIN: &str = "chrome-extension://dgjnhlnenoemcnheodmceegomhjjcogb";
-const MAX_BODY: usize = 64 * 1024;
+const MAX_BODY: usize = 56 * 1024;
 const MAX_HEADERS: usize = 8192;
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Capture {
-    WebLink { url: String },
-    Media { url: String },
+    WebLink {
+        url: String,
+        #[serde(default)]
+        cookies: Option<Vec<BrowserCookie>>,
+    },
+    Media {
+        url: String,
+        #[serde(default)]
+        cookies: Option<Vec<BrowserCookie>>,
+    },
 }
 
 pub(super) type Delivery = (Capture, async_channel::Sender<u16>);
@@ -79,7 +88,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bridge_accepts_only_expected_extension_and_never_credentials() {
+    fn bridge_accepts_only_expected_extension_and_validated_site_cookies() {
         let listener =
             TcpListener::try_from(std::net::TcpListener::bind("127.0.0.1:0").unwrap()).unwrap();
         let root = format!("http://{}", listener.local_addr().unwrap());
@@ -103,9 +112,9 @@ mod tests {
                 .status()
                 .as_u16()
         };
-        let media = r#"{"kind":"media","url":"https://example.test"}"#;
-        assert_eq!(request("https://example.test", media), 403);
-        assert_eq!(request(other, media), 403);
+        let public_media = r#"{"kind":"media","url":"https://example.test"}"#;
+        assert_eq!(request("https://example.test", public_media), 403);
+        assert_eq!(request(other, public_media), 403);
         let probe = agent
             .options(format!("{root}/capture"))
             .header("Origin", origin)
@@ -116,16 +125,20 @@ mod tests {
         assert_eq!(
             request(
                 origin,
-                r#"{"kind":"media","url":"https://example.test","cookies":[]}"#
+                r#"{"kind":"media","url":"https://example.test","cookies":[{"name":"session"}]}"#
             ),
             400
         );
         let worker = smol::spawn(async move {
             let (capture, reply) = receive.recv().await.unwrap();
-            assert!(matches!(capture, Capture::WebLink { url } if url == "https://example.test"));
+            assert!(
+                matches!(capture, Capture::WebLink { url, cookies: None } if url == "https://example.test")
+            );
             reply.send(202).await.unwrap();
             let (capture, reply) = receive.recv().await.unwrap();
-            assert!(matches!(capture, Capture::Media { url } if url == "https://example.test"));
+            assert!(
+                matches!(capture, Capture::Media { url, cookies: Some(cookies) } if url == "https://example.test" && cookies.len() == 1 && cookies[0].value == "fixture")
+            );
             reply.send(202).await.unwrap();
         });
         assert_eq!(
@@ -142,7 +155,13 @@ mod tests {
             ),
             400
         );
-        assert_eq!(request(origin, media), 202);
+        assert_eq!(
+            request(
+                origin,
+                r#"{"kind":"media","url":"https://example.test","cookies":[{"domain":"example.test","path":"/","name":"session","value":"fixture","secure":true,"httpOnly":true,"hostOnly":true}] }"#
+            ),
+            202
+        );
         smol::block_on(worker);
     }
 }

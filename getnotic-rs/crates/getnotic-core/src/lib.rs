@@ -24,7 +24,6 @@ pub mod merge;
 pub mod model;
 pub mod paths;
 pub mod retention;
-pub mod screen;
 pub mod search;
 pub mod settings;
 pub mod time;

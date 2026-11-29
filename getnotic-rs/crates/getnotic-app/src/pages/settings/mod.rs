@@ -27,9 +27,10 @@ use crate::state::{AppData, SettingsCategory};
 use crate::theme::{LbThemeExt as _, metric, ty};
 use crate::ui::{self, Ico, settings_row};
 
-pub const CATEGORIES: [SettingsCategory; 4] = [
+pub const CATEGORIES: [SettingsCategory; 5] = [
     SettingsCategory::General,
     SettingsCategory::Models,
+    SettingsCategory::Resources,
     SettingsCategory::Storage,
     SettingsCategory::Privacy,
 ];
@@ -38,6 +39,7 @@ fn category_icon(category: SettingsCategory) -> Ico {
     match category {
         SettingsCategory::General => Ico::Settings,
         SettingsCategory::Models => Ico::Package,
+        SettingsCategory::Resources => Ico::Download,
         SettingsCategory::Storage => Ico::HardDrive,
         SettingsCategory::Privacy => Ico::Lock,
     }
@@ -48,6 +50,9 @@ fn category_subtitle(category: SettingsCategory) -> &'static str {
         SettingsCategory::General => getnotic_i18n::tr("Startup, appearance, and updates."),
         SettingsCategory::Models => {
             getnotic_i18n::tr("Choose models for transcription, thinking, and search.")
+        }
+        SettingsCategory::Resources => {
+            getnotic_i18n::tr("Download and manage models, runtimes, and local tools.")
         }
         SettingsCategory::Storage => "",
         SettingsCategory::Privacy => {
@@ -339,6 +344,7 @@ impl SettingsPage {
         match category {
             SettingsCategory::General => self.general_sections(cx),
             SettingsCategory::Models => self.models_sections(window, cx),
+            SettingsCategory::Resources => self.resource_sections(cx),
             SettingsCategory::Storage => self.storage_sections(cx),
             SettingsCategory::Privacy => self.privacy_sections(cx),
         }

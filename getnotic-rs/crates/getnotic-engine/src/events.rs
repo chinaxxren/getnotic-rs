@@ -4,6 +4,21 @@ use chrono::NaiveDate;
 use getnotic_core::{Meeting, Settings};
 use uuid::Uuid;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResourceId {
+    Model(String),
+    Tool(crate::link_download::Tool),
+}
+
+impl ResourceId {
+    pub fn key(&self) -> String {
+        match self {
+            Self::Model(id) => id.clone(),
+            Self::Tool(tool) => tool.resource_id().to_string(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Command {
     StartRecording {
@@ -40,9 +55,9 @@ pub enum Command {
         reasoning_level: getnotic_core::settings::ReasoningLevel,
     },
     RegenerateDigest(NaiveDate),
-    DownloadModel(String),
-    CancelDownload(String),
-    DeleteModel(String),
+    DownloadResource(ResourceId),
+    CancelResource(ResourceId),
+    DeleteResource(ResourceId),
     /// Downloads every model the current settings need.
     PrepareModels,
     UpdateSettings(Box<Settings>),
@@ -170,9 +185,19 @@ pub enum RecordingUpdate {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum ModelWaitKind {
+    Transcription,
+    Summary,
+    Translation,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Stage {
     Queued,
-    WaitingForModels,
+    WaitingForModels {
+        kind: ModelWaitKind,
+        models: Vec<String>,
+    },
     PreparingModel(String),
     Transcribing,
     IdentifyingSpeakers,

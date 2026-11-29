@@ -83,8 +83,10 @@ mod linux {
                         let _ = job.reply.send(job.command.spawn());
                     }
                 });
-            if let Err(err) = spawned {
-                log::error!("could not start the helper spawner thread: {err}");
+            if spawned.is_err() {
+                log::error!(
+                    "could not start the helper spawner thread: error_code=thread_start_failed"
+                );
             }
             Mutex::new(tx)
         });

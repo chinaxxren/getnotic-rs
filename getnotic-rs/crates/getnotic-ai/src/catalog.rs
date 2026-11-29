@@ -387,6 +387,79 @@ pub fn verify_downloaded(paths: &LibraryPaths, entry: &ModelEntry) -> anyhow::Re
     Ok(true)
 }
 
+/// Imports a local GGUF only when its exact size and digest match a pinned
+/// catalog entry. The source remains untouched; installation is atomic.
+pub fn import_local(paths: &LibraryPaths, source: &Path) -> anyhow::Result<&'static ModelEntry> {
+    use anyhow::{Context as _, bail};
+
+    let metadata = std::fs::metadata(source).context("reading the selected model")?;
+    let candidates = CATALOG
+        .iter()
+        .filter(|entry| metadata.len() == entry.size_bytes)
+        .collect::<Vec<_>>();
+    if candidates.is_empty() {
+        bail!("No pinned catalog model has this file size.");
+    }
+    if !looks_like_gguf(source) {
+        bail!("The selected file is not a GGUF model.");
+    }
+    let digest = download::sha256_file(source, None)?;
+    let entry = candidates
+        .into_iter()
+        .find(|entry| digest.eq_ignore_ascii_case(entry.sha256))
+        .ok_or_else(|| {
+            anyhow::anyhow!("The selected model does not match a verified catalog model.")
+        })?;
+    import_entry(paths, source, entry, &digest)?;
+    Ok(entry)
+}
+
+fn import_entry(
+    paths: &LibraryPaths,
+    source: &Path,
+    entry: &ModelEntry,
+    digest: &str,
+) -> anyhow::Result<()> {
+    use anyhow::{Context as _, ensure};
+
+    ensure!(
+        std::fs::metadata(source)?.len() == entry.size_bytes && looks_like_gguf(source),
+        "The selected file is not this catalog model."
+    );
+    ensure!(
+        digest.eq_ignore_ascii_case(entry.sha256),
+        "The selected model does not match a verified catalog model."
+    );
+
+    let destination = model_path(paths, entry);
+    if destination.exists() {
+        if verify_downloaded(paths, entry)? {
+            return Ok(());
+        }
+        anyhow::bail!("A model file already exists at the installation path.");
+    }
+    let parent = destination
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("model installation path has no parent"))?;
+    std::fs::create_dir_all(parent).context("creating the model folder")?;
+    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+    std::io::copy(&mut std::fs::File::open(source)?, &mut staged)?;
+    staged.as_file().sync_all()?;
+    ensure!(
+        download::sha256_file(staged.path(), None)?.eq_ignore_ascii_case(entry.sha256),
+        "The selected model changed while it was being imported."
+    );
+    staged
+        .persist_noclobber(&destination)
+        .map_err(|error| error.error)
+        .context("installing the verified model")?;
+    if let Err(error) = download::write_sidecar(&destination, digest) {
+        let _ = std::fs::remove_file(&destination);
+        return Err(error).context("recording model verification");
+    }
+    Ok(())
+}
+
 /// Removes a downloaded model and its sidecar.
 pub fn delete_model(paths: &LibraryPaths, entry: &ModelEntry) -> std::io::Result<()> {
     let path = model_path(paths, entry);
@@ -515,5 +588,34 @@ mod tests {
         assert!(!is_downloaded(&paths, &entry));
         delete_model(&paths, &entry).unwrap();
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn local_import_requires_a_pinned_model_and_installs_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = LibraryPaths::new(dir.path().join("library"));
+        let source = dir.path().join("offline.gguf");
+        let bytes = b"GGUFtest model";
+        std::fs::write(&source, bytes).unwrap();
+        let digest = "91117f4540589edf59337dbc91dd5adf38a49d0bfdc21471212e2cc374531d78";
+        let entry = ModelEntry {
+            id: "fixture-model",
+            file: "fixture-model.gguf",
+            size_bytes: bytes.len() as u64,
+            sha256: digest,
+            ..entry(COMPACT_FALLBACK_ID).unwrap().clone()
+        };
+
+        import_entry(&paths, &source, &entry, digest).unwrap();
+        assert_eq!(std::fs::read(model_path(&paths, &entry)).unwrap(), bytes);
+        assert!(verify_downloaded(&paths, &entry).unwrap());
+        assert_eq!(std::fs::read(&source).unwrap(), bytes);
+
+        std::fs::remove_file(model_path(&paths, &entry)).unwrap();
+        std::fs::remove_file(download::sidecar_path(&model_path(&paths, &entry))).unwrap();
+        std::fs::write(&source, b"GGUFother model").unwrap();
+        let wrong_digest = download::sha256_file(&source, None).unwrap();
+        assert!(import_entry(&paths, &source, &entry, &wrong_digest).is_err());
+        assert!(!model_path(&paths, &entry).exists());
     }
 }

@@ -101,9 +101,9 @@ pub fn handle_request(event: &AppEvent, cx: &mut App) -> bool {
             model_id: model_id.clone(),
             reasoning_level: *reasoning_level,
         },
-        AppEvent::DownloadModel(id) => Command::DownloadModel(id.clone()),
-        AppEvent::CancelDownload(id) => Command::CancelDownload(id.clone()),
-        AppEvent::DeleteModel(id) => Command::DeleteModel(id.clone()),
+        AppEvent::DownloadResource(id) => Command::DownloadResource(id.clone()),
+        AppEvent::CancelResource(id) => Command::CancelResource(id.clone()),
+        AppEvent::DeleteResource(id) => Command::DeleteResource(id.clone()),
         AppEvent::LivePreview(command) => Command::LivePreview(*command),
         AppEvent::SettingsChanged => {
             let settings = AppData::global(cx).read(cx).settings.clone();
@@ -217,7 +217,25 @@ fn apply(data: &mut AppData, event: EngineEvent, cx: &mut Context<AppData>) {
         }
         EngineEvent::Download(update) => {
             if update.finished {
+                let tool = getnotic_engine::link_download::Tool::from_resource_id(&update.id);
+                let name = tool.map_or_else(
+                    || crate::pages::settings::models::model_name(&update.id),
+                    |tool| tool.label().to_string(),
+                );
                 data.downloads.remove(&update.id);
+                let message = if tool.is_some()
+                    || matches!(
+                        update.id.as_str(),
+                        crate::pages::settings::models::RUNTIME_ID | getnotic_ai::pdf_ocr::MODEL_ID
+                    ) {
+                    getnotic_i18n::format("{name} installed and ready to use.", &[("name", name)])
+                } else {
+                    getnotic_i18n::format(
+                        "{name} downloaded. You can select it in Model Configuration.",
+                        &[("name", name)],
+                    )
+                };
+                data.show_message(message, cx);
             } else if let Some(error) = update.error {
                 data.downloads.insert(
                     update.id,
@@ -308,7 +326,10 @@ fn apply(data: &mut AppData, event: EngineEvent, cx: &mut Context<AppData>) {
 fn convert_stage(stage: Stage) -> ProcessingStage {
     match stage {
         Stage::Queued => ProcessingStage::Queued,
-        Stage::WaitingForModels => ProcessingStage::WaitingForModels,
+        Stage::WaitingForModels { kind, models } => ProcessingStage::WaitingForModels {
+            kind,
+            models: models.into_iter().map(Into::into).collect(),
+        },
         Stage::PreparingModel(name) => ProcessingStage::PreparingModel(name.into()),
         Stage::Transcribing => ProcessingStage::Transcribing,
         Stage::IdentifyingSpeakers => ProcessingStage::IdentifyingSpeakers,

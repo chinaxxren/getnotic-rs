@@ -342,6 +342,12 @@ enum WebStart {
     Refine,
 }
 
+fn web_failure_code(error: &anyhow::Error) -> &'static str {
+    error
+        .downcast_ref::<Failure>()
+        .map_or("web_capture_failed", |failure| failure.code())
+}
+
 impl LinkDownload {
     pub fn new(data: Entity<AppData>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscription = cx.observe(&data, |this, data, cx| {
@@ -428,14 +434,41 @@ impl LinkDownload {
             }
         };
         cx.spawn(async move |page, cx| {
-            while let Ok((capture, reply)) = receive.recv().await {
-                let result = page.update(cx, |this, cx| {
-                    if reply.is_closed() {
-                        return 503;
+            while let Ok((mut capture, reply)) = receive.recv().await {
+                if reply.is_closed() {
+                    continue;
+                }
+                let (url, cookies) = match &mut capture {
+                    browser_bridge::Capture::WebLink { url, cookies }
+                    | browser_bridge::Capture::Media { url, cookies } => (url, cookies),
+                };
+                let status = if url.len() > 8192 {
+                    400
+                } else if let Ok(url) = download::validate_url(url) {
+                    if let Some(cookies) = cookies.take() {
+                        match cx
+                            .background_spawn(async move {
+                                download::site_cookies::update_from_browser(&url, &cookies)
+                            })
+                            .await
+                        {
+                            Ok(()) => {}
+                            Err(Failure::SiteCookiesStorage) => {
+                                let _ = reply.try_send(503);
+                                continue;
+                            }
+                            Err(_) => {
+                                let _ = reply.try_send(400);
+                                continue;
+                            }
+                        }
                     }
-                    this.accept_browser_capture(capture, cx)
-                });
-                let _ = reply.try_send(result.unwrap_or(503));
+                    page.update(cx, |this, cx| this.accept_browser_capture(capture, cx))
+                        .unwrap_or(503)
+                } else {
+                    400
+                };
+                let _ = reply.try_send(status);
             }
         })
         .detach();
@@ -448,8 +481,8 @@ impl LinkDownload {
         cx: &mut Context<Self>,
     ) -> u16 {
         let (url, web) = match capture {
-            browser_bridge::Capture::Media { url } => (url, false),
-            browser_bridge::Capture::WebLink { url } => (url, true),
+            browser_bridge::Capture::Media { url, .. } => (url, false),
+            browser_bridge::Capture::WebLink { url, .. } => (url, true),
         };
         if url.len() > 8192 {
             return 400;
@@ -758,34 +791,54 @@ impl LinkDownload {
             let worker_cancel = cancel.clone();
             let result = cx
                 .background_spawn(async move {
-                    let capture = match action {
-                        WebStart::Fetch => web::fetch(&url, &worker_cancel)?,
-                        WebStart::Import(path) => Capture::Page(web::import_html(&path, &url)?),
-                        WebStart::Refine => {
-                            let id = document
-                                .as_deref()
-                                .ok_or_else(|| anyhow::anyhow!("Text note unavailable"))?;
-                            let Some(doc) = web::refine(id, &url, engine.as_deref(), settings)?
-                            else {
-                                return Ok(None);
+                    download::with_download_run(run_id, || {
+                        let result = (|| {
+                            let capture = match action {
+                                WebStart::Fetch => web::fetch(&url, &worker_cancel)?,
+                                WebStart::Import(path) => {
+                                    Capture::Page(web::import_html(&path, &url)?)
+                                }
+                                WebStart::Refine => {
+                                    let id = document.as_deref().ok_or_else(|| {
+                                        anyhow::anyhow!("Text note unavailable")
+                                    })?;
+                                    let Some(doc) = web::refine(
+                                        id,
+                                        &url,
+                                        engine.as_deref(),
+                                        settings,
+                                    )? else {
+                                        return Ok(None);
+                                    };
+                                    if worker_cancel.load(Ordering::Relaxed) {
+                                        return Ok(None);
+                                    }
+                                    let mut store =
+                                        getnotic_document_core::store::Store::open()?;
+                                    store.save(id, &doc)?;
+                                    return Ok(Some((id.to_owned(), doc.title.text)));
+                                }
                             };
                             if worker_cancel.load(Ordering::Relaxed) {
                                 return Ok(None);
                             }
-                            let mut store = getnotic_document_core::store::Store::open()?;
-                            store.save(id, &doc)?;
-                            return Ok(Some((id.to_owned(), doc.title.text)));
+                            match capture {
+                                Capture::Page(doc) => {
+                                    web::save(doc, &url, &worker_cancel).map(Some)
+                                }
+                                Capture::NeedsBrowser => anyhow::bail!(tr(
+                                    "Desktop capture could not access the page or find its main content."
+                                )),
+                            }
+                        })();
+                        if let Err(error) = &result {
+                            download::download_event(format_args!(
+                                "event=web_task_failed error_code={}",
+                                web_failure_code(error)
+                            ));
                         }
-                    };
-                    if worker_cancel.load(Ordering::Relaxed) {
-                        return Ok(None);
-                    }
-                    match capture {
-                        Capture::Page(doc) => web::save(doc, &url, &worker_cancel).map(Some),
-                        Capture::NeedsBrowser => anyhow::bail!(tr(
-                            "Desktop capture could not access the page or find its main content."
-                        )),
-                    }
+                        result
+                    })
                 })
                 .await;
             let _ = page.update(cx, |this, cx| {
@@ -860,50 +913,27 @@ impl LinkDownload {
         .detach();
     }
 
-    fn edit_site_cookies(&self, id: usize, import: bool, cx: &mut Context<Self>) {
+    fn remove_site_cookies(&self, id: usize, cx: &mut Context<Self>) {
         let Some(task) = self.queue.tasks.iter().find(|task| task.id == id) else {
             return;
         };
         let url = task.url.clone();
-        let picker = import.then(|| {
-            cx.prompt_for_paths(gpui_kit::PathPromptOptions {
-                files: true,
-                directories: false,
-                multiple: false,
-                prompt: Some(tr("Import site cookies…").into()),
-            })
-        });
         cx.spawn(async move |page, cx| {
-            let file = if let Some(picker) = picker {
-                let Ok(Ok(Some(paths))) = picker.await else {
-                    return;
-                };
-                let Some(path) = paths.into_iter().next() else {
-                    return;
-                };
-                Some(path)
-            } else {
-                None
-            };
             let result = cx
-                .background_spawn(async move {
-                    match file {
-                        Some(path) => download::site_cookies::import(&url, &path),
-                        None => download::site_cookies::remove(&url),
-                    }
-                })
+                .background_spawn(async move { download::site_cookies::remove(&url) })
                 .await;
             let _ = page.update(cx, |this, cx| {
                 if let Err(error) = result {
                     this.data
                         .update(cx, |data, cx| data.show_message(error.to_string(), cx));
-                } else if import {
+                } else {
                     if let Some(task) = this.queue.task_mut(id) {
                         task.cookie = None;
                     }
-                    this.queue.retry(id);
                     this.save_history();
-                    this.advance(cx);
+                    this.data.update(cx, |data, cx| {
+                        data.show_message(tr("Site cookies removed."), cx)
+                    });
                 }
                 cx.notify();
             });
@@ -1210,6 +1240,10 @@ impl LinkDownload {
                                     .filter(|_| installed.is_none())
                                     .map(tool_failure)
                             });
+                            download::download_event(format_args!(
+                                "event=task_failed error_code={}",
+                                kind.map_or("unknown", Failure::code)
+                            ));
                             Status::Failed(kind, tr(&error.to_string()).to_owned())
                         }
                     };
@@ -1445,7 +1479,12 @@ impl LinkDownload {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.data.update(cx, |data, cx| {
                                 for id in &missing {
-                                    data.request(AppEvent::DownloadModel(id.clone()), cx);
+                                    data.request(
+                                        AppEvent::DownloadResource(
+                                            getnotic_engine::ResourceId::Model(id.clone()),
+                                        ),
+                                        cx,
+                                    );
                                 }
                             });
                         })))
@@ -1491,18 +1530,15 @@ impl LinkDownload {
                         }),
                     );
                 if site_cookie_actions {
-                    for (label, import) in [
-                        ("Import site cookies…", true),
-                        ("Remove site cookies", false),
-                    ] {
-                        let page = menu_page.clone();
-                        menu = menu.item(PopupMenuItem::new(tr(label)).disabled(!idle).on_click(
-                            move |_, _, cx| {
-                                let _ = page
-                                    .update(cx, |this, cx| this.edit_site_cookies(id, import, cx));
-                            },
-                        ));
-                    }
+                    let page = menu_page.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(tr("Remove site cookies"))
+                            .disabled(!idle)
+                            .on_click(move |_, _, cx| {
+                                let _ =
+                                    page.update(cx, |this, cx| this.remove_site_cookies(id, cx));
+                            }),
+                    );
                 }
                 if let Some(meeting) = meeting {
                     let page = menu_page.clone();
@@ -1691,6 +1727,16 @@ mod tests {
     use super::*;
     use getnotic_core::{Library, LibraryPaths, Settings};
 
+    #[test]
+    fn web_failure_logs_use_codes_not_error_text() {
+        let private_detail = anyhow::anyhow!("https://example.test/?token=secret");
+        assert_eq!(web_failure_code(&private_detail), "web_capture_failed");
+
+        let cookies_rejected = anyhow::Error::new(Failure::SiteCookiesRejected);
+        assert_eq!(web_failure_code(&cookies_rejected), "site_cookies_rejected");
+        assert!(!web_failure_code(&private_detail).contains("secret"));
+    }
+
     #[gpui::test]
     fn browser_links_retry_web_task_and_keep_media_separate(cx: &mut gpui_kit::TestAppContext) {
         let root = tempfile::tempdir().unwrap();
@@ -1708,7 +1754,10 @@ mod tests {
                         cancel: Default::default(),
                         browser_fallback: Default::default(),
                     });
-                    let link = || browser_bridge::Capture::WebLink { url: url.into() };
+                    let link = || browser_bridge::Capture::WebLink {
+                        url: url.into(),
+                        cookies: None,
+                    };
                     assert!(this.queue.tasks.is_empty());
                     assert_eq!(this.accept_browser_capture(link(), cx), 202);
                     let toast = this.data.read(cx).toast.as_ref().unwrap();
@@ -1729,7 +1778,10 @@ mod tests {
                     this.data.update(cx, |data, cx| data.dismiss_toast(cx));
                     assert_eq!(
                         this.accept_browser_capture(
-                            browser_bridge::Capture::Media { url: url.into() },
+                            browser_bridge::Capture::Media {
+                                url: url.into(),
+                                cookies: None,
+                            },
                             cx
                         ),
                         202

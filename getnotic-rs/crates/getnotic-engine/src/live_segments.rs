@@ -295,12 +295,9 @@ fn dense(language: &str) -> bool {
     getnotic_ai::getnotic_transcript::is_high_density(language, "")
 }
 
-/// Strong sentence ends (`getSentencePunctuationPolicy`); not `;`.
+/// Strong sentence ends. Commas remain inside the current sentence.
 fn is_ending(c: char) -> bool {
-    matches!(
-        c,
-        '。' | '！' | '？' | '，' | '.' | ',' | '!' | '?' | '؟' | '।' | '॥'
-    )
+    matches!(c, '。' | '！' | '？' | '.' | '!' | '?' | '؟' | '।' | '॥')
 }
 
 /// Joins two pieces; languages without word spaces join directly.
@@ -365,18 +362,7 @@ fn split_point(text: &str, language: &str) -> Option<usize> {
         return Some(index + c.len_utf8());
     }
 
-    // Spoken Chinese often contains long clauses separated by commas instead
-    // of sentence-ending punctuation. Keep the live preview readable even
-    // when the recognizer does not emit a full stop for a long time.
-    let max = if dense(language) { 80 } else { 180 };
-    if chars.len() < max {
-        return None;
-    }
-    chars
-        .iter()
-        .enumerate()
-        .find(|(count, (_, c))| *count + 1 >= min && matches!(c, '，' | ',' | '；' | ';' | '、'))
-        .map(|(_, (index, c))| index + c.len_utf8())
+    None
 }
 
 fn is_abbreviation(before: &str) -> bool {
@@ -541,18 +527,12 @@ mod tests {
     }
 
     #[test]
-    fn long_turns_split_at_chinese_and_english_commas() {
+    fn commas_do_not_split_an_unfinished_sentence() {
         let chinese = format!("{}，后续内容", "中".repeat(50));
-        assert_eq!(
-            split_point(&chinese, "zh"),
-            Some("中".repeat(50).len() + '，'.len_utf8())
-        );
+        assert_eq!(split_point(&chinese, "zh"), None);
 
         let english = format!("{}{}, tail", "word ".repeat(50), ',');
-        assert_eq!(
-            split_point(&english, "en"),
-            Some("word ".repeat(50).len() + 1)
-        );
+        assert_eq!(split_point(&english, "en"), None);
     }
 
     #[test]

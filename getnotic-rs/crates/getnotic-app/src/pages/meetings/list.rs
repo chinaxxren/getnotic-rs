@@ -1626,7 +1626,7 @@ pub(super) fn stage_badge(
                 }
             })
             .into_any_element(),
-        ProcessingStage::WaitingForModels => v_flex()
+        ProcessingStage::WaitingForModels { models, .. } => v_flex()
             .flex_none()
             .items_end()
             .gap(px(2.))
@@ -1637,8 +1637,9 @@ pub(super) fn stage_badge(
                     .text_size(ty::SECONDARY)
                     .text_color(lb.text_secondary)
                     .child(ui::icon(Ico::CircleArrowDown, px(13.), lb.text_secondary))
-                    .child(crate::ui::text::paragraph(getnotic_i18n::tr(
-                        "Waiting for models",
+                    .child(crate::ui::text::paragraph(getnotic_i18n::format(
+                        "Waiting for {models}",
+                        &[("models", super::waiting_model_names(models))],
                     ))),
             )
             .child(retry(
@@ -1675,7 +1676,10 @@ fn row_stage_label(stage: &ProcessingStage) -> String {
         ProcessingStage::Transcribing => getnotic_i18n::tr("Transcribing").into(),
         ProcessingStage::IdentifyingSpeakers => getnotic_i18n::tr("Identifying speakers").into(),
         ProcessingStage::Summarizing => getnotic_i18n::tr("Summarizing").into(),
-        ProcessingStage::WaitingForModels => getnotic_i18n::tr("Waiting for models").into(),
+        ProcessingStage::WaitingForModels { models, .. } => getnotic_i18n::format(
+            "Waiting for {models}",
+            &[("models", super::waiting_model_names(models))],
+        ),
         ProcessingStage::Failed(_) => getnotic_i18n::tr("Failed").into(),
     }
 }

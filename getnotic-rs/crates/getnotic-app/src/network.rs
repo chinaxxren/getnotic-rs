@@ -37,27 +37,24 @@ pub fn start(data: Entity<AppData>, cx: &mut App) {
 
 #[derive(Default)]
 struct PathNotice {
-    previous: Option<PathSnapshot>,
+    previous: Option<bool>,
     change: Option<(Instant, &'static str)>,
 }
 
 impl PathNotice {
     fn update(&mut self, path: PathSnapshot, now: Instant) -> Option<&'static str> {
-        if path.online.is_some() {
-            if let Some(old) = self.previous
-                && path.online == Some(true)
-                && old != path
+        if let Some(online) = path.online {
+            if let Some(previous) = self.previous
+                && previous != online
             {
-                let message = if old.online == Some(false) {
-                    "Network restored"
-                } else {
-                    "Network changed"
-                };
-                self.change = Some((now, message));
+                log::info!("network status changed online={online}");
+                if online {
+                    self.change = Some((now, "Network restored"));
+                }
             }
-            self.previous = Some(path);
+            self.previous = Some(online);
         }
-        if self.previous.is_some_and(|path| path.online == Some(false)) {
+        if self.previous == Some(false) {
             return Some("Network offline");
         }
         self.change
@@ -71,7 +68,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn network_notices_work_without_a_transcription_session() {
+    fn repeated_online_path_updates_are_not_network_switches() {
         let mut monitor = PathNotice::default();
         let now = Instant::now();
         let connected = PathSnapshot {
@@ -82,22 +79,25 @@ mod tests {
             routes: [None; 2],
         };
         assert_eq!(monitor.update(connected, now), None);
-        let mut switched = connected;
+        let mut refreshed = connected;
         #[cfg(target_os = "macos")]
         {
-            switched.revision += 1;
+            refreshed.revision += 1;
         }
         #[cfg(not(target_os = "macos"))]
         {
-            switched.routes[0] = Some(std::net::Ipv4Addr::new(192, 168, 1, 20).into());
+            refreshed.routes[0] = Some(std::net::Ipv4Addr::new(192, 168, 1, 20).into());
         }
-        assert_eq!(monitor.update(switched, now), Some("Network changed"));
+        assert_eq!(monitor.update(refreshed, now), None);
         let offline = PathSnapshot {
             online: Some(false),
-            ..switched
+            ..refreshed
         };
         assert_eq!(monitor.update(offline, now), Some("Network offline"));
-        assert_eq!(monitor.update(switched, now), Some("Network restored"));
-        assert_eq!(monitor.update(switched, now + Duration::from_secs(5)), None);
+        assert_eq!(monitor.update(refreshed, now), Some("Network restored"));
+        assert_eq!(
+            monitor.update(refreshed, now + Duration::from_secs(5)),
+            None
+        );
     }
 }

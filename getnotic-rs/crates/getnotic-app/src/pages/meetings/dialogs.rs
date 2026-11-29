@@ -524,7 +524,7 @@ impl Render for TranscriptionProgress {
             .unwrap_or(ProcessingStage::Queued);
         let active = !matches!(
             stage,
-            ProcessingStage::Failed(_) | ProcessingStage::WaitingForModels
+            ProcessingStage::Failed(_) | ProcessingStage::WaitingForModels { .. }
         );
         let waiting_for_recording = active && data.recording.is_active();
         let background_id = format!("meeting:{}", self.meeting_id);

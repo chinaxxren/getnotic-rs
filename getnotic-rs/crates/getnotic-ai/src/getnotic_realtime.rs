@@ -147,6 +147,13 @@ struct Command<'a, T> {
     data: Option<T>,
 }
 
+#[derive(Debug, Serialize)]
+struct PingMessage {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    id: u64,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Transcription {
     #[serde(default)]
@@ -225,6 +232,8 @@ pub enum ServerEvent {
         #[serde(default)]
         data: serde_json::Value,
     },
+    #[serde(rename = "pong")]
+    Pong { id: u64 },
     #[serde(rename = "error")]
     Error {
         error: Option<String>,
@@ -320,10 +329,18 @@ fn transcription_from(fields: &serde_json::Value) -> Result<Transcription> {
 
 pub struct GetNoticSession {
     socket: Socket,
-    probe: Option<(Instant, [u8; 8])>,
-    last_probe: Instant,
-    probe_id: u64,
+    pending_ping: Option<(Instant, u64)>,
+    last_ping: Instant,
+    ping_id: u64,
     slow: bool,
+}
+
+const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+const PING_INTERVAL: Duration = Duration::from_secs(5);
+const SLOW_PING_AFTER: Duration = Duration::from_secs(3);
+
+fn next_ping_id(id: u64) -> u64 {
+    if id >= MAX_SAFE_INTEGER { 1 } else { id + 1 }
 }
 
 /// A read that ended at the socket's read timeout rather than failing.
@@ -418,9 +435,9 @@ impl GetNoticSession {
         })?;
         Ok(Self {
             socket,
-            probe: None,
-            last_probe: Instant::now(),
-            probe_id: 0,
+            pending_ping: None,
+            last_ping: Instant::now(),
+            ping_id: 0,
             slow: false,
         })
     }
@@ -499,13 +516,6 @@ impl GetNoticSession {
         })
     }
 
-    pub fn keepalive(&mut self) -> Result<()> {
-        self.send_json(&Command::<()> {
-            kind: "keepalive",
-            data: None,
-        })
-    }
-
     pub fn send_audio(&mut self, audio: Vec<u8>) -> Result<()> {
         self.socket
             .send(Message::Binary(audio.into()))
@@ -514,32 +524,64 @@ impl GetNoticSession {
 
     /// Measure the current transcription socket without sending any audio.
     pub fn probe_connection(&mut self) -> Result<bool> {
-        if self
-            .probe
-            .is_some_and(|(sent, _)| sent.elapsed() >= Duration::from_secs(3))
-        {
-            self.slow = true;
+        if let Some((sent, id)) = self.pending_ping {
+            let elapsed = sent.elapsed();
+            if elapsed >= PING_INTERVAL {
+                bail!("transcription ping {id} timed out");
+            }
+            if elapsed >= SLOW_PING_AFTER {
+                self.slow = true;
+            }
         }
-        if self.last_probe.elapsed() >= Duration::from_secs(5) {
-            self.probe_id = self.probe_id.wrapping_add(1);
-            let id = self.probe_id.to_be_bytes();
-            self.last_probe = Instant::now();
-            self.socket
-                .send(Message::Ping(id.to_vec()))
-                .context("checking transcription connection")?;
-            self.probe = Some((self.last_probe, id));
+        if self.pending_ping.is_none() && self.last_ping.elapsed() >= PING_INTERVAL {
+            self.ping_id = next_ping_id(self.ping_id);
+            self.last_ping = Instant::now();
+            self.send_json(&PingMessage {
+                kind: "ping",
+                id: self.ping_id,
+            })
+            .context("checking transcription connection")?;
+            self.pending_ping = Some((self.last_ping, self.ping_id));
         }
         Ok(self.slow)
     }
 
+    fn observe_pong(&mut self, id: u64) {
+        let Some((sent, pending_id)) = self.pending_ping else {
+            return;
+        };
+        if id != pending_id {
+            return;
+        }
+        let rtt = sent.elapsed();
+        self.slow = rtt >= Duration::from_millis(800);
+        self.pending_ping = None;
+        log::debug!(
+            "transcription ping round trip: {:.1} ms",
+            rtt.as_secs_f64() * 1000.0
+        );
+    }
+
+    fn handle_event(&mut self, event: ServerEvent) -> Option<ServerEvent> {
+        if let ServerEvent::Pong { id } = event {
+            self.observe_pong(id);
+            None
+        } else {
+            Some(event)
+        }
+    }
+
     pub fn recv(&mut self) -> Result<ServerEvent> {
         loop {
-            match self.socket.read().context("read getnotic message")? {
-                Message::Text(text) => return parse_server_event(text.as_bytes()),
-                Message::Binary(bytes) => return parse_server_event(&bytes),
+            let event = match self.socket.read().context("read getnotic message")? {
+                Message::Text(text) => parse_server_event(text.as_bytes())?,
+                Message::Binary(bytes) => parse_server_event(&bytes)?,
                 Message::Ping(_) | Message::Pong(_) => continue,
                 Message::Close(frame) => bail!("getnotic WebSocket closed: {frame:?}"),
                 _ => continue,
+            };
+            if let Some(event) = self.handle_event(event) {
+                return Ok(event);
             }
         }
     }
@@ -550,14 +592,14 @@ impl GetNoticSession {
     pub fn recv_nonblocking(&mut self) -> Result<Option<ServerEvent>> {
         loop {
             match self.socket.read() {
-                Ok(Message::Text(text)) => return parse_server_event(text.as_bytes()).map(Some),
-                Ok(Message::Binary(bytes)) => return parse_server_event(&bytes).map(Some),
-                Ok(Message::Pong(payload)) => {
-                    if let Some((sent, id)) = self.probe
-                        && payload.as_slice() == id
-                    {
-                        self.slow = sent.elapsed() >= Duration::from_millis(800);
-                        self.probe = None;
+                Ok(Message::Text(text)) => {
+                    if let Some(event) = self.handle_event(parse_server_event(text.as_bytes())?) {
+                        return Ok(Some(event));
+                    }
+                }
+                Ok(Message::Binary(bytes)) => {
+                    if let Some(event) = self.handle_event(parse_server_event(&bytes)?) {
+                        return Ok(Some(event));
                     }
                 }
                 Ok(Message::Close(frame)) => bail!("getnotic WebSocket closed: {frame:?}"),
@@ -686,28 +728,60 @@ mod tests {
         let mut peer = WebSocket::from_raw_socket(peer, Role::Server, None);
         let mut session = GetNoticSession {
             socket: WebSocket::from_raw_socket(MaybeTlsStream::Plain(tcp), Role::Client, None),
-            probe: Some((Instant::now() - Duration::from_secs(3), [0; 8])),
-            last_probe: Instant::now() - Duration::from_secs(5),
-            probe_id: 0,
+            pending_ping: None,
+            last_ping: Instant::now() - Duration::from_secs(5),
+            ping_id: 7,
             slow: false,
         };
-        assert!(session.probe_connection().unwrap());
+        assert!(!session.probe_connection().unwrap());
+        let Message::Text(ping) = peer.read().unwrap() else {
+            panic!("expected JSON ping");
+        };
         assert_eq!(
-            peer.read().unwrap(),
-            Message::Ping(1u64.to_be_bytes().to_vec())
+            serde_json::from_str::<serde_json::Value>(&ping).unwrap(),
+            serde_json::json!({"type":"ping", "id":8})
         );
-        peer.send(Message::Pong(0u64.to_be_bytes().to_vec()))
+        peer.send(Message::Text(r#"{"type":"pong","id":7}"#.into()))
             .unwrap();
         peer.send(Message::Text(r#"{"type":"started"}"#.into()))
             .unwrap();
         session.recv_nonblocking().unwrap();
+        session.pending_ping = Some((Instant::now() - Duration::from_secs(3), 8));
         assert!(session.probe_connection().unwrap());
-        peer.send(Message::Pong(1u64.to_be_bytes().to_vec()))
+        assert_eq!(session.ping_id, 8);
+        assert_eq!(session.pending_ping.map(|(_, id)| id), Some(8));
+        session.pending_ping = Some((Instant::now(), 8));
+        peer.send(Message::Text(r#"{"type":"pong","id":8}"#.into()))
             .unwrap();
         peer.send(Message::Text(r#"{"type":"started"}"#.into()))
             .unwrap();
         session.recv_nonblocking().unwrap();
         assert!(!session.probe_connection().unwrap());
+    }
+
+    #[test]
+    fn missing_pong_ends_the_connection_after_one_ping_interval() {
+        use tungstenite::protocol::Role;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (_peer, _) = listener.accept().unwrap();
+        let mut session = GetNoticSession {
+            socket: WebSocket::from_raw_socket(MaybeTlsStream::Plain(tcp), Role::Client, None),
+            pending_ping: Some((Instant::now() - PING_INTERVAL, 42)),
+            last_ping: Instant::now() - PING_INTERVAL,
+            ping_id: 42,
+            slow: false,
+        };
+
+        let error = session.probe_connection().unwrap_err();
+        assert!(error.to_string().contains("ping 42 timed out"));
+    }
+
+    #[test]
+    fn ping_ids_stay_within_the_javascript_safe_integer_range() {
+        assert_eq!(next_ping_id(MAX_SAFE_INTEGER - 1), MAX_SAFE_INTEGER);
+        assert_eq!(next_ping_id(MAX_SAFE_INTEGER), 1);
     }
 
     #[test]

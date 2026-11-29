@@ -21,6 +21,7 @@ mod client;
 #[cfg(feature = "client")]
 pub use client::{
     CURRENT_VERSION_ENV, Check, FEED_URL_ENV, PUBLIC_KEY_ENV, Release, UpdateError, Updater,
+    remove_update_cache,
 };
 
 pub use feed::Feed;

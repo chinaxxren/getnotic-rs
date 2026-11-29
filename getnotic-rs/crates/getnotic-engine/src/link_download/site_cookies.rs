@@ -1,14 +1,25 @@
 use super::{Failure, Request};
-use std::{
-    fs::File,
-    io::{Read, Write},
-    path::Path,
-};
+use std::io::Write;
 use tempfile::NamedTempFile;
 
 const HEADER: &str = "# Netscape HTTP Cookie File";
 const HTTP_ONLY: &str = "#HttpOnly_";
-const MAX_BYTES: usize = 128 * 1024;
+const MAX_BROWSER_COOKIES: usize = 256;
+const MAX_BROWSER_COOKIE_BYTES: usize = 48 * 1024;
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BrowserCookie {
+    pub domain: String,
+    pub path: String,
+    pub name: String,
+    pub value: String,
+    pub secure: bool,
+    pub http_only: bool,
+    pub host_only: bool,
+    #[serde(default)]
+    pub expiration_date: Option<f64>,
+}
 const MAX_BROWSER_EXPORT_BYTES: usize = 2 * 1024 * 1024;
 
 fn host(url: &str) -> Option<String> {
@@ -22,6 +33,13 @@ fn host(url: &str) -> Option<String> {
         && url.username().is_empty()
         && url.password().is_none())
     .then(|| host.to_owned())
+}
+
+fn path_matches(request_path: &str, cookie_path: &str) -> bool {
+    request_path.starts_with(cookie_path)
+        && (request_path.len() == cookie_path.len()
+            || cookie_path.ends_with('/')
+            || request_path.as_bytes().get(cookie_path.len()) == Some(&b'/'))
 }
 
 pub fn supports(url: &str) -> bool {
@@ -96,19 +114,76 @@ fn entry(host: &str) -> Result<keyring::Entry, Failure> {
         .map_err(|_| Failure::SiteCookiesStorage)
 }
 
-pub fn import(url: &str, file: &Path) -> Result<(), Failure> {
+pub fn update_from_browser(url: &str, cookies: &[BrowserCookie]) -> Result<(), Failure> {
     let host = host(url).ok_or(Failure::SiteCookiesInvalid)?;
-    let mut input = String::new();
-    File::open(file)
-        .and_then(|file| file.take(MAX_BYTES as u64 + 1).read_to_string(&mut input))
-        .map_err(|_| Failure::SiteCookiesInvalid)?;
-    if input.len() > MAX_BYTES {
-        return Err(Failure::SiteCookiesInvalid);
+    if cookies.is_empty() {
+        return remove(url);
     }
-    let cookies = scoped(&input, &host, now())?;
+
+    let cookies = browser_cookie_jar(url, cookies)?;
     entry(&host)?
         .set_password(&cookies)
         .map_err(|_| Failure::SiteCookiesStorage)
+}
+
+fn browser_cookie_jar(url: &str, cookies: &[BrowserCookie]) -> Result<String, Failure> {
+    let host = host(url).ok_or(Failure::SiteCookiesInvalid)?;
+    if cookies.is_empty() || cookies.len() > MAX_BROWSER_COOKIES {
+        return Err(Failure::SiteCookiesInvalid);
+    }
+    let page = url::Url::parse(url).map_err(|_| Failure::SiteCookiesInvalid)?;
+    let now = now();
+    let mut input = format!("{HEADER}\n");
+    for cookie in cookies {
+        let domain = cookie.domain.trim_start_matches('.').to_ascii_lowercase();
+        let host_matches = host == domain
+            || host
+                .strip_suffix(&domain)
+                .is_some_and(|prefix| prefix.ends_with('.'));
+        if domain.is_empty()
+            || domain.ends_with('.')
+            || domain.contains(['/', '\\', ':', '@'])
+            || !host_matches
+            || (cookie.host_only && host != domain)
+            || !cookie.path.starts_with('/')
+            || !path_matches(page.path(), &cookie.path)
+            || cookie
+                .name
+                .bytes()
+                .any(|b| b.is_ascii_control() || matches!(b, b' ' | b'=' | b';' | b'\t'))
+            || cookie.name.is_empty()
+            || cookie
+                .value
+                .bytes()
+                .any(|b| b.is_ascii_control() || b == b';')
+        {
+            return Err(Failure::SiteCookiesInvalid);
+        }
+        let expiry = match cookie.expiration_date {
+            Some(expiry) if expiry.is_finite() && expiry > now as f64 => expiry.floor() as u64,
+            Some(_) => continue,
+            None => 0,
+        };
+        let domain_field = if cookie.host_only {
+            domain
+        } else {
+            format!(".{domain}")
+        };
+        if cookie.http_only {
+            input.push_str(HTTP_ONLY);
+        }
+        input.push_str(&format!(
+            "{domain_field}\t{}\t{}\tTRUE\t{expiry}\t{}\t{}\n",
+            if cookie.host_only { "FALSE" } else { "TRUE" },
+            cookie.path,
+            cookie.name,
+            cookie.value
+        ));
+        if input.len() > MAX_BROWSER_COOKIE_BYTES {
+            return Err(Failure::SiteCookiesInvalid);
+        }
+    }
+    scoped(&input, &host, now).map_err(|_| Failure::SiteCookiesInvalid)
 }
 
 pub fn remove(url: &str) -> Result<(), Failure> {
@@ -140,8 +215,8 @@ impl WebSession {
         }))
     }
 
-    /// Create an origin-scoped session from a Netscape cookie export without
-    /// persisting it. This is used by ephemeral browser-cookie capture paths.
+    /// Create an origin-scoped session from a bounded Netscape export without
+    /// persisting it. Used only by the ignored local verification test.
     pub fn from_netscape(url: &url::Url, input: &str) -> Result<Self, Failure> {
         if input.len() > MAX_BROWSER_EXPORT_BYTES {
             return Err(Failure::SiteCookiesInvalid);
@@ -267,6 +342,60 @@ mod tests {
             ),
             Err(Failure::SiteCookiesInvalid)
         ));
+    }
+
+    #[test]
+    fn browser_cookie_update_keeps_only_cookies_applicable_to_the_page() {
+        let url = "https://news.example.test/article/123";
+        let jar = browser_cookie_jar(
+            url,
+            &[
+                BrowserCookie {
+                    domain: ".example.test".into(),
+                    path: "/".into(),
+                    name: "parent".into(),
+                    value: "fixture".into(),
+                    secure: false,
+                    http_only: true,
+                    host_only: false,
+                    expiration_date: None,
+                },
+                BrowserCookie {
+                    domain: "news.example.test".into(),
+                    path: "/article".into(),
+                    name: "article".into(),
+                    value: "fixture".into(),
+                    secure: true,
+                    http_only: false,
+                    host_only: true,
+                    expiration_date: None,
+                },
+            ],
+        )
+        .unwrap();
+        assert!(jar.contains("#HttpOnly_news.example.test\tFALSE\t/\tTRUE\t0\tparent\tfixture"));
+        assert!(jar.contains("news.example.test\tFALSE\t/article\tTRUE\t0\tarticle\tfixture"));
+        assert!(
+            !jar.contains("example.test\tTRUE"),
+            "cookies are narrowed to the page host"
+        );
+        assert_eq!(
+            browser_cookie_jar(
+                url,
+                &[BrowserCookie {
+                    domain: "other.test".into(),
+                    path: "/".into(),
+                    name: "session".into(),
+                    value: "not-for-this-page".into(),
+                    secure: true,
+                    http_only: false,
+                    host_only: true,
+                    expiration_date: None,
+                }]
+            )
+            .unwrap_err(),
+            Failure::SiteCookiesInvalid
+        );
     }
 
     #[test]

@@ -93,6 +93,10 @@ impl LibraryPaths {
         self.root.join("runtimes")
     }
 
+    pub fn updates_dir(&self) -> PathBuf {
+        self.root.join("updates")
+    }
+
     pub fn activity_dir(&self) -> PathBuf {
         self.root.join("activity")
     }

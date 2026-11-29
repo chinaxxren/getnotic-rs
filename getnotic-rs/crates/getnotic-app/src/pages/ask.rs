@@ -718,14 +718,20 @@ impl AskPage {
                         if let Err(error) =
                             getnotic_ai::embeddings::index_knowledge(&embedder, &library)
                         {
-                            log::warn!("local note meaning index unavailable: {error:#}");
+                            log::warn!(
+                                "local note meaning index unavailable: error_code={}",
+                                getnotic_ai::diagnostic_code(&error)
+                            );
                         }
                     }
                     Ok::<_, anyhow::Error>(())
                 })
                 .await;
             if let Err(error) = &result {
-                log::warn!("knowledge indexing failed: {error:#}");
+                log::warn!(
+                    "knowledge indexing failed: error_code={}",
+                    getnotic_ai::diagnostic_code(&error)
+                );
             }
             let _ = page.update(cx, |this, cx| {
                 this.index.finish(stamp, result.is_ok());
@@ -947,10 +953,18 @@ impl AskPage {
         self.selected_model = Some((backend, model.clone()));
         self.data.update(cx, |data, cx| {
             if missing_local {
-                data.request(AppEvent::DownloadModel(model), cx);
+                data.request(
+                    AppEvent::DownloadResource(getnotic_engine::ResourceId::Model(model)),
+                    cx,
+                );
             }
             if missing_runtime {
-                data.request(AppEvent::DownloadModel(ASK_RUNTIME_ID.into()), cx);
+                data.request(
+                    AppEvent::DownloadResource(getnotic_engine::ResourceId::Model(
+                        ASK_RUNTIME_ID.into(),
+                    )),
+                    cx,
+                );
             }
         });
         cx.notify();

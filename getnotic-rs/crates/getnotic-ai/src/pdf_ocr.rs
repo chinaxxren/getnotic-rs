@@ -1,7 +1,7 @@
 //! Local OCR fallback for scanned PDF pages.
 //!
 //! Native text is extracted by `pdf-inspector`. Only pages it marks as needing
-//! OCR are decoded from their largest embedded page image and recognized with
+//! OCR are rendered in full with PDFium and recognized with
 //! PP-OCRv6 Small. Model files are pinned to the same PaddlePaddle exports used
 //! by ModuReader and live under `<library>/models/pdf-ocr/ppocr-v6-small-1`.
 
@@ -11,18 +11,23 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use firecrawl_pdfium::{Pdfium, PixelFormat, RenderConfig};
 use getnotic_core::LibraryPaths;
-use image::{DynamicImage, GrayImage, RgbImage};
-use lopdf::Document;
+use image::{DynamicImage, RgbaImage};
 use pure_onnx_ocr::{OcrEngine, OcrEngineBuilder, OcrResult};
+use sha2::{Digest as _, Sha256};
 
 use crate::download::{self, DownloadSpec};
 
 pub const MODEL_ID: &str = "pdf-ocr-ppocr-v6-small";
 pub const DISPLAY_NAME: &str = "PP-OCRv6 Small";
 pub const MODEL_LICENSE: &str = "Apache-2.0";
+pub const PDFIUM_ID: &str = "pdfium-runtime";
+pub const PDFIUM_DISPLAY_NAME: &str = "PDFium runtime";
+pub const PDFIUM_VERSION: &str = "8066";
 const MODEL_DIRECTORY: &str = "ppocr-v6-small-1";
-const MAX_DECOMPRESSED_IMAGE_BYTES: usize = 128 * 1024 * 1024;
+const PDFIUM_BASE: &str =
+    "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8066";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ModelFile {
@@ -53,6 +58,70 @@ pub const MODEL_FILES: [ModelFile; 3] = [
     },
 ];
 
+#[derive(Clone, Copy)]
+struct PdfiumAsset {
+    archive: &'static str,
+    archive_size: u64,
+    archive_sha256: &'static str,
+    library_path: &'static str,
+    library_name: &'static str,
+    library_sha256: &'static str,
+}
+
+fn pdfium_asset() -> Option<PdfiumAsset> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => Some(PdfiumAsset {
+            archive: "pdfium-mac-arm64.tgz",
+            archive_size: 3_483_717,
+            archive_sha256: "336219e80580b93c6523f44db7dc1de59cc497b13a7390ddac84223f68ca162b",
+            library_path: "lib/libpdfium.dylib",
+            library_name: "libpdfium.dylib",
+            library_sha256: "1c5326c2ebf250026715c696ca7a391955028cf34312170ed9cf4d904382e59b",
+        }),
+        ("macos", "x86_64") => Some(PdfiumAsset {
+            archive: "pdfium-mac-x64.tgz",
+            archive_size: 3_676_986,
+            archive_sha256: "841ecac278cdd46288dd065873522cf72f3996560d8978f473d336f01d59942c",
+            library_path: "lib/libpdfium.dylib",
+            library_name: "libpdfium.dylib",
+            library_sha256: "3653e54d1348cd6024e6d8031f31c0fb33885ad80d4ae9fdf3447a4b366f5a1e",
+        }),
+        ("linux", "x86_64") => Some(PdfiumAsset {
+            archive: "pdfium-linux-x64.tgz",
+            archive_size: 3_743_765,
+            archive_sha256: "0b43f405477cf2cfc4dbff06905093c3309756c6bca1fb9da99234a2ca97fed2",
+            library_path: "lib/libpdfium.so",
+            library_name: "libpdfium.so",
+            library_sha256: "7670b3c597b02dfa3f98b23b49c3bb52536312f1ea686b739321731b6011f5a9",
+        }),
+        ("linux", "aarch64") => Some(PdfiumAsset {
+            archive: "pdfium-linux-arm64.tgz",
+            archive_size: 3_664_840,
+            archive_sha256: "0e6f90dccbc6b81fd5d7106abaf164c4222178f024c204d00d526b60fd2ad535",
+            library_path: "lib/libpdfium.so",
+            library_name: "libpdfium.so",
+            library_sha256: "9d00f11a0b27d6860aadd6301c4d18c03d455a2d149f0fbef9dccdb9fb2f19f5",
+        }),
+        ("windows", "x86_64") => Some(PdfiumAsset {
+            archive: "pdfium-win-x64.tgz",
+            archive_size: 3_823_498,
+            archive_sha256: "739a57d597d864297909cc40a2411eba728490c76a0fa25e3ea299c7f6b07020",
+            library_path: "bin/pdfium.dll",
+            library_name: "pdfium.dll",
+            library_sha256: "d42c452a4cf8ca19a87e9c659d4e05035be742c21696ac13431cf73ac1bbf14b",
+        }),
+        ("windows", "aarch64") => Some(PdfiumAsset {
+            archive: "pdfium-win-arm64.tgz",
+            archive_size: 3_596_873,
+            archive_sha256: "5d04b6d0281e78613ef836dea2e0fefe6831f3ae92b3573e8fdf55330de67d3d",
+            library_path: "bin/pdfium.dll",
+            library_name: "pdfium.dll",
+            library_sha256: "6742bf441a0333fa5a796abe9f8ce0b23e51400a826255947f279038dfabe7d2",
+        }),
+        _ => None,
+    }
+}
+
 static MODEL_ACCESS: OnceLock<RwLock<()>> = OnceLock::new();
 static ENGINE: OnceLock<Mutex<Option<(PathBuf, Arc<OcrEngine>)>>> = OnceLock::new();
 
@@ -70,6 +139,90 @@ pub fn total_size() -> u64 {
 
 pub fn model_dir(paths: &LibraryPaths) -> PathBuf {
     paths.models_dir().join("pdf-ocr").join(MODEL_DIRECTORY)
+}
+
+pub fn pdfium_dir(paths: &LibraryPaths) -> PathBuf {
+    paths.runtimes_dir().join("pdfium").join(format!(
+        "{PDFIUM_VERSION}-{}-{}",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    ))
+}
+
+pub fn pdfium_download_bytes() -> u64 {
+    pdfium_asset().map_or(0, |asset| asset.archive_size)
+}
+
+fn pdfium_library(paths: &LibraryPaths) -> Option<PathBuf> {
+    let asset = pdfium_asset()?;
+    Some(pdfium_dir(paths).join(asset.library_name))
+}
+
+pub fn pdfium_installed(paths: &LibraryPaths) -> bool {
+    let Some(asset) = pdfium_asset() else {
+        return false;
+    };
+    let Some(path) = pdfium_library(paths) else {
+        return false;
+    };
+    path.is_file()
+        && download::read_sidecar(&path)
+            .is_some_and(|digest| digest.eq_ignore_ascii_case(asset.library_sha256))
+}
+
+pub fn download_pdfium(
+    paths: &LibraryPaths,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<()> {
+    let asset = pdfium_asset().context("PDFium is unavailable on this platform")?;
+    let target = pdfium_dir(paths);
+    let parent = target
+        .parent()
+        .context("PDFium runtime has no parent folder")?;
+    std::fs::create_dir_all(parent)?;
+    let archive = parent.join(format!(".{}", asset.archive));
+    download::download(
+        &DownloadSpec {
+            url: format!("{PDFIUM_BASE}/{}", asset.archive),
+            sha256: asset.archive_sha256.into(),
+            size: asset.archive_size,
+            dest: archive.clone(),
+        },
+        cancel,
+        progress,
+    )?;
+    let stage = tempfile::tempdir_in(parent)?;
+    download::extract_archive(&archive, stage.path())?;
+    let source = stage.path().join(asset.library_path);
+    verify_pdfium_library(&source, asset.library_sha256)?;
+    let ready = stage.path().join("ready");
+    std::fs::create_dir(&ready)?;
+    let library = ready.join(asset.library_name);
+    std::fs::rename(source, &library)?;
+    download::write_sidecar(&library, asset.library_sha256)?;
+    if target.exists() {
+        std::fs::remove_dir_all(&target)?;
+    }
+    std::fs::rename(ready, &target)?;
+    let _ = download::remove_download(&archive);
+    Ok(())
+}
+
+pub fn delete_pdfium(paths: &LibraryPaths) -> Result<()> {
+    match std::fs::remove_dir_all(pdfium_dir(paths)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result.map_err(Into::into),
+    }
+}
+
+fn verify_pdfium_library(path: &std::path::Path, expected: &str) -> Result<()> {
+    let actual = format!("{:x}", Sha256::digest(std::fs::read(path)?));
+    anyhow::ensure!(
+        actual == expected,
+        "PDFium library failed its SHA-256 check"
+    );
+    Ok(())
 }
 
 fn file_path(paths: &LibraryPaths, file: &ModelFile) -> PathBuf {
@@ -143,11 +296,20 @@ pub fn to_markdown(bytes: &[u8], paths: &LibraryPaths) -> Result<String> {
         is_installed(paths),
         "PDF OCR model is not downloaded. Open Settings → Local Resources and download PP-OCRv6 Small."
     );
+    anyhow::ensure!(
+        pdfium_installed(paths),
+        "PDFium runtime is not downloaded. Open Settings → Local Resources and download PDFium runtime."
+    );
     let _guard = model_access()
         .read()
         .map_err(|_| anyhow!("PDF OCR model lock is unavailable"))?;
     let engine = load_engine(paths)?;
-    let document = Document::load_mem(bytes).context("opening PDF for OCR")?;
+    let pdfium =
+        Pdfium::load_from_path(pdfium_library(paths).context("PDFium runtime is unavailable")?)
+            .context("loading PDFium runtime")?;
+    let document = pdfium
+        .load_document(bytes.to_vec(), None)
+        .context("opening PDF for OCR")?;
     let flagged = extraction
         .pages_needing_ocr
         .iter()
@@ -159,8 +321,8 @@ pub fn to_markdown(bytes: &[u8], paths: &LibraryPaths) -> Result<String> {
     for page in pages {
         let page_number = page.page + 1;
         if page.needs_ocr || flagged.contains(&page_number) {
-            let image = largest_page_image(&document, page_number)
-                .with_context(|| format!("reading scanned PDF page {page_number}"))?;
+            let image = render_page(&document, page_number)
+                .with_context(|| format!("rendering PDF page {page_number}"))?;
             let text = recognize(&engine, &image)
                 .with_context(|| format!("recognizing scanned PDF page {page_number}"))?;
             if text.trim().is_empty() {
@@ -243,89 +405,26 @@ fn top_left(result: &OcrResult) -> (f64, f64) {
         })
 }
 
-fn largest_page_image(document: &Document, page_number: u32) -> Result<DynamicImage> {
-    let pages = document.get_pages();
-    let page_id = pages
-        .get(&page_number)
-        .copied()
-        .with_context(|| format!("PDF page {page_number} does not exist"))?;
-    let image = document
-        .get_page_images(page_id)?
-        .into_iter()
-        .max_by_key(|image| image.width.saturating_mul(image.height))
-        .with_context(|| format!("PDF page {page_number} has no embedded image to recognize"))?;
-    let stream = document.get_object(image.id)?.as_stream()?;
-    decode_pdf_image(
-        stream,
-        image.width,
-        image.height,
-        image.bits_per_component,
-        image.color_space.as_deref(),
-        image.filters.as_deref().unwrap_or_default(),
-    )
-}
-
-fn decode_pdf_image(
-    stream: &lopdf::Stream,
-    width: i64,
-    height: i64,
-    bits: Option<i64>,
-    color_space: Option<&str>,
-    filters: &[String],
-) -> Result<DynamicImage> {
-    let width = u32::try_from(width).context("invalid PDF image width")?;
-    let height = u32::try_from(height).context("invalid PDF image height")?;
-    anyhow::ensure!(width > 0 && height > 0, "PDF image has no pixels");
-    if filters.iter().any(|filter| filter == "DCTDecode") {
-        return image::load_from_memory(&stream.content).context("decoding PDF JPEG image");
+fn render_page(document: &firecrawl_pdfium::PdfDocument, page_number: u32) -> Result<DynamicImage> {
+    let index = usize::try_from(page_number.saturating_sub(1))?;
+    let page = document.page(index)?;
+    let rendered = page.render(
+        &RenderConfig::new()
+            .dpi(150.0)
+            .pixel_format(PixelFormat::Rgba8)
+            .max_output_bytes(256 * 1024 * 1024),
+    )?;
+    let row_bytes = rendered.width() as usize * 4;
+    let mut pixels = Vec::with_capacity(row_bytes * rendered.height() as usize);
+    for row in rendered.pixels().chunks(rendered.stride()) {
+        let slice = row
+            .get(..row_bytes)
+            .context("PDFium bitmap row is shorter than expected")?;
+        pixels.extend_from_slice(slice);
     }
-    anyhow::ensure!(
-        filters
-            .iter()
-            .all(|filter| matches!(filter.as_str(), "FlateDecode" | "RunLengthDecode")),
-        "PDF image compression is not supported for local OCR"
-    );
-    anyhow::ensure!(bits.unwrap_or(8) == 8, "PDF OCR requires 8-bit page images");
-    let raw = stream
-        .decompressed_content_with_limit(MAX_DECOMPRESSED_IMAGE_BYTES)
-        .context("decompressing PDF page image")?;
-    let pixels = (width as usize)
-        .checked_mul(height as usize)
-        .context("PDF image dimensions are too large")?;
-    match (color_space.unwrap_or_default(), raw.len()) {
-        ("DeviceGray", length) if length == pixels => GrayImage::from_raw(width, height, raw)
-            .map(DynamicImage::ImageLuma8)
-            .context("invalid grayscale PDF image"),
-        ("DeviceRGB", length) if length == pixels * 3 => RgbImage::from_raw(width, height, raw)
-            .map(DynamicImage::ImageRgb8)
-            .context("invalid RGB PDF image"),
-        ("DeviceCMYK", length) if length == pixels * 4 => {
-            let mut rgb = Vec::with_capacity(pixels * 3);
-            for pixel in raw.chunks_exact(4) {
-                let [c, m, y, k] = [
-                    pixel[0] as u16,
-                    pixel[1] as u16,
-                    pixel[2] as u16,
-                    pixel[3] as u16,
-                ];
-                rgb.extend([
-                    255u16.saturating_sub((c + k).min(255)) as u8,
-                    255u16.saturating_sub((m + k).min(255)) as u8,
-                    255u16.saturating_sub((y + k).min(255)) as u8,
-                ]);
-            }
-            RgbImage::from_raw(width, height, rgb)
-                .map(DynamicImage::ImageRgb8)
-                .context("invalid CMYK PDF image")
-        }
-        (_, length) if length == pixels => GrayImage::from_raw(width, height, raw)
-            .map(DynamicImage::ImageLuma8)
-            .context("invalid grayscale PDF image"),
-        (_, length) if length == pixels * 3 => RgbImage::from_raw(width, height, raw)
-            .map(DynamicImage::ImageRgb8)
-            .context("invalid RGB PDF image"),
-        _ => bail!("PDF page image has an unsupported color layout"),
-    }
+    RgbaImage::from_raw(rendered.width(), rendered.height(), pixels)
+        .map(DynamicImage::ImageRgba8)
+        .context("PDFium returned an invalid page bitmap")
 }
 
 #[cfg(test)]
@@ -362,10 +461,20 @@ mod tests {
     }
 
     #[test]
-    fn raw_grayscale_pdf_image_is_decoded() {
-        let stream = lopdf::Stream::new(lopdf::Dictionary::new(), vec![0, 64, 128, 255]);
-        let image = decode_pdf_image(&stream, 2, 2, Some(8), Some("DeviceGray"), &[]).unwrap();
-        assert_eq!((image.width(), image.height()), (2, 2));
+    #[cfg(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "macos", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "windows", target_arch = "aarch64"),
+    ))]
+    fn pdfium_asset_is_pinned_for_supported_platforms() {
+        let asset = pdfium_asset().unwrap();
+        assert!(asset.archive.ends_with(".tgz"));
+        assert_eq!(asset.archive_sha256.len(), 64);
+        assert_eq!(asset.library_sha256.len(), 64);
+        assert!(pdfium_download_bytes() > 3_000_000);
     }
 
     #[test]
@@ -376,8 +485,11 @@ mod tests {
         download(&paths, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
         assert!(is_installed(&paths));
         let engine = load_engine(&paths).unwrap();
-        let blank =
-            DynamicImage::ImageRgb8(RgbImage::from_pixel(128, 64, image::Rgb([255, 255, 255])));
+        let blank = DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            128,
+            64,
+            image::Rgb([255, 255, 255]),
+        ));
         assert!(recognize(&engine, &blank).unwrap().is_empty());
     }
 
@@ -387,9 +499,17 @@ mod tests {
         let fixture = std::env::var_os("GETNOTIC_PDF_OCR_FIXTURE")
             .map(PathBuf::from)
             .expect("set GETNOTIC_PDF_OCR_FIXTURE to a scanned PDF");
-        let directory = tempfile::tempdir().unwrap();
-        let paths = LibraryPaths::new(directory.path());
-        download(&paths, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+        let temporary = tempfile::tempdir().unwrap();
+        let root = std::env::var_os("GETNOTIC_PDF_OCR_LIBRARY")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| temporary.path().to_path_buf());
+        let paths = LibraryPaths::new(root);
+        if !is_installed(&paths) {
+            download(&paths, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+        }
+        if !pdfium_installed(&paths) {
+            download_pdfium(&paths, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+        }
         let markdown = to_markdown(&std::fs::read(fixture).unwrap(), &paths).unwrap();
         assert!(
             markdown.to_ascii_lowercase().contains("getnotic pdf ocr"),

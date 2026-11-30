@@ -1777,6 +1777,7 @@
   "Runtime components": "运行组件",
   "Media tools": "媒体工具",
   "Recognizes scanned PDF pages on this PC": "在此电脑上识别扫描 PDF 页面",
+  "Renders PDF pages for local OCR": "为本地 OCR 渲染 PDF 页面",
   "System provided": "系统提供",
   "Downloading in Local Resources · {0}%": "本地资源下载中 · {0}%",
   "Go to Local Resources": "前往本地资源",

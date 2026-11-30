@@ -29,7 +29,7 @@ GETNOTIC_TRANSCRIPTION_WS_URL=wss://your-host/ws/transcription
 | 富文本、EPUB、CSV | `.rtf`、`.epub`、`.csv` |
 | PDF（含使用本地 OCR 的扫描页） | `.pdf` |
 
-转换不会保留原排版或内嵌图片。应用优先读取原生文本层；没有可用文本的页面使用可选的 PP-OCRv6 Small 模型在本机识别，PDF 页面和识别文字不会上传。模型需在「设置 → 本地资源」中明确下载。
+转换不会保留原排版或内嵌图片。应用优先读取原生文本层；没有可用文本的页面使用可选的 PDFium 运行组件在本机渲染，再由 PP-OCRv6 Small 识别，PDF 页面和识别文字不会上传。两项资源均需在「设置 → 本地资源」中明确下载。
 
 ## 平台支持
 

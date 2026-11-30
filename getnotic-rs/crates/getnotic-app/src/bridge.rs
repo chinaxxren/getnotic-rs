@@ -226,7 +226,9 @@ fn apply(data: &mut AppData, event: EngineEvent, cx: &mut Context<AppData>) {
                 let message = if tool.is_some()
                     || matches!(
                         update.id.as_str(),
-                        crate::pages::settings::models::RUNTIME_ID | getnotic_ai::pdf_ocr::MODEL_ID
+                        crate::pages::settings::models::RUNTIME_ID
+                            | getnotic_ai::pdf_ocr::MODEL_ID
+                            | getnotic_ai::pdf_ocr::PDFIUM_ID
                     ) {
                     getnotic_i18n::format("{name} installed and ready to use.", &[("name", name)])
                 } else {

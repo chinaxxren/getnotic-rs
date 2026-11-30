@@ -48,8 +48,8 @@ bzip2 = "0.6"
 tempfile.workspace = true
 # PDF OCR: pure-Rust PP-OCRv6 inference over pinned ONNX models.
 pure-onnx-ocr = { version = "0.3.2", default-features = false, features = ["multithread"] }
-lopdf = "0.45"
 pdf-inspector = "1.27"
+firecrawl-pdfium = "0.1.0"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 [target.'cfg(unix)'.dependencies]

@@ -2982,6 +2982,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aedcfb3409746eddb02b9e19ebda1c3394f759a152e48ee875a0844d1b955484"
 
 [[package]]
+name = "firecrawl-pdfium"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "30ae09ff39bd357efb94cacf8096ec527adb05a62022691ff2d68f09336e1612"
+dependencies = [
+ "libloading",
+]
+
+[[package]]
 name = "fixedbitset"
 version = "0.5.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3342,6 +3351,7 @@ dependencies = [
  "chrono",
  "env_logger",
  "fancy-regex 0.19.2",
+ "firecrawl-pdfium",
  "flate2",
  "getnotic-core",
  "getnotic-i18n",
@@ -3350,7 +3360,6 @@ dependencies = [
  "libc",
  "libloading",
  "log",
- "lopdf",
  "parking_lot",
  "pdf-inspector",
  "pure-onnx-ocr",
@@ -8129,7 +8138,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
 dependencies = [
  "anyhow",
- "itertools 0.14.0",
+ "itertools 0.15.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",

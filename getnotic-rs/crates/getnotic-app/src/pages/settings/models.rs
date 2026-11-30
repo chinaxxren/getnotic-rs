@@ -200,6 +200,9 @@ pub fn model_name(id: &str) -> String {
         getnotic_engine::lfm3::ID => return "LFM3-Audio-2B · llama.cpp".into(),
         getnotic_engine::APPLE_TRANSLATION => return "Apple Translation".into(),
         getnotic_ai::pdf_ocr::MODEL_ID => return getnotic_ai::pdf_ocr::DISPLAY_NAME.into(),
+        getnotic_ai::pdf_ocr::PDFIUM_ID => {
+            return getnotic_ai::pdf_ocr::PDFIUM_DISPLAY_NAME.into();
+        }
         _ => {}
     }
     if let Some(entry) = getnotic_ai::catalog::entry(id) {
@@ -224,6 +227,9 @@ pub fn model_bytes(id: &str, settings: &Settings) -> u64 {
     }
     if id == getnotic_ai::pdf_ocr::MODEL_ID {
         return getnotic_ai::pdf_ocr::total_size();
+    }
+    if id == getnotic_ai::pdf_ocr::PDFIUM_ID {
+        return getnotic_ai::pdf_ocr::pdfium_download_bytes();
     }
     if let Some(entry) = getnotic_ai::catalog::entry(id) {
         return entry.size_bytes;
@@ -285,6 +291,9 @@ fn model_purpose(id: &str) -> &'static str {
     if id == getnotic_ai::pdf_ocr::MODEL_ID {
         return getnotic_i18n::tr("Recognizes scanned PDF pages on this PC");
     }
+    if id == getnotic_ai::pdf_ocr::PDFIUM_ID {
+        return getnotic_i18n::tr("Renders PDF pages for local OCR");
+    }
     if id == getnotic_engine::r2t2::local::ID {
         return getnotic_i18n::tr("Live transcription model");
     }
@@ -319,6 +328,9 @@ fn model_purpose(id: &str) -> &'static str {
 fn model_files_present(paths: &LibraryPaths, id: &str) -> bool {
     if id == getnotic_ai::pdf_ocr::MODEL_ID {
         return getnotic_ai::pdf_ocr::model_dir(paths).is_dir();
+    }
+    if id == getnotic_ai::pdf_ocr::PDFIUM_ID {
+        return getnotic_ai::pdf_ocr::pdfium_dir(paths).is_dir();
     }
     if id == RUNTIME_ID {
         return paths.runtimes_dir().join("llama-cpp").is_dir();
@@ -1249,7 +1261,10 @@ impl SettingsPage {
                     .map(|model| model.id.to_string())
                     .collect(),
             ),
-            ("Runtime components", vec![RUNTIME_ID.into()]),
+            (
+                "Runtime components",
+                vec![RUNTIME_ID.into(), getnotic_ai::pdf_ocr::PDFIUM_ID.into()],
+            ),
         ];
         let mut sections = vec![controls];
         for (title, ids) in groups {

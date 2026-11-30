@@ -23,8 +23,8 @@ const MODEL_SHA256: &str = "fa3cb46c8c3a66a58812b9098ba6e96a0266d4e8c9b3cf5ba344
 const MMPROJ_FILE: &str = "mmproj-Confucius4-R2T2-Q8_0.gguf";
 const MMPROJ_SIZE: u64 = 348_336_544;
 const MMPROJ_SHA256: &str = "8dc2c67e6a0484114928142d098db7ad94ae9f34c78948ef9d37a9678418cb65";
-const CHUNK_SAMPLES: usize = 8_000;
-const MAX_AUDIO_SAMPLES: usize = 16 * 16_000;
+const UPDATE_SAMPLES: usize = 2 * 16_000;
+const MAX_AUDIO_SAMPLES: usize = 12 * 16_000;
 const CHAT_TEMPLATE: &str = "{% for m in messages %}{{ '<|im_start|>' + m.role + '\n' }}{% if m.content is string %}{{ m.content }}{% else %}{% for c in m.content %}{% if c.type == 'text' %}{{ c.text }}{% elif c.type == 'input_audio' %}<|audio_start|><|audio_pad|><|audio_end|>{% endif %}{% endfor %}{% endif %}{% if m.role != 'assistant' %}<|im_end|>\n{% endif %}{% endfor %}{% if add_generation_prompt %}{{ '<|im_start|>assistant\n' }}{% endif %}";
 
 static MODEL_ENTRY: ModelEntry = ModelEntry {
@@ -112,13 +112,11 @@ pub(crate) struct Session {
     lease: runtime::Lease,
     agent: ureq::Agent,
     language: String,
+    last_decode: usize,
     frames: usize,
     start: usize,
-    buffer: Vec<f32>,
     audio: Vec<f32>,
-    raw: String,
     previous: String,
-    chunk_id: usize,
 }
 
 impl Session {
@@ -155,13 +153,11 @@ impl Session {
             lease,
             agent,
             language,
+            last_decode: 0,
             frames: 0,
             start: 0,
-            buffer: Vec::new(),
             audio: Vec::new(),
-            raw: String::new(),
             previous: String::new(),
-            chunk_id: 0,
         })
     }
 
@@ -192,19 +188,11 @@ impl Session {
             !cancel.load(std::sync::atomic::Ordering::Relaxed),
             "R2T2 cancelled"
         );
-        let rollback = 4usize;
-        let prefix = if self.chunk_id == 0 || self.raw.chars().count() <= rollback {
+        // Re-decode the current utterance so an early spelling can be revised in full.
+        let prompt = if self.language.is_empty() {
             String::new()
         } else {
-            self.raw
-                .chars()
-                .take(self.raw.chars().count() - rollback)
-                .collect()
-        };
-        let prompt = if prefix.is_empty() && !self.language.is_empty() {
             format!("language {}<asr_text>", self.language)
-        } else {
-            prefix.clone()
         };
         let content = vec![
             json!({"type":"input_audio", "input_audio":{"data":Self::wav_base64(&self.audio), "format":"wav"}}),
@@ -230,33 +218,15 @@ impl Session {
             .pointer("/choices/0/message/content")
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow!("R2T2 llama.cpp returned no transcription text"))?;
-        let delta = full.strip_prefix(&prompt).unwrap_or(full).replace('�', "");
-        self.raw = if prefix.is_empty() {
-            if delta.contains("<asr_text>") {
-                delta
-            } else {
-                format!(
-                    "{}<asr_text>{delta}",
-                    if self.language.is_empty() {
-                        String::new()
-                    } else {
-                        format!("language {}", self.language)
-                    }
-                )
-            }
-        } else {
-            format!("{prefix}{delta}")
-        };
-        let output = self
-            .raw
+        let output = full
             .split_once("<asr_text>")
-            .map_or(self.raw.as_str(), |(_, text)| text)
+            .map_or(full, |(_, text)| text)
             .split(['|', '#'])
             .next()
             .unwrap_or("")
+            .replace('�', "")
             .trim()
             .to_string();
-        self.chunk_id += 1;
         Ok(output)
     }
 
@@ -267,38 +237,40 @@ impl Session {
         cancel: &AtomicBool,
     ) -> Result<Option<StreamingUpdate>> {
         self.frames += samples.len();
-        self.buffer.extend_from_slice(samples);
-        let mut latest = None;
-        while self.buffer.len() >= CHUNK_SAMPLES || (flush && !self.buffer.is_empty()) {
-            let take = self.buffer.len().min(CHUNK_SAMPLES);
-            self.audio.extend(self.buffer.drain(..take));
-            if self.audio.len() > MAX_AUDIO_SAMPLES {
-                let excess = self.audio.len() - MAX_AUDIO_SAMPLES;
-                self.audio.drain(..excess);
-            }
-            latest = Some(self.recognize(cancel)?);
+        self.audio.extend_from_slice(samples);
+        if self.audio.is_empty() {
+            return Ok(None);
         }
-        if flush && latest.is_none() && !self.audio.is_empty() {
-            latest = Some(self.recognize(cancel)?);
+        let tail = &self.audio[self.audio.len().saturating_sub(4800)..];
+        let quiet = self.audio.len() >= 4 * 16_000
+            && tail.iter().map(|x| x * x).sum::<f32>() < 0.000025 * tail.len() as f32;
+        let finalized = flush || quiet || self.audio.len() >= MAX_AUDIO_SAMPLES;
+        if !finalized && self.frames - self.last_decode < UPDATE_SAMPLES {
+            return Ok(None);
         }
-        let finalized = flush || self.frames - self.start >= 60 * 16_000;
-        let had_update = latest.is_some();
-        let text = latest.unwrap_or_else(|| self.previous.clone());
+        let mut text = if self.frames == self.last_decode {
+            self.previous.clone()
+        } else {
+            self.recognize(cancel)?
+        };
+        // A silent tail can return no text after an earlier nonempty hypothesis.
+        if text.is_empty() {
+            text.clone_from(&self.previous);
+        }
+        self.last_decode = self.frames;
         let changed = text != self.previous;
+        let start = self.start;
         if finalized {
             self.start = self.frames;
             self.audio.clear();
-            self.raw.clear();
             self.previous.clear();
-            self.buffer.clear();
-            self.chunk_id = 0;
-        } else if had_update {
+        } else {
             self.previous.clone_from(&text);
         }
         Ok(
             (!text.trim().is_empty() && (changed || finalized)).then_some(StreamingUpdate {
                 segment: RawSegment {
-                    start: self.start as f64 / 16_000.0,
+                    start: start as f64 / 16_000.0,
                     end: self.frames as f64 / 16_000.0,
                     text,
                 },
@@ -311,6 +283,48 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires installed R2T2 and GETNOTIC_R2T2_WAV"]
+    fn replay_local_english_timing_and_case() {
+        let paths = LibraryPaths::new(std::env::var("GETNOTIC_R2T2_ROOT").unwrap());
+        let runtime = runtime::RuntimeManager::new(paths.clone(), &Default::default());
+        let cancel = AtomicBool::new(false);
+        let mut session = Session::start(&paths, &runtime, Some("en"), &cancel).unwrap();
+        let samples = getnotic_audio::read_mono_16k(std::path::Path::new(
+            &std::env::var("GETNOTIC_R2T2_WAV").unwrap(),
+        ))
+        .unwrap();
+        let mut finals = Vec::new();
+        for frame in samples
+            .chunks(getnotic_audio::REALTIME_CHUNK_FRAMES)
+            .chain(std::iter::once(&[][..]))
+        {
+            if let Some(update) = session.accept(frame, frame.is_empty(), &cancel).unwrap()
+                && update.is_final
+            {
+                finals.push(update.segment);
+            }
+        }
+        let mixed_case = finals
+            .iter()
+            .flat_map(|s| s.text.split_whitespace())
+            .filter(|w| {
+                w.as_bytes()
+                    .windows(2)
+                    .any(|p| p[0].is_ascii_lowercase() && p[1].is_ascii_uppercase())
+            })
+            .count();
+        eprintln!(
+            "final segments={} internal case transitions in words={} ranges={:?}",
+            finals.len(),
+            mixed_case,
+            finals.iter().map(|s| (s.start, s.end)).collect::<Vec<_>>()
+        );
+        assert!(finals.len() > 1);
+        assert!(finals.iter().all(|s| s.start < s.end));
+        assert!(mixed_case < 5, "English news fixture");
+    }
 
     #[test]
     fn audio_payload_is_mono_16khz_pcm16_wav() {

@@ -78,6 +78,30 @@ impl LiveSegment {
     }
 }
 
+/// R2T2 sends a full replacement hypothesis and one final per timed utterance.
+pub(crate) fn apply_r2t2(segments: &mut Vec<LiveSegment>, message: &LiveMessage) -> bool {
+    let Some(id) = message.utterance_id.as_ref() else {
+        return apply(segments, message);
+    };
+    let row = match segments.last_mut() {
+        Some(row) if row.utterance_ids.contains(id) => row,
+        _ => {
+            segments.push(LiveSegment {
+                time: message.time,
+                speaker: message.speaker.clone(),
+                language: message.language.clone(),
+                utterance_ids: vec![id.clone()],
+                ..Default::default()
+            });
+            segments.last_mut().unwrap()
+        }
+    };
+    row.settled.clone_from(&message.text);
+    row.pending.clone_from(&message.temp);
+    row.completed = message.is_final;
+    true
+}
+
 /// Applies one message. Returns true when the segments changed.
 pub fn apply(segments: &mut Vec<LiveSegment>, message: &LiveMessage) -> bool {
     let text = message.text.trim();

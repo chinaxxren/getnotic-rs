@@ -1777,6 +1777,7 @@
   "Runtime components": "Runtime components",
   "Media tools": "Media tools",
   "Recognizes scanned PDF pages on this PC": "Recognizes scanned PDF pages on this PC",
+  "Renders PDF pages for local OCR": "Renders PDF pages for local OCR",
   "System provided": "System provided",
   "Downloading in Local Resources · {0}%": "Downloading in Local Resources · {0}%",
   "Go to Local Resources": "Go to Local Resources",

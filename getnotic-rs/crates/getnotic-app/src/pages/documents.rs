@@ -1343,10 +1343,15 @@ impl DocumentsPage {
                     let library_paths = library_paths.clone();
                     Some(
                         cx.background_spawn(async move {
+                            log::info!("document import started file={}", path.display());
                             match getnotic_document_editor::import::converted(&path) {
                                 Err(error)
                                     if getnotic_document_editor::import::needs_pdf_ocr(&error) =>
                                 {
+                                    log::info!(
+                                        "document import using local PDF OCR file={}",
+                                        path.display()
+                                    );
                                     getnotic_document_editor::import::converted_pdf_with_ocr(
                                         &path,
                                         &library_paths,
@@ -1393,6 +1398,10 @@ impl DocumentsPage {
                                 .update(cx, |data, cx| data.mark_library_changed(cx));
                         }
                         if let Err(err) = imported {
+                            log::error!(
+                                "document import failed file={} error={err:#}",
+                                path.display()
+                            );
                             failures += 1;
                             first_error.get_or_insert_with(|| {
                                 let name = path.file_name().unwrap_or(path.as_os_str());

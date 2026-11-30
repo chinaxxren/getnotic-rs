@@ -313,10 +313,6 @@ impl Library {
                 "DELETE FROM embedded_meetings WHERE model_id != ?1",
                 [model_id],
             )?;
-            tx.execute(
-                "DELETE FROM screen_embeddings WHERE model_id != ?1",
-                [model_id],
-            )?;
             tx.commit()?;
             Ok(())
         })
@@ -407,6 +403,22 @@ mod tests {
                 .collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn startup_purge_keeps_only_current_meeting_vectors() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(crate::LibraryPaths::new(dir.path())).unwrap();
+        let current = Uuid::new_v4();
+        for (id, model) in [(current, MODEL_ID), (Uuid::new_v4(), "old-model")] {
+            library
+                .store_meeting_embeddings(id, 1.0, model, &[(0.0, "example".into(), vec![1.0])])
+                .unwrap();
+        }
+        library.purge_embeddings_except(MODEL_ID).unwrap();
+        let hits = library.semantic_search(&[1.0], 5, 0.0).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, current);
     }
 
     #[test]

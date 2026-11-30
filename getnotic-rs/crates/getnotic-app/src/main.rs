@@ -109,7 +109,7 @@ fn parse_options() -> Options {
 /// when there is one, the terminal. Release builds on Windows have no console.
 fn init_logging(paths: &LibraryPaths) {
     let mut builder = env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("info,zbus=warn,tracing=warn"),
+        env_logger::Env::default().default_filter_or("info,zbus=warn,tracing=warn,lopdf=error"),
     );
     if let Some(file) = open_log_file(&paths.logs_dir()) {
         builder.target(env_logger::Target::Pipe(Box::new(Tee(file))));

@@ -240,7 +240,12 @@ impl Recording {
                         }
                         let timestamp = transcription.timestamp_ms();
                         let mut turns = turns.lock();
-                        crate::live_segments::apply(
+                        let apply = if transcription.model == crate::r2t2::local::ID && transcription.provider == "local" && transcription.translation_status != "translation" {
+                            crate::live_segments::apply_r2t2
+                        } else {
+                            crate::live_segments::apply
+                        };
+                        apply(
                             &mut turns,
                             &crate::live_segments::LiveMessage {
                                 speaker: transcription.speaker,

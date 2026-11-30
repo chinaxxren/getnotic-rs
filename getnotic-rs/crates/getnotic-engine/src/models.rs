@@ -115,6 +115,7 @@ enum ModelRef {
     Speech(&'static getnotic_speech::models::SpeechModel),
     Runtime,
     Ocr,
+    Pdfium,
     R2t2,
     Lfm3,
 }
@@ -140,6 +141,9 @@ impl Models {
         if id == getnotic_ai::pdf_ocr::MODEL_ID {
             return Some(ModelRef::Ocr);
         }
+        if id == getnotic_ai::pdf_ocr::PDFIUM_ID {
+            return Some(ModelRef::Pdfium);
+        }
         if let Some(entry) = getnotic_ai::catalog::entry(id) {
             return Some(ModelRef::Gguf(entry));
         }
@@ -156,6 +160,7 @@ impl Models {
             Some(ModelRef::Speech(model)) => getnotic_speech::models::is_installed(paths, model),
             Some(ModelRef::Runtime) => self.shared.runtime.usable_backend().is_some(),
             Some(ModelRef::Ocr) => getnotic_ai::pdf_ocr::is_installed(paths),
+            Some(ModelRef::Pdfium) => getnotic_ai::pdf_ocr::pdfium_installed(paths),
             Some(ModelRef::R2t2) => crate::r2t2::local::installed(paths),
             Some(ModelRef::Lfm3) => crate::lfm3::installed(paths),
             None => false,
@@ -268,6 +273,9 @@ impl Models {
         }
         if getnotic_ai::pdf_ocr::is_installed(self.shared.library.paths()) {
             installed.push(getnotic_ai::pdf_ocr::MODEL_ID.to_string());
+        }
+        if getnotic_ai::pdf_ocr::pdfium_installed(self.shared.library.paths()) {
+            installed.push(getnotic_ai::pdf_ocr::PDFIUM_ID.to_string());
         }
         for id in speech_requirements
             .iter()
@@ -385,6 +393,7 @@ impl Models {
             })(),
             Some(ModelRef::Runtime) => self.shared.runtime.uninstall(),
             Some(ModelRef::Ocr) => getnotic_ai::pdf_ocr::delete(&paths),
+            Some(ModelRef::Pdfium) => getnotic_ai::pdf_ocr::delete_pdfium(&paths),
             Some(ModelRef::R2t2) => {
                 std::fs::remove_dir_all(crate::r2t2::local::path(&paths)).map_err(Into::into)
             }
@@ -445,6 +454,7 @@ impl Models {
             ModelRef::Speech(model) => model.display_name.to_string(),
             ModelRef::Runtime => "the llama.cpp runtime".to_string(),
             ModelRef::Ocr => getnotic_ai::pdf_ocr::DISPLAY_NAME.to_string(),
+            ModelRef::Pdfium => getnotic_ai::pdf_ocr::PDFIUM_DISPLAY_NAME.to_string(),
             ModelRef::R2t2 => crate::r2t2::local::MODEL.into(),
             ModelRef::Lfm3 => crate::lfm3::MODEL.into(),
         };
@@ -538,6 +548,9 @@ impl Models {
                     .ensure_runtime(&settings, cancel, &mut progress)
             }
             ModelRef::Ocr => getnotic_ai::pdf_ocr::download(&paths, cancel, &mut progress),
+            ModelRef::Pdfium => {
+                getnotic_ai::pdf_ocr::download_pdfium(&paths, cancel, &mut progress)
+            }
         }
     }
 }

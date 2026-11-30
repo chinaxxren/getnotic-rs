@@ -45,9 +45,10 @@ editable notes, with a 64 MiB limit per source file:
 | PDF, including scanned pages with local OCR | `.pdf` |
 
 Conversion does not preserve the original layout or embedded images. Native
-text layers are used first. Pages without usable text are recognized locally
-with the optional PP-OCRv6 Small model; PDF pages and recognized text are not
-uploaded. The model is downloaded explicitly under Settings → Local Resources.
+text layers are used first. Pages without usable text are rendered locally with
+the optional PDFium runtime and recognized with PP-OCRv6 Small; PDF pages and
+recognized text are not uploaded. Both resources are downloaded explicitly
+under Settings → Local Resources.
 
 <p>
   <img src="docs/screenshots/linux-desktop-meetings.png" width="49%" alt="GetNotic Meetings on Linux">

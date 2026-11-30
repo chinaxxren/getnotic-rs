@@ -220,6 +220,40 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires GETNOTIC_IMPORT_PDF and GETNOTIC_IMPORT_LIBRARY; no downloads"]
+    fn imports_external_pdf_with_installed_resources() {
+        let path = PathBuf::from(std::env::var_os("GETNOTIC_IMPORT_PDF").expect("PDF path"));
+        let paths = getnotic_core::LibraryPaths::new(
+            PathBuf::from(std::env::var_os("GETNOTIC_IMPORT_LIBRARY").expect("library path")),
+        );
+        let started = std::time::Instant::now();
+        let result = match converted(&path) {
+            Err(error) if needs_pdf_ocr(&error) => {
+                eprintln!("native extraction requires OCR: {error}");
+                converted_pdf_with_ocr(&path, &paths)
+            }
+            result => result,
+        };
+        let doc = result.expect("PDF must import completely");
+        assert!(!doc.blocks.is_empty());
+        let directory = tempfile::tempdir().unwrap();
+        let id = {
+            let mut store = fdl_core::store::Store::open_at(directory.path().to_path_buf()).unwrap();
+            store.create_from(&doc).expect("import must save")
+        };
+        let store = fdl_core::store::Store::open_at(directory.path().to_path_buf()).unwrap();
+        let saved = store.load(&id).expect("import must reopen");
+        assert_eq!(saved.title.text, doc.title.text);
+        assert_eq!(saved.blocks.len(), doc.blocks.len());
+        assert_eq!(saved.plain_text(), doc.plain_text());
+        eprintln!(
+            "import saved and reopened: blocks={} elapsed={:?}",
+            saved.blocks.len(),
+            started.elapsed()
+        );
+    }
+
+    #[test]
     fn converted_markdown_does_not_create_image_blocks() {
         let doc = parse_markdown(
             Path::new("import.pdf"),

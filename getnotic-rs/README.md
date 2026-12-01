@@ -331,10 +331,8 @@ The remote live option uses Deepgram Nova-3 over a secure WebSocket. In Settings
 → Models → Live transcription model → Remote, save a Deepgram API key before
 recording. Groq is also available under Remote. It sends roughly four-second
 WAV clips during recording and publishes the results on the same local WebSocket.
-For a non-English source and English target, Groq translates the same clip into
-English; other targets use the on-device translation model. Deepgram always uses
-on-device translation. Older batch settings must be saved again. Neither service
-receives stored audio for batch transcription or retry.
+Deepgram and Groq leave live translation to the selected on-device text model.
+Neither service receives stored audio for batch transcription or retry.
 
 **Confucius4-R2T2 · llama.cpp** is available under Settings → Models → Live
 transcription model → Local on platforms with a bundled llama.cpp runtime.
@@ -361,19 +359,15 @@ start decoding by 6 seconds of buffered audio; they do not
 re-decode the entire recording on every frame. The pinned sherpa runtime still uses CPU;
 this change does not enable or claim a validated GPU ASR speedup.
 
-Local translation has its own model, independently of the summary model.
-Settings → Models → Translation model offers Hy-MT2 and Apple Translation where available.
+Local live translation and downloaded notes use the local text model selected in
+Settings → Models. The same model can also generate local summaries. A remote
+summary provider does not change where translation runs. Official recordings
+continue to receive translations from the official WebSocket.
 
-On macOS 26 or later, Settings → Models offers **Apple Speech** for local real-time
-transcription on supported Macs and **Apple Translation** as a separate local
-translation model. Select a spoken language and, for translation, a different
-target language. Use **Download** in each model row to prepare the current
-language or pair. macOS manages the assets and may ask for download permission.
-With the resources installed, recording uses Apple’s on-device APIs and the same
-GetNotic loopback socket for partial text, final text, and translations. Apple
-Translation only receives final text. Missing translation resources leave the
-original transcript intact, with unfinished translations saved for retry. The
-previous file transcription model remains selected for imports and recovery.
+On macOS 26 or later, supported Macs offer **Apple Speech** for local live
+transcription. Select a spoken language and download its macOS language pack
+from the model row. The selected file transcription model handles imports and
+recovery.
 
 To replay English audio through Apple Speech on a supported Mac with the English
 recognition resource installed, provide a fixture containing the word “meeting”:
@@ -383,62 +377,33 @@ GETNOTIC_REPLAY_WAV=/path/to/english-speech.wav \
 cargo test -p getnotic-engine replay_apple_speech_over_shared_websocket -- --ignored --nocapture
 ```
 
-The Hy-MT2 worker uses the existing llama.cpp runtime with a separate translation
-role, a 4,096-token context and a 60-second idle unload. This avoids waiting behind
-a summary model lease. Running both models can use more RAM/VRAM than sharing one.
-The internal translation inference server binds to loopback on port 17874 (plus
-`GETNOTIC_PORT_OFFSET`) with a random bearer token. It adds no client WebSocket:
-originals and translations still travel over the same transcription socket.
-
-The Hy-MT2 download pins Tencent's official GGUF revision, byte size and SHA-256.
-Hy-MT2 requires the installed model and llama.cpp runtime; missing files never trigger
-remote inference.
-The model receives a user-only translation prompt with full language names, supported
-language validation, bounded terminology and the last two successful sentence pairs.
-It translates committed sentences (long clauses capped at 384 characters), stops at
-Hy-MT placeholder tokens and rejects empty or truncated replies. No provisional ASR
-hypothesis is translated. AlignAtt attention-head calibration is not enabled.
-
-To exercise the actual translation model through the shared WebSocket, place the pinned
-GGUF in an isolated test library's `models/` folder and run:
+To verify live Chinese–English translation with synthetic speech recognition
+and the actual text model, use an isolated test library with Qwen3.5 4B and the
+managed llama.cpp runtime:
 
 ```bash
 GETNOTIC_MT_TEST_ROOT=/path/to/test-library GETNOTIC_PORT_OFFSET=1000 \
-cargo test -p getnotic-engine installed_hy_mt_translates_both_directions_over_the_shared_socket -- --ignored --nocapture
+cargo test -p getnotic-engine installed_text_model_translates_both_directions_over_the_shared_socket -- --ignored --nocapture
 ```
 
-The Hy-MT2 test prepares its pinned runtime if absent. The test uses synthetic ASR
-with real Chinese ↔ English translation and verify result pairing and role isolation.
-They are not ASR accuracy benchmarks or broad translation-quality evaluations.
-
-Committed originals and pending translations are checkpointed in the existing SQLite
-transcript. A slow translator never drops a pending sentence or blocks ASR on a full
-translation channel. Translation failures retain their pending tasks. At stop, short audio
-tails are flushed; after ASR finishes, translation gets up to two more seconds to drain,
-and the existing durable processing queue completes the rest (also after restart).
-Its existing three-attempt policy parks repeated failures for manual retry. Cancellation
-is checked between decoder calls and translation stream responses; it cannot interrupt a
-native inference call or model load in the middle. A stalled translation HTTP read may
-remain alive until the underlying request timeout, but does not hold recording stop open.
+Committed text and pending translations are saved in SQLite. When the model is
+missing or translation has not caught up by stop, the durable queue retains the
+remaining work for retry.
 
 Audio buffering is bounded to 30 seconds by sample count. Pause/stop controls retain
 ordering and cannot be rejected by a full audio queue. Audio overflow fails the live
 session explicitly, leaving the recorded WAV for batch recovery. The shared client's
 60-second stop-confirmation limit remains. Completed local transcripts are independent
 of the 400-line preview limit. Recovery stays with the recording's local ASR model even
-if the current provider changes. If batch recovery changes text or speaker boundaries,
-identical translated spans are reused and revised spans are queued for fresh translation.
-Temporary audio is removed after a successful complete transcript when audio retention
-is disabled. Pending work and terminology follow the meeting's existing retention rules.
+if the current provider changes. Temporary audio is removed after a successful complete
+transcript when audio retention is disabled.
 
-Numeric logs report shared-client first-visible/committed/translated callback latency
-from its first audio input, server ASR time and real-time factor, recent (last 256 calls)
-ASR-call p95, peak queued audio seconds, and peak pending translations. Callback latency
-is not UI paint or word latency, and ASR-call p95 is not an end-to-end latency metric.
-No transcript text or audio is included in these metrics.
+Numeric logs report shared-client first-visible and first-committed callback latency,
+server ASR time and real-time factor, recent ASR-call p95, and peak queued audio seconds.
+These metrics contain no transcript text or audio.
 
-Deterministic socket replay tests exercise overload, partial/final revisions, pause/resume,
-translation compensation, cancellation and SQLite restart checkpoints. To measure an
+Deterministic socket replay tests exercise overload, partial/final revisions,
+pause/resume, cancellation and SQLite restart checkpoints. To measure an
 installed ASR model with an explicitly supplied speech WAV through the same socket/client:
 
 ```sh
@@ -537,12 +502,13 @@ After either subtitle import or audio transcription,
 the page wakes the existing durable processing queue: automatic summaries follow
 `auto_summarize`. Set the local translation language in **Add downloads**; the
 default is Simplified Chinese, and **Do not translate** opts out for that batch.
-The selection is independent of the live translation settings and survives retries
-and restarts. Older downloads without a saved selection still use the live settings.
+The selection survives retries and restarts. Older downloads without a saved selection
+can still use the translation preferences stored by older versions.
 The actual subtitle language is used as the source (older imports fall back
 to the transcription language/auto-detection), not the microphone language picker.
-Same-language captions are not translated again. The built-in model generates the
-summary before translating the full transcript. Missing local text models leave the job
+Same-language captions are not translated again. The selected local text model generates the
+summary before translating the full transcript when both are enabled. The same selector
+is available with a remote summary provider selected. Missing local text models leave the job
 waiting for models; automatic continuation neither downloads them nor uses a remote
 provider. Pending work survives restart. For an older downloaded note, **Generate
 summary / Retry** also prepares any missing translation tasks without downloading the

@@ -23,8 +23,8 @@ const MODEL_SHA256: &str = "fa3cb46c8c3a66a58812b9098ba6e96a0266d4e8c9b3cf5ba344
 const MMPROJ_FILE: &str = "mmproj-Confucius4-R2T2-Q8_0.gguf";
 const MMPROJ_SIZE: u64 = 348_336_544;
 const MMPROJ_SHA256: &str = "8dc2c67e6a0484114928142d098db7ad94ae9f34c78948ef9d37a9678418cb65";
-const UPDATE_SAMPLES: usize = 2 * 16_000;
-const MAX_AUDIO_SAMPLES: usize = 12 * 16_000;
+const UPDATE_SAMPLES: usize = 16_000;
+const MAX_AUDIO_SAMPLES: usize = 10 * 16_000;
 const CHAT_TEMPLATE: &str = "{% for m in messages %}{{ '<|im_start|>' + m.role + '\n' }}{% if m.content is string %}{{ m.content }}{% else %}{% for c in m.content %}{% if c.type == 'text' %}{{ c.text }}{% elif c.type == 'input_audio' %}<|audio_start|><|audio_pad|><|audio_end|>{% endif %}{% endfor %}{% endif %}{% if m.role != 'assistant' %}<|im_end|>\n{% endif %}{% endfor %}{% if add_generation_prompt %}{{ '<|im_start|>assistant\n' }}{% endif %}";
 
 static MODEL_ENTRY: ModelEntry = ModelEntry {
@@ -242,7 +242,7 @@ impl Session {
             return Ok(None);
         }
         let tail = &self.audio[self.audio.len().saturating_sub(4800)..];
-        let quiet = self.audio.len() >= 4 * 16_000
+        let quiet = self.audio.len() >= 3 * 16_000
             && tail.iter().map(|x| x * x).sum::<f32>() < 0.000025 * tail.len() as f32;
         let finalized = flush || quiet || self.audio.len() >= MAX_AUDIO_SAMPLES;
         if !finalized && self.frames - self.last_decode < UPDATE_SAMPLES {
@@ -296,14 +296,24 @@ mod tests {
         ))
         .unwrap();
         let mut finals = Vec::new();
+        let mut first = true;
         for frame in samples
             .chunks(getnotic_audio::REALTIME_CHUNK_FRAMES)
             .chain(std::iter::once(&[][..]))
         {
-            if let Some(update) = session.accept(frame, frame.is_empty(), &cancel).unwrap()
-                && update.is_final
-            {
-                finals.push(update.segment);
+            let started = std::time::Instant::now();
+            if let Some(update) = session.accept(frame, frame.is_empty(), &cancel).unwrap() {
+                if first {
+                    eprintln!(
+                        "first subtitle: {:.2}s of audio, decode {:.2}s",
+                        update.segment.end,
+                        started.elapsed().as_secs_f64()
+                    );
+                    first = false;
+                }
+                if update.is_final {
+                    finals.push(update.segment);
+                }
             }
         }
         let mixed_case = finals

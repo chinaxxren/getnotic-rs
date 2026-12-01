@@ -17,16 +17,12 @@ use crate::{BackgroundItem, BackgroundKind, DownloadUpdate, EngineEvent, ModelSt
 
 pub const RUNTIME_ID: &str = "llama-runtime";
 pub const APPLE_SPEECH: &str = "apple-speech";
-pub const APPLE_TRANSLATION: &str = "apple-translation";
 
-pub fn apple_language_available(speech: bool) -> bool {
+pub fn apple_speech_available() -> bool {
     #[cfg(target_os = "macos")]
-    return getnotic_platform::apple_language::available(speech);
+    return getnotic_platform::apple_language::available();
     #[cfg(not(target_os = "macos"))]
-    {
-        let _ = speech;
-        false
-    }
+    false
 }
 
 pub fn apple_speech_asset(settings: &getnotic_core::Settings) -> String {
@@ -36,25 +32,17 @@ pub fn apple_speech_asset(settings: &getnotic_core::Settings) -> String {
 pub fn is_apple_language_asset(id: &str) -> bool {
     matches!(
         id.split_once(':').map(|(family, _)| family),
-        Some(APPLE_SPEECH | APPLE_TRANSLATION)
+        Some(APPLE_SPEECH)
     )
 }
 
 fn apple_asset(id: &str, download: bool) -> Result<bool> {
     #[cfg(target_os = "macos")]
     {
-        let (family, pair) = id.split_once(':').context("Missing Apple language")?;
-        let (source, target) = match family {
-            APPLE_SPEECH => (pair, None),
-            APPLE_TRANSLATION => {
-                let (source, target) = pair
-                    .split_once(':')
-                    .context("Missing Apple translation pair")?;
-                (source, Some(target))
-            }
-            _ => return Err(anyhow!("Unknown Apple language asset")),
-        };
-        return getnotic_platform::apple_language::asset(source, target, download);
+        let language = id
+            .strip_prefix("apple-speech:")
+            .context("Missing Apple Speech language")?;
+        return getnotic_platform::apple_language::asset(language, download);
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -64,7 +52,7 @@ fn apple_asset(id: &str, download: bool) -> Result<bool> {
 }
 
 /// Models used for on-device translation behind the live socket.
-pub fn local_translation_requirements(settings: &getnotic_core::Settings) -> Vec<String> {
+fn local_translation_requirements(settings: &getnotic_core::Settings) -> Vec<String> {
     if (crate::uses_local_realtime(settings)
         || (!settings.model_source.is_official()
             && matches!(
@@ -76,23 +64,15 @@ pub fn local_translation_requirements(settings: &getnotic_core::Settings) -> Vec
                 }
             )))
         && crate::local_translation::options(settings).is_some()
-        && !crate::groq::translates_live(settings)
     {
-        translation_model_requirements(
-            &settings.translation_model_id,
-            &settings.live_source_language,
-            &settings.live_target_language,
-        )
+        local_text_requirements(settings)
     } else {
         Vec::new()
     }
 }
 
-pub fn translation_model_requirements(id: &str, source: &str, target: &str) -> Vec<String> {
-    if id == APPLE_TRANSLATION {
-        return vec![format!("{APPLE_TRANSLATION}:{source}:{target}")];
-    }
-    vec![id.to_string(), RUNTIME_ID.to_string()]
+pub fn local_text_requirements(settings: &getnotic_core::Settings) -> Vec<String> {
+    vec![settings.built_in_model_id.clone(), RUNTIME_ID.to_string()]
 }
 
 #[derive(Clone)]
@@ -202,9 +182,7 @@ impl Models {
 
     pub fn think_requirements_for(&self, settings: &getnotic_core::Settings) -> Vec<String> {
         match settings.summarizer_backend {
-            SummarizerBackend::BuiltIn => {
-                vec![settings.built_in_model_id.clone(), RUNTIME_ID.to_string()]
-            }
+            SummarizerBackend::BuiltIn => local_text_requirements(settings),
             _ => Vec::new(),
         }
     }
@@ -244,7 +222,6 @@ impl Models {
     }
 
     pub fn publish_status(&self) {
-        let settings = self.shared.settings();
         let speech_requirements = self.transcription_requirements();
         let mut installed: Vec<String> = getnotic_ai::catalog::catalog()
             .iter()
@@ -280,20 +257,9 @@ impl Models {
         for id in speech_requirements
             .iter()
             .filter(|id| is_apple_language_asset(id))
-            .cloned()
-            .chain(
-                (settings.translation_model_id == APPLE_TRANSLATION).then(|| {
-                    translation_model_requirements(
-                        APPLE_TRANSLATION,
-                        &settings.live_source_language,
-                        &settings.live_target_language,
-                    )
-                    .remove(0)
-                }),
-            )
         {
-            if self.is_installed(&id) {
-                installed.push(id);
+            if self.is_installed(id) {
+                installed.push(id.clone());
             }
         }
         let ready = |ids: Vec<String>| ids.iter().all(|id| installed.contains(id));
@@ -559,27 +525,14 @@ impl Models {
 mod tests {
     use super::*;
     use getnotic_core::Settings;
-    use getnotic_core::settings::{
-        ModelSource, RemoteTranscriptionProvider, TranscriptionProviderConfig,
-    };
+    use getnotic_core::settings::{ModelSource, RemoteTranscriptionProvider};
 
     #[test]
-    fn apple_translation_uses_the_language_pair_and_no_app_runtime() {
-        assert_eq!(
-            translation_model_requirements(APPLE_TRANSLATION, "en", "zh"),
-            ["apple-translation:en:zh"]
-        );
-        assert_ne!(
-            translation_model_requirements(APPLE_TRANSLATION, "en", "zh"),
-            translation_model_requirements(APPLE_TRANSLATION, "zh", "en"),
-        );
-    }
-
-    #[test]
-    fn local_and_deepgram_live_translation_require_local_text_models() {
+    fn live_translation_uses_the_selected_local_text_model() {
         let mut settings = Settings {
             model_source: ModelSource::Local,
             summarizer_backend: SummarizerBackend::OpenAICompatible,
+            built_in_model_id: "qwen3.5-2b".into(),
             live_translation: true,
             live_source_language: "en".into(),
             live_target_language: "zh".into(),
@@ -587,7 +540,7 @@ mod tests {
         };
         assert_eq!(
             local_translation_requirements(&settings),
-            [settings.translation_model_id.clone(), RUNTIME_ID.into()]
+            [settings.built_in_model_id.clone(), RUNTIME_ID.into()]
         );
         for source in [ModelSource::Official, ModelSource::Remote] {
             settings.model_source = source;
@@ -615,7 +568,18 @@ mod tests {
         *provider = RemoteTranscriptionProvider::DeepgramLive;
         assert_eq!(
             local_translation_requirements(&settings),
-            [settings.translation_model_id.clone(), RUNTIME_ID.into()]
+            [settings.built_in_model_id.clone(), RUNTIME_ID.into()]
+        );
+        settings.transcription_config.default = TranscriptionProviderConfig::Remote {
+            provider: RemoteTranscriptionProvider::GroqLive,
+            model: "whisper-large-v3".into(),
+            base_url: crate::groq::BASE_URL.into(),
+        };
+        settings.live_source_language = "zh".into();
+        settings.live_target_language = "en".into();
+        assert_eq!(
+            local_translation_requirements(&settings),
+            ["qwen3.5-2b", RUNTIME_ID],
         );
     }
 }

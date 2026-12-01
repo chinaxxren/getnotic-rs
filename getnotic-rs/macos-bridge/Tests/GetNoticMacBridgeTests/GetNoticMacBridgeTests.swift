@@ -16,18 +16,16 @@ final class GetNoticMacBridgeTests: XCTestCase {
     }
 
     @MainActor
-    func testAppleTranslationChecksInstalledAssetsWithoutDownloading() async throws {
-        guard appleLanguageAvailable(false) else {
-            throw XCTSkip("Apple Translation requires macOS 26.")
+    func testAppleSpeechChecksInstalledAssetsWithoutDownloading() async throws {
+        guard appleSpeechAvailable() else {
+            throw XCTSkip("Apple Speech is unavailable.")
         }
         let status: Int32 = await withCheckedContinuation { continuation in
             let context = Unmanaged.passRetained(AppleAssetCheck(continuation)).toOpaque()
             "en".withCString { source in
-                "zh".withCString { target in
-                    appleLanguageAsset(source, target, false, context) { context, status, _ in
-                        Unmanaged<AppleAssetCheck>.fromOpaque(context!).takeRetainedValue()
-                            .continuation.resume(returning: status)
-                    }
+                appleSpeechAsset(source, false, context) { context, status, _ in
+                    Unmanaged<AppleAssetCheck>.fromOpaque(context!).takeRetainedValue()
+                        .continuation.resume(returning: status)
                 }
             }
         }

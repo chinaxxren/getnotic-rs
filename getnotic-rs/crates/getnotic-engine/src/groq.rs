@@ -11,19 +11,6 @@ pub(super) const ENGINE: &str = "groq-realtime";
 pub(super) const RATE: usize = 16_000;
 pub(super) const CLIP_FRAMES: usize = 4 * RATE;
 
-pub(super) fn translates_live(settings: &getnotic_core::Settings) -> bool {
-    use getnotic_core::settings::{RemoteTranscriptionProvider, TranscriptionProviderConfig};
-    matches!(
-        settings.transcription_config.default,
-        TranscriptionProviderConfig::Remote {
-            provider: RemoteTranscriptionProvider::GroqLive,
-            ..
-        }
-    ) && settings.live_translation
-        && settings.live_target_language == "en"
-        && settings.live_source_language != "en"
-}
-
 fn endpoint(base: &str) -> Result<Url> {
     let url = Url::parse(base).map_err(|_| anyhow!("Invalid Groq server URL"))?;
     ensure!(
@@ -80,25 +67,13 @@ impl Client {
         })
     }
 
-    pub(super) fn request(&self, pcm: &[u8], language: &str, english: bool) -> Result<String> {
+    pub(super) fn request(&self, pcm: &[u8], language: &str) -> Result<String> {
         let language = language.split(['-', '_']).next().unwrap_or_default();
-        let hint = !english
-            && language.len() == 2
-            && language.bytes().all(|byte| byte.is_ascii_lowercase());
-        let route = if english {
-            "translations"
-        } else {
-            "transcriptions"
-        };
+        let hint = language.len() == 2 && language.bytes().all(|byte| byte.is_ascii_lowercase());
         let mut url = self.base.clone();
-        url.set_path(&format!("/openai/v1/audio/{route}"));
+        url.set_path("/openai/v1/audio/transcriptions");
         let boundary = uuid::Uuid::new_v4().simple().to_string();
-        let body = multipart(
-            pcm,
-            &boundary,
-            if english { MODEL } else { &self.model },
-            hint.then_some(language),
-        );
+        let body = multipart(pcm, &boundary, &self.model, hint.then_some(language));
         let response = self
             .agent
             .post(url.as_str())
@@ -111,7 +86,7 @@ impl Client {
             .map_err(|_| anyhow!("Groq audio request failed"))?;
         ensure!(
             response.status().is_success(),
-            "Groq {route} failed (HTTP {})",
+            "Groq transcription failed (HTTP {})",
             response.status().as_u16()
         );
         #[derive(Deserialize)]

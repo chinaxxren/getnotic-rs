@@ -1,31 +1,30 @@
 import Foundation
 
 // The bridge also builds on toolchains that predate the macOS 26 SDK.
-typealias LanguageReply = @convention(c) (UnsafeMutableRawPointer?, Int32, UnsafePointer<CChar>?) -> Void
+typealias AssetReply = @convention(c) (UnsafeMutableRawPointer?, Int32, UnsafePointer<CChar>?) -> Void
 typealias SpeechReply = @convention(c) (UnsafeMutableRawPointer?, Int32, Double, Double, UnsafePointer<CChar>?) -> Void
 
-@_cdecl("getnotic_apple_language_available")
-func appleLanguageAvailable(_ speech: Bool) -> Bool {
-    #if compiler(>=6.2) && canImport(Translation)
+@_cdecl("getnotic_apple_speech_available")
+func appleSpeechAvailable() -> Bool {
+    #if compiler(>=6.2) && canImport(Speech)
     if #available(macOS 26, *) {
-        return !speech || SpeechTranscriber.isAvailable
+        return SpeechTranscriber.isAvailable
     }
     #endif
     return false
 }
 
-@_cdecl("getnotic_apple_language_asset")
-func appleLanguageAsset(
-    _ source: UnsafePointer<CChar>, _ target: UnsafePointer<CChar>?, _ download: Bool,
-    _ context: UnsafeMutableRawPointer?, _ reply: LanguageReply
+@_cdecl("getnotic_apple_speech_asset")
+func appleSpeechAsset(
+    _ language: UnsafePointer<CChar>, _ download: Bool,
+    _ context: UnsafeMutableRawPointer?, _ reply: AssetReply
 ) {
-    #if compiler(>=6.2) && canImport(Translation)
+    #if compiler(>=6.2) && canImport(Speech)
     if #available(macOS 26, *) {
-        let source = String(cString: source)
-        let target = target.map { String(cString: $0) }
+        let language = String(cString: language)
         Task.detached {
             do {
-                let ready = try await languageAsset(source, target, download)
+                let ready = try await speechAsset(language, download)
                 reply(context, ready ? 1 : 0, nil)
             } catch {
                 error.localizedDescription.withCString { reply(context, -1, $0) }
@@ -37,57 +36,12 @@ func appleLanguageAsset(
     reply(context, -1, nil)
 }
 
-@_cdecl("getnotic_apple_translate")
-func appleTranslate(
-    _ handle: UnsafeMutableRawPointer, _ text: UnsafePointer<CChar>,
-    _ context: UnsafeMutableRawPointer?, _ reply: LanguageReply
-) {
-    #if compiler(>=6.2) && canImport(Translation)
-    if #available(macOS 26, *) {
-        let translator = Unmanaged<TranslationSession>.fromOpaque(handle).takeUnretainedValue()
-        let text = String(cString: text)
-        Task.detached {
-            do {
-                let result = try await translator.translate(text)
-                result.targetText.withCString { reply(context, 1, $0) }
-            } catch {
-                error.localizedDescription.withCString { reply(context, -1, $0) }
-            }
-        }
-        return
-    }
-    #endif
-    reply(context, -1, nil)
-}
-
-@_cdecl("getnotic_apple_translator_create")
-func appleTranslatorCreate(_ source: UnsafePointer<CChar>, _ target: UnsafePointer<CChar>) -> UnsafeMutableRawPointer? {
-    #if compiler(>=6.2) && canImport(Translation)
-    if #available(macOS 26, *) {
-        return Unmanaged.passRetained(TranslationSession(
-            installedSource: translationLanguage(String(cString: source)),
-            target: translationLanguage(String(cString: target))
-        )).toOpaque()
-    }
-    #endif
-    return nil
-}
-
-@_cdecl("getnotic_apple_translator_drop")
-func appleTranslatorDrop(_ handle: UnsafeMutableRawPointer) {
-    #if compiler(>=6.2) && canImport(Translation)
-    if #available(macOS 26, *) {
-        Unmanaged<TranslationSession>.fromOpaque(handle).release()
-    }
-    #endif
-}
-
 @_cdecl("getnotic_apple_speech_create")
 func appleSpeechCreate(
     _ language: UnsafePointer<CChar>, _ terms: UnsafePointer<CChar>,
     _ context: UnsafeMutableRawPointer?, _ reply: SpeechReply
 ) -> UnsafeMutableRawPointer? {
-    #if compiler(>=6.2) && canImport(Translation)
+    #if compiler(>=6.2) && canImport(Speech)
     if #available(macOS 26, *), SpeechTranscriber.isAvailable {
         return Unmanaged.passRetained(AppleSpeech(
             language: String(cString: language), terms: String(cString: terms), context: context, reply: reply
@@ -99,7 +53,7 @@ func appleSpeechCreate(
 
 @_cdecl("getnotic_apple_speech_feed")
 func appleSpeechFeed(_ handle: UnsafeMutableRawPointer, _ samples: UnsafePointer<Float>, _ count: Int) -> Bool {
-    #if compiler(>=6.2) && canImport(Translation)
+    #if compiler(>=6.2) && canImport(Speech)
     if #available(macOS 26, *) {
         return Unmanaged<AppleSpeech>.fromOpaque(handle).takeUnretainedValue().feed(samples, count)
     }
@@ -109,7 +63,7 @@ func appleSpeechFeed(_ handle: UnsafeMutableRawPointer, _ samples: UnsafePointer
 
 @_cdecl("getnotic_apple_speech_finish")
 func appleSpeechFinish(_ handle: UnsafeMutableRawPointer) {
-    #if compiler(>=6.2) && canImport(Translation)
+    #if compiler(>=6.2) && canImport(Speech)
     if #available(macOS 26, *) {
         Unmanaged<AppleSpeech>.fromOpaque(handle).takeUnretainedValue().input.finish()
     }
@@ -118,7 +72,7 @@ func appleSpeechFinish(_ handle: UnsafeMutableRawPointer) {
 
 @_cdecl("getnotic_apple_speech_drop")
 func appleSpeechDrop(_ handle: UnsafeMutableRawPointer) {
-    #if compiler(>=6.2) && canImport(Translation)
+    #if compiler(>=6.2) && canImport(Speech)
     if #available(macOS 26, *) {
         let speech = Unmanaged<AppleSpeech>.fromOpaque(handle).takeRetainedValue()
         speech.task.cancel()
@@ -127,12 +81,9 @@ func appleSpeechDrop(_ handle: UnsafeMutableRawPointer) {
     #endif
 }
 
-#if compiler(>=6.2) && canImport(Translation)
-import AppKit
+#if compiler(>=6.2) && canImport(Speech)
 import AVFoundation
 import Speech
-import SwiftUI
-import Translation
 
 private struct AssetError: LocalizedError {
     let errorDescription: String?
@@ -154,76 +105,14 @@ private func speechInstalled(_ module: SpeechTranscriber) async -> Bool {
     return module.selectedLocales.allSatisfy { installed.contains($0) }
 }
 
-private func translationLanguage(_ code: String) -> Locale.Language {
-    Locale.Language(identifier: code == "zh" ? "zh-Hans" : code)
-}
-
 @available(macOS 26, *)
-private func languageAsset(_ source: String, _ target: String?, _ download: Bool) async throws -> Bool {
-    if let target {
-        let from = translationLanguage(source)
-        let to = translationLanguage(target)
-        switch await LanguageAvailability().status(from: from, to: to) {
-        case .installed: return true
-        case .supported:
-            guard download else { return false }
-            try await TranslationDownload.prepare(from, to)
-            return await LanguageAvailability().status(from: from, to: to) == .installed
-        default: throw AssetError("Apple Translation does not support this language pair.")
-        }
-    }
-    let module = try await speechModule(source)
+private func speechAsset(_ language: String, _ download: Bool) async throws -> Bool {
+    let module = try await speechModule(language)
     if await speechInstalled(module) { return true }
     if download, let request = try await AssetInventory.assetInstallationRequest(supporting: [module]) {
         try await request.downloadAndInstall()
     }
     return await speechInstalled(module)
-}
-
-@available(macOS 26, *)
-@MainActor
-private final class TranslationDownload: NSObject, NSWindowDelegate {
-    private static var active: TranslationDownload?
-    private var completion: CheckedContinuation<Void, Error>?
-    private let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 320, height: 96),
-                                 styleMask: [.titled, .closable], backing: .buffered, defer: false)
-
-    static func prepare(_ source: Locale.Language, _ target: Locale.Language) async throws {
-        guard active == nil else { throw AssetError("A language download is already open.") }
-        try await withCheckedThrowingContinuation { completion in
-            let download = TranslationDownload()
-            active = download
-            download.completion = completion
-            download.window.isReleasedWhenClosed = false
-            download.window.title = "Apple Translation"
-            download.window.delegate = download
-            download.window.contentViewController = NSHostingController(rootView:
-                ProgressView().frame(width: 320, height: 96).translationTask(source: source, target: target) { session in
-                    do {
-                        try await session.prepareTranslation()
-                        download.finish(.success(()))
-                    } catch {
-                        download.finish(.failure(error))
-                    }
-                }
-            )
-            download.window.center()
-            download.window.makeKeyAndOrderFront(nil)
-        }
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        finish(.failure(CancellationError()), close: false)
-    }
-
-    private func finish(_ result: Result<Void, Error>, close: Bool = true) {
-        guard let completion else { return }
-        self.completion = nil
-        Self.active = nil
-        if close { window.close() }
-        window.contentViewController = nil
-        completion.resume(with: result)
-    }
 }
 
 @available(macOS 26, *)

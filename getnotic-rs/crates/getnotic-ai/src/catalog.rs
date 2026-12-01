@@ -14,8 +14,6 @@ use crate::download::{self, DownloadSpec};
 pub enum ModelKind {
     /// Chat/completion models for Think.
     Text,
-    /// Dedicated machine translation; not offered for summaries.
-    Translation,
     /// The embedder for "Search by meaning".
     Embedding,
 }
@@ -69,7 +67,6 @@ impl ModelEntry {
 
 pub const COMPACT_FALLBACK_ID: &str = "qwen3.5-0.8b";
 pub const DEFAULT_THINK_ID: &str = "qwen3.5-4b";
-pub const DEFAULT_TRANSLATION_ID: &str = "hy-mt2-1.8b-q4";
 pub const RECOMMENDED_SUMMARIZATION_ID: &str = "qwen3.6-35b-a3b";
 pub const EMBEDDING_ID: &str = "embeddinggemma-2-q8";
 /// Alias the engine uses.
@@ -110,25 +107,7 @@ const fn text(
     }
 }
 
-static CATALOG: [ModelEntry; 15] = [
-    ModelEntry {
-        kind: ModelKind::Translation,
-        license: Some("Apache-2.0"),
-        no_reasoning_control: true,
-        request_overrides: &[("top_p", 0.6), ("top_k", 20.0), ("repeat_penalty", 1.05)],
-        ..text(
-            DEFAULT_TRANSLATION_ID,
-            "Hy-MT2 1.8B",
-            "tencent/Hy-MT2-1.8B-GGUF",
-            "a0c709d9fac510f2c807aa3af52872340dc37a4a",
-            "Hy-MT2-1.8B-Q4_K_M.gguf",
-            "Q4_K_M",
-            1_133_080_448,
-            "dc5f44fcf1fa496ee7ad725982c0c8c553a4de00259b53af84c4b89fb0c06699",
-            "Dedicated multilingual translation model.",
-            false,
-        )
-    },
+static CATALOG: [ModelEntry; 14] = [
     text(
         COMPACT_FALLBACK_ID,
         "Qwen3.5 0.8B",
@@ -339,10 +318,6 @@ pub fn think_entries() -> impl Iterator<Item = &'static ModelEntry> {
         .filter(|e| e.kind == ModelKind::Text && e.think)
 }
 
-pub fn translation_entries() -> impl Iterator<Item = &'static ModelEntry> {
-    CATALOG.iter().filter(|e| e.kind == ModelKind::Translation)
-}
-
 /// The pinned download of `entry` into `<root>/models/`.
 pub fn download_spec(paths: &LibraryPaths, entry: &ModelEntry) -> DownloadSpec {
     entry.download_spec(paths)
@@ -548,15 +523,6 @@ mod tests {
 
     #[test]
     fn presets_and_pickers_follow_macos() {
-        let translator = entry(DEFAULT_TRANSLATION_ID).unwrap();
-        assert_eq!(
-            getnotic_core::Settings::default().translation_model_id,
-            translator.id
-        );
-        assert_eq!(translator.size_bytes, 1_133_080_448);
-        assert_eq!(translator.license, Some("Apache-2.0"));
-        assert!(!think_entries().any(|entry| entry.id == translator.id));
-        assert!(translation_entries().all(|entry| !entry.think));
         assert_eq!(entry("qwen3.5-4b").unwrap().size_bytes, 2_740_937_888);
         assert_eq!(
             embedding_entry().url(),

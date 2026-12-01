@@ -14,7 +14,6 @@ use anyhow::{Result, bail, ensure};
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use getnotic_core::model::{
     AttributionSource, ChunkMetadata, LocalTranslation, PendingTranslation, Segment,
-    TurnTranslation,
 };
 use getnotic_core::{Meeting, Settings, Transcript};
 use getnotic_speech::{RawSegment, StreamingUpdate};
@@ -34,10 +33,7 @@ const POLL: Duration = Duration::from_millis(20);
 type Recognize = Box<dyn FnMut(&[f32]) -> Result<Vec<RawSegment>> + Send>;
 type PrepareRecognition = Box<dyn FnOnce() -> Result<Recognizer> + Send>;
 enum Recognizer {
-    Groq {
-        client: crate::groq::Client,
-        english: bool,
-    },
+    Groq(crate::groq::Client),
     Deepgram {
         base: String,
         model: String,
@@ -165,12 +161,7 @@ impl LocalServer {
             let key = crate::secrets::live_provider_key(*provider, base_url).ok_or_else(|| {
                 anyhow::anyhow!("Enter your live transcription API key in Settings → Models")
             })?;
-            let english = crate::groq::translates_live(settings);
-            let options = if english {
-                None
-            } else {
-                local_translation::options(settings)
-            };
+            let options = local_translation::options(settings);
             let translate = options.as_ref().map(|options| {
                 local_translation::prepare(shared.clone(), settings.clone(), options)
             });
@@ -194,10 +185,11 @@ impl LocalServer {
             return Self::start_prepared(
                 Box::new(move || {
                     if groq {
-                        return Ok(Recognizer::Groq {
-                            client: crate::groq::Client::new(&base, &speech_model, key)?,
-                            english,
-                        });
+                        return Ok(Recognizer::Groq(crate::groq::Client::new(
+                            &base,
+                            &speech_model,
+                            key,
+                        )?));
                     }
                     Ok(Recognizer::Deepgram {
                         base,
@@ -883,7 +875,7 @@ fn process(
     let mut recognize = prepare()?;
     let provider = match recognize {
         Recognizer::Deepgram { .. } => "deepgram",
-        Recognizer::Groq { .. } => "groq",
+        Recognizer::Groq(_) => "groq",
         _ => "local",
     };
     let mut samples = Vec::new();
@@ -927,9 +919,8 @@ fn process(
         let mut updates = Vec::new();
         let mut remote_updates = Vec::new();
         let mut exchange = Ok(());
-        let mut groq_clip = None;
         match &mut recognize {
-            Recognizer::Groq { client, .. } => {
+            Recognizer::Groq(client) => {
                 groq_buffer.extend(bytes);
                 // shortcut: fixed clips can split words; use pause-aware cuts if this affects accuracy.
                 if !groq_buffer.is_empty()
@@ -940,7 +931,7 @@ fn process(
                     frames += clip.len() / 2;
                     if clip.iter().any(|byte| *byte != 0) && !cancel.load(Ordering::Relaxed) {
                         let started = Instant::now();
-                        let text = client.request(&clip, language, false)?;
+                        let text = client.request(&clip, language)?;
                         metrics.lock().decoded(started.elapsed());
                         updates.push(StreamingUpdate {
                             segment: RawSegment {
@@ -950,7 +941,6 @@ fn process(
                             },
                             is_final: true,
                         });
-                        groq_clip = Some(clip);
                     }
                 }
             }
@@ -1055,42 +1045,6 @@ fn process(
             publish(
                 output, &journal, &metrics, event, &segment, is_final, &cancel,
             )?;
-            if let (
-                Recognizer::Groq {
-                    client,
-                    english: true,
-                },
-                Some(clip),
-            ) = (&recognize, groq_clip.take())
-                && !cancel.load(Ordering::Relaxed)
-            {
-                let task = PendingTranslation {
-                    id,
-                    start: segment.start,
-                    end: segment.end,
-                    speaker,
-                    text: segment.text,
-                };
-                match client.request(&clip, language, true) {
-                    Ok(text) if !text.trim().is_empty() && !cancel.load(Ordering::Relaxed) => {
-                        journal.update(|transcript| {
-                            transcript.translations.push(TurnTranslation {
-                                start: task.start,
-                                speaker: task.speaker.clone(),
-                                text: text.clone(),
-                                language: "en".into(),
-                            })
-                        })?;
-                        emit_translation(output, &task, &text, "en", &cancel)?;
-                    }
-                    Err(error) => emit(
-                        output,
-                        json!({"type":"error", "error":error.to_string(), "data":{"recoverable":true}}),
-                        &cancel,
-                    )?,
-                    _ => {}
-                }
-            }
             if is_final {
                 sequence += 1;
                 if let Some((wake, _)) = &translation {
@@ -1302,56 +1256,57 @@ mod tests {
     }
 
     #[test]
-    fn groq_clips_use_the_shared_websocket_for_original_and_translation() {
+    fn groq_clips_use_the_shared_websocket_with_local_translation() {
         use std::io::{BufRead, BufReader};
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let fixture = std::thread::spawn(move || {
-            for (route, text) in [("transcriptions", "Hola"), ("translations", "Hello")] {
-                let (stream, _) = listener.accept().unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(3)))
-                    .unwrap();
-                let mut reader = BufReader::new(stream);
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                assert!(line.starts_with(&format!("POST /openai/v1/audio/{route} ")));
-                let mut length = 0;
-                let mut authorized = false;
-                loop {
-                    line.clear();
-                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
-                    if line == "\r\n" {
-                        break;
-                    }
-                    let lower = line.trim().to_ascii_lowercase();
-                    if let Some(value) = lower.strip_prefix("content-length:") {
-                        length = value.trim().parse().unwrap();
-                    }
-                    authorized |= lower == "authorization: bearer fixture-key";
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.starts_with("POST /openai/v1/audio/transcriptions "));
+            let mut length = 0;
+            let mut authorized = false;
+            loop {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" {
+                    break;
                 }
-                assert!(authorized);
-                let mut body = vec![0; length];
-                reader.read_exact(&mut body).unwrap();
-                assert!(body.windows(4).any(|bytes| bytes == b"RIFF"));
-                assert_eq!(
-                    body.windows(15).any(|bytes| bytes == b"name=\"language\""),
-                    route == "transcriptions"
-                );
-                let reply = json!({"text": text}).to_string();
-                write!(reader.get_mut(), "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+                let lower = line.trim().to_ascii_lowercase();
+                if let Some(value) = lower.strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                authorized |= lower == "authorization: bearer fixture-key";
             }
+            assert!(authorized);
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            assert!(body.windows(4).any(|bytes| bytes == b"RIFF"));
+            assert!(body.windows(15).any(|bytes| bytes == b"name=\"language\""));
+            let reply = json!({"text": "Hola"}).to_string();
+            write!(reader.get_mut(), "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
         });
-        let journal = Arc::new(Journal::new("whisper-large-v3", None, None));
+        let options = local_translation::options(&Settings {
+            live_translation: true,
+            live_source_language: "es".into(),
+            live_target_language: "en".into(),
+            ..Default::default()
+        });
+        let journal = Arc::new(Journal::new("whisper-large-v3", options, None));
         let server = LocalServer::start_prepared(
-            Box::new(move || {
-                Ok(Recognizer::Groq {
-                    client: crate::groq::Client::fixture(address),
-                    english: true,
-                })
-            }),
-            None,
+            Box::new(move || Ok(Recognizer::Groq(crate::groq::Client::fixture(address)))),
+            Some(Box::new(|_| {
+                Ok(Box::new(|source| {
+                    assert_eq!(source, "Hola");
+                    Ok("Hello".into())
+                }))
+            })),
             "whisper-large-v3".into(),
             "es".into(),
             "en".into(),
@@ -1532,12 +1487,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires GETNOTIC_MT_TEST_ROOT with the pinned translation model; prepares runtime; synthetic ASR, real translation"]
-    fn installed_hy_mt_translates_both_directions_over_the_shared_socket() {
-        installed_translation_over_the_shared_socket(getnotic_ai::catalog::DEFAULT_TRANSLATION_ID);
-    }
-
-    fn installed_translation_over_the_shared_socket(model_id: &str) {
+    #[ignore = "requires an isolated GETNOTIC_MT_TEST_ROOT with Qwen3.5 4B and llama.cpp installed; synthetic ASR"]
+    fn installed_text_model_translates_both_directions_over_the_shared_socket() {
         let _ = env_logger::builder().is_test(true).try_init();
         let root = std::env::var("GETNOTIC_MT_TEST_ROOT").unwrap();
         let library =
@@ -1546,14 +1497,11 @@ mod tests {
             model_source: getnotic_core::settings::ModelSource::Local,
             summarizer_backend: getnotic_core::settings::SummarizerBackend::OpenAICompatible,
             openai_base_url: "https://must-not-be-contacted.invalid/v1".into(),
-            translation_model_id: model_id.into(),
             live_translation: true,
             ..Default::default()
         };
         let runtime = getnotic_ai::RuntimeManager::new(library.paths().clone(), &settings);
-        runtime
-            .ensure_runtime(&settings, &AtomicBool::new(false), &mut |_, _| {})
-            .unwrap();
+        assert!(runtime.usable_backend().is_some());
         let shared = Arc::new(Shared {
             library,
             settings: parking_lot::RwLock::new(settings.clone()),
@@ -1608,14 +1556,18 @@ mod tests {
                 .send((vec![0.1; RATE * 12], RATE as u32))
                 .unwrap();
             let deadline = started + Duration::from_secs(180);
-            let mut original_id = None;
+            let mut original_ids = std::collections::HashSet::new();
             let translated = loop {
                 match rx
                     .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
                     .unwrap()
                 {
                     RealtimeEvent::Final(t) if t.translation_status == "translation" => break t,
-                    RealtimeEvent::Final(t) => original_id = Some(t.utterance_id),
+                    RealtimeEvent::Final(t) => {
+                        if let Some(id) = t.utterance_id {
+                            original_ids.insert(id);
+                        }
+                    }
                     RealtimeEvent::Error(message) | RealtimeEvent::Warning(message) => {
                         panic!("{message}")
                     }
@@ -1623,28 +1575,26 @@ mod tests {
                 }
             };
             eprintln!(
-                "{model_id} {source}→{target}: {} ({:.2}s including model startup)",
+                "{source}→{target}: {} ({:.2}s including model startup)",
                 translated.text,
                 started.elapsed().as_secs_f64()
             );
-            assert_eq!(Some(translated.utterance_id), original_id);
+            assert!(
+                translated
+                    .utterance_id
+                    .as_ref()
+                    .is_some_and(|id| original_ids.contains(id)),
+                "translation must refer to a previously committed utterance"
+            );
             assert_eq!(translated.language, target);
             assert!(!translated.text.trim().is_empty());
             assert_ne!(translated.text, text);
-            assert!(!translated.text.contains("hy_place"));
             if target == "en" {
                 assert!(translated.text.to_lowercase().contains("report"));
             } else {
                 assert!(translated.text.contains("会议"));
             }
-            assert_eq!(
-                runtime
-                    .server(getnotic_ai::Role::Translation)
-                    .status()
-                    .running,
-                true
-            );
-            assert!(!runtime.server(getnotic_ai::Role::Main).status().running);
+            assert!(runtime.server(getnotic_ai::Role::Main).status().running);
             assert!(client.stop().unwrap());
         }
         runtime.shutdown();
@@ -1802,7 +1752,7 @@ mod tests {
         assert_eq!(
             translate.err().unwrap().to_string(),
             getnotic_i18n::tr(
-                "Download the selected model in Settings → Models → Translation model."
+                "Install the selected built-in text model in Settings → Models for local translation."
             )
         );
     }

@@ -453,7 +453,7 @@ pub(super) fn stage_label(stage: &ProcessingStage) -> String {
                     &[("models", models)],
                 ),
                 getnotic_engine::ModelWaitKind::Translation => getnotic_i18n::format(
-                    "Translation model required: {models}. The transcript is saved. Download it to finish translation and continue processing.",
+                    "Local text model or runtime required: {models}. The transcript is saved. Download the resources to continue translation.",
                     &[("models", models)],
                 ),
             }

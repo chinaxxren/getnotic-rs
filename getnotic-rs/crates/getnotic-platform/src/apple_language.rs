@@ -1,6 +1,6 @@
 //! The Swift bridge owns Apple framework objects; this module owns their Rust channels.
 use std::ffi::{CStr, CString, c_char, c_void};
-use std::ptr::{self, NonNull};
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -11,25 +11,13 @@ type Reply = extern "C" fn(*mut c_void, i32, *const c_char);
 type SpeechReply = extern "C" fn(*mut c_void, i32, f64, f64, *const c_char);
 
 unsafe extern "C" {
-    fn getnotic_apple_language_available(speech: bool) -> bool;
-    fn getnotic_apple_language_asset(
-        source: *const c_char,
-        target: *const c_char,
+    fn getnotic_apple_speech_available() -> bool;
+    fn getnotic_apple_speech_asset(
+        language: *const c_char,
         download: bool,
         context: *mut c_void,
         reply: Reply,
     );
-    fn getnotic_apple_translator_create(
-        source: *const c_char,
-        target: *const c_char,
-    ) -> *mut c_void;
-    fn getnotic_apple_translate(
-        handle: *mut c_void,
-        text: *const c_char,
-        context: *mut c_void,
-        reply: Reply,
-    );
-    fn getnotic_apple_translator_drop(handle: *mut c_void);
     fn getnotic_apple_speech_create(
         language: *const c_char,
         terms: *const c_char,
@@ -41,8 +29,8 @@ unsafe extern "C" {
     fn getnotic_apple_speech_drop(handle: *mut c_void);
 }
 
-pub fn available(speech: bool) -> bool {
-    unsafe { getnotic_apple_language_available(speech) }
+pub fn available() -> bool {
+    unsafe { getnotic_apple_speech_available() }
 }
 
 fn copy_string(text: *const c_char) -> String {
@@ -55,11 +43,9 @@ fn copy_string(text: *const c_char) -> String {
         .into_owned()
 }
 
-type Response = Result<(bool, String)>;
-
 extern "C" fn reply(context: *mut c_void, status: i32, text: *const c_char) {
     // The Swift operation calls this exactly once, even if the receiver timed out.
-    let sender = unsafe { Box::from_raw(context.cast::<Sender<Response>>()) };
+    let sender = unsafe { Box::from_raw(context.cast::<Sender<Result<bool>>>()) };
     let text = copy_string(text);
     let _ = sender.send(if status < 0 {
         Err(anyhow!(
@@ -71,94 +57,24 @@ extern "C" fn reply(context: *mut c_void, status: i32, text: *const c_char) {
             }
         ))
     } else {
-        Ok((status == 1, text))
+        Ok(status == 1)
     });
 }
 
-fn request(
-    timeout: Duration,
-    cancel: Option<&AtomicBool>,
-    start: impl FnOnce(*mut c_void),
-) -> Response {
-    let (send, receive) = bounded::<Response>(1);
-    start(Box::into_raw(Box::new(send)).cast());
-    let deadline = Instant::now() + timeout;
-    loop {
-        ensure!(
-            !cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)),
-            "Apple operation cancelled"
-        );
-        let left = deadline.saturating_duration_since(Instant::now());
-        ensure!(!left.is_zero(), "Apple language operation timed out");
-        match receive.recv_timeout(left.min(Duration::from_millis(50))) {
-            Ok(result) => return result,
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => {
-                bail!("Apple language operation ended unexpectedly")
-            }
-        }
-    }
-}
-
-pub fn asset(source: &str, target: Option<&str>, download: bool) -> Result<bool> {
+pub fn asset(language: &str, download: bool) -> Result<bool> {
+    ensure!(available(), "Apple Speech is unavailable on this Mac.");
     ensure!(
-        available(target.is_none()),
-        "Apple language tools are unavailable on this Mac."
-    );
-    ensure!(
-        !matches!(source, "" | "auto"),
+        !matches!(language, "" | "auto"),
         "Select the spoken language for the Apple model."
     );
-    let source = CString::new(source)?;
-    let target = target.map(CString::new).transpose()?;
+    let language = CString::new(language)?;
     let timeout = Duration::from_secs(if download { 1800 } else { 3 });
-    request(timeout, None, |context| unsafe {
-        getnotic_apple_language_asset(
-            source.as_ptr(),
-            target.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
-            download,
-            context,
-            reply,
-        );
-    })
-    .map(|(ready, _)| ready)
-}
-
-pub struct Translator(NonNull<c_void>);
-
-// The opaque retained object is used by one Rust translation worker at a time.
-unsafe impl Send for Translator {}
-
-impl Translator {
-    pub fn new(source: &str, target: &str) -> Result<Self> {
-        ensure!(
-            asset(source, Some(target), false)?,
-            "Download the Apple Translation languages in Settings → Models first."
-        );
-        let source = CString::new(source)?;
-        let target = CString::new(target)?;
-        NonNull::new(unsafe { getnotic_apple_translator_create(source.as_ptr(), target.as_ptr()) })
-            .map(Self)
-            .ok_or_else(|| anyhow!("Apple Translation is unavailable"))
-    }
-
-    pub fn translate(&mut self, text: &str, cancel: &AtomicBool) -> Result<String> {
-        let text = CString::new(text)?;
-        let (_, result) = request(Duration::from_secs(60), Some(cancel), |context| unsafe {
-            getnotic_apple_translate(self.0.as_ptr(), text.as_ptr(), context, reply);
-        })?;
-        ensure!(
-            !result.trim().is_empty(),
-            "Apple Translation returned no text"
-        );
-        Ok(result)
-    }
-}
-
-impl Drop for Translator {
-    fn drop(&mut self) {
-        unsafe { getnotic_apple_translator_drop(self.0.as_ptr()) }
-    }
+    let (send, receive) = bounded::<Result<bool>>(1);
+    let context = Box::into_raw(Box::new(send)).cast();
+    unsafe { getnotic_apple_speech_asset(language.as_ptr(), download, context, reply) };
+    receive
+        .recv_timeout(timeout)
+        .map_err(|_| anyhow!("Apple Speech language asset request timed out"))?
 }
 
 pub struct SpeechUpdate {

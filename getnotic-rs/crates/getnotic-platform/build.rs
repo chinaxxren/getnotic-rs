@@ -56,6 +56,4 @@ fn main() {
     ] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
-    // Translation was introduced after the app's deployment target.
-    println!("cargo:rustc-link-lib=framework:+verbatim=Translation");
 }

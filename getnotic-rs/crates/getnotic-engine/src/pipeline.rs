@@ -617,16 +617,12 @@ impl Inner {
                 );
             }
         }
-        if let Some(options) = library
+        if library
             .transcript(&meeting)?
             .and_then(|t| t.local_translation)
-            .filter(|o| !o.pending.is_empty())
+            .is_some_and(|options| !options.pending.is_empty())
         {
-            let requirements = crate::models::translation_model_requirements(
-                &settings.translation_model_id,
-                &options.source_language,
-                &options.target_language,
-            );
+            let requirements = crate::models::local_text_requirements(&settings);
             if !self.models.ensure(&requirements, job.user_initiated)? {
                 return Ok(Outcome::WaitingForModels {
                     kind: ModelWaitKind::Translation,
@@ -639,13 +635,14 @@ impl Inner {
             self.yield_to_capture();
             self.stage(
                 &meeting,
-                Stage::PreparingModel("translation model".into()),
+                Stage::PreparingModel(settings.built_in_model_id.clone()),
                 "Completing local translations",
                 None,
             );
             crate::local_translation::finish_pending(
                 self.shared.clone(),
                 &meeting,
+                settings,
                 self.stop.clone(),
             )?;
             library.reindex_meeting(&meeting)?;
@@ -781,12 +778,14 @@ mod tests {
         assert!(mic.exists() && system.exists());
     }
 
-    #[test]
-    fn downloaded_note_resumes_without_model_downloads_and_prepares_legacy_translation() {
+    fn downloaded_note_fixture(
+        root: &std::path::Path,
+        settings: getnotic_core::Settings,
+    ) -> (super::Pipeline, getnotic_core::Meeting) {
         use super::*;
-        use getnotic_core::{Library, LibraryPaths, Settings};
-        let dir = tempfile::tempdir().unwrap();
-        let library = Library::open(LibraryPaths::new(dir.path())).unwrap();
+        use getnotic_core::{Library, LibraryPaths};
+
+        let library = Library::open(LibraryPaths::new(root)).unwrap();
         let mut meeting = library
             .create_meeting(
                 "subtitle note",
@@ -804,7 +803,7 @@ mod tests {
                         start: 1.0,
                         end: 2.0,
                         speaker: "unknown".into(),
-                        text: "hello".into(),
+                        text: "The meeting starts at nine tomorrow morning.".into(),
                         confidence: None,
                         timing_precision: None,
                         attribution: None,
@@ -813,18 +812,6 @@ mod tests {
                 },
             )
             .unwrap();
-        library.enqueue_job(meeting.id, false, true, false).unwrap();
-        library.mark_job_started(meeting.id).unwrap();
-        // A missing model must not delete an existing summary.
-        library.save_summary(&meeting, "existing summary").unwrap();
-        let settings = Settings {
-            live_translation: true,
-            live_target_language: "zh".into(),
-            transcription_language: "en".into(),
-            summarizer_backend: getnotic_core::settings::SummarizerBackend::OpenAICompatible,
-            openai_base_url: "https://must-not-be-contacted.invalid/v1".into(),
-            ..Default::default()
-        };
         let runtime = getnotic_ai::runtime::RuntimeManager::new(library.paths().clone(), &settings);
         let shared = Arc::new(Shared {
             library,
@@ -846,6 +833,38 @@ mod tests {
                 stop: Arc::new(false.into()),
             }),
         };
+        (pipeline, meeting)
+    }
+
+    #[test]
+    fn downloaded_note_resumes_without_model_downloads_and_prepares_legacy_translation() {
+        use super::*;
+        use getnotic_core::Settings;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (pipeline, meeting) = downloaded_note_fixture(
+            dir.path(),
+            Settings {
+                live_translation: true,
+                live_target_language: "zh".into(),
+                transcription_language: "en".into(),
+                built_in_model_id: "qwen3.5-2b".into(),
+                summarizer_backend: getnotic_core::settings::SummarizerBackend::OpenAICompatible,
+                openai_base_url: "https://must-not-be-contacted.invalid/v1".into(),
+                ..Default::default()
+            },
+        );
+        let shared = &pipeline.inner.shared;
+        shared
+            .library
+            .enqueue_job(meeting.id, false, true, false)
+            .unwrap();
+        shared.library.mark_job_started(meeting.id).unwrap();
+        // A missing model must not delete an existing summary.
+        shared
+            .library
+            .save_summary(&meeting, "existing summary")
+            .unwrap();
         pipeline.resume(meeting.id);
         pipeline.resume(meeting.id);
         assert_eq!(pipeline.inner.queue.lock().len(), 1);
@@ -856,6 +875,15 @@ mod tests {
             pipeline.inner.process(&job).unwrap(),
             Outcome::WaitingForModels { .. }
         ));
+        let mut translation_only = job.clone();
+        translation_only.summarize = false;
+        let Outcome::WaitingForModels { kind, models } =
+            pipeline.inner.process(&translation_only).unwrap()
+        else {
+            panic!("download translation must wait for the selected text model");
+        };
+        assert_eq!(kind, ModelWaitKind::Translation);
+        assert_eq!(models, ["qwen3.5-2b", crate::models::RUNTIME_ID]);
         let transcript = shared.library.transcript(&meeting).unwrap().unwrap();
         assert_eq!(transcript.local_translation.unwrap().pending.len(), 1);
         assert_eq!(
@@ -865,6 +893,54 @@ mod tests {
         assert_eq!(shared.library.job(meeting.id).unwrap().unwrap().attempts, 1);
         // Waiting on a missing text model is not a lost/failed ASR job.
         assert_eq!(shared.library.pending_jobs().unwrap().len(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires an isolated GETNOTIC_DOWNLOAD_TEST_ROOT with Qwen3.5 4B and llama.cpp installed"]
+    fn downloaded_note_translates_and_saves_with_the_installed_text_model() {
+        use super::*;
+        use getnotic_core::Settings;
+
+        let root = std::env::var_os("GETNOTIC_DOWNLOAD_TEST_ROOT").unwrap();
+        let settings = Settings {
+            auto_summarize: false,
+            live_translation: false,
+            transcription_language: "en".into(),
+            summarizer_backend: getnotic_core::settings::SummarizerBackend::OpenAICompatible,
+            openai_base_url: "https://must-not-be-contacted.invalid/v1".into(),
+            ..Default::default()
+        };
+        let (pipeline, meeting) =
+            downloaded_note_fixture(std::path::Path::new(&root), settings.clone());
+        let library = &pipeline.inner.shared.library;
+        assert!(
+            crate::link_download::prepare_translation(
+                library,
+                &meeting,
+                &settings,
+                Some("zh-Hans")
+            )
+            .unwrap()
+        );
+        pipeline.enqueue(meeting.id, false, false, false);
+        let job = pipeline.inner.queue.lock().pop_front().unwrap();
+        match pipeline.inner.process(&job).unwrap() {
+            Outcome::Done => {}
+            Outcome::WaitingForModels { models, .. } => {
+                panic!("missing installed models: {models:?}")
+            }
+        }
+        let transcript = library.transcript(&meeting).unwrap().unwrap();
+        assert!(transcript.local_translation.unwrap().pending.is_empty());
+        assert_eq!(transcript.translations.len(), 1);
+        assert_eq!(transcript.translations[0].language, "zh-Hans");
+        let text = &transcript.translations[0].text;
+        assert!(
+            text.contains("会议") && (text.contains("九") || text.contains('9')),
+            "{text}"
+        );
+        assert!(library.summary(&meeting).unwrap().is_none());
+        pipeline.inner.shared.runtime.shutdown();
     }
 
     #[test]

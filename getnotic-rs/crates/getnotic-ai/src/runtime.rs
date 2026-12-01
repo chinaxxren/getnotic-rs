@@ -300,26 +300,18 @@ pub enum Role {
     /// Think: summaries and digests.
     Main,
     Embedder,
-    Translation,
     R2t2,
     Lfm3,
 }
 
 impl Role {
-    pub const ALL: [Role; 5] = [
-        Role::Main,
-        Role::Embedder,
-        Role::Translation,
-        Role::R2t2,
-        Role::Lfm3,
-    ];
+    pub const ALL: [Role; 4] = [Role::Main, Role::Embedder, Role::R2t2, Role::Lfm3];
 
     /// The ports the CLI and MCP clients rely on; they never move.
     pub fn release_port(self) -> u16 {
         match self {
             Role::Main => 17_872,
             Role::Embedder => 17_873,
-            Role::Translation => 17_874,
             Role::R2t2 => 17_875,
             Role::Lfm3 => 17_876,
         }
@@ -335,7 +327,6 @@ impl Role {
         match self {
             Role::Main => 32_768,
             Role::Embedder => 2_048,
-            Role::Translation => 4_096,
             // R2T2 sends a bounded rolling audio window. A 32K KV cache is
             // unnecessary for live recognition and can retain several GB of
             // memory while the session runs.
@@ -347,7 +338,7 @@ impl Role {
     pub fn idle_timeout(self) -> Duration {
         match self {
             Role::Main | Role::Embedder | Role::R2t2 => Duration::from_secs(600),
-            Role::Translation | Role::Lfm3 => Duration::from_secs(10),
+            Role::Lfm3 => Duration::from_secs(10),
         }
     }
 
@@ -355,15 +346,9 @@ impl Role {
         match self {
             Role::Main => "main",
             Role::Embedder => "embedder",
-            Role::Translation => "translation",
             Role::R2t2 => "r2t2",
             Role::Lfm3 => "lfm3",
         }
-    }
-
-    /// Whether starting this role's server may download the llama.cpp build.
-    fn downloads_runtime(self) -> bool {
-        self != Role::Translation
     }
 
     /// Role arguments, keeping only flags this build understands.
@@ -371,9 +356,6 @@ impl Role {
         let has = |flag: &str| flags.iter().any(|f| f == flag);
         let mut args: Vec<String> = Vec::new();
         match self {
-            Role::Translation => {
-                args.extend(["--parallel".into(), "1".into()]);
-            }
             Role::R2t2 => args.extend(["--parallel".into(), "1".into()]),
             Role::Lfm3 => {
                 args.extend(["--parallel".into(), "1".into(), "--temp".into(), "0".into()])
@@ -1673,7 +1655,7 @@ impl ServerInner {
     fn start(&self, model_id: &str, model_path: &Path) -> Result<Running> {
         let installer = &self.installer;
         let never = AtomicBool::new(false);
-        let allow_download = self.role.downloads_runtime() && installer.preference() != "cuda";
+        let allow_download = installer.preference() != "cuda";
         let (backend, record, binary) =
             installer.resolve(allow_download, &never, &mut |_, _| {})?;
         match self.launch(model_id, model_path, backend, &record, &binary) {
@@ -2095,7 +2077,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 struct Shared {
     installer: Arc<Installer>,
-    servers: [LlamaServer; 5],
+    servers: [LlamaServer; Role::ALL.len()],
     reaper: std::sync::Once,
 }
 
@@ -2365,15 +2347,6 @@ impl RuntimeManager {
         self.lease(Role::Main, model)
     }
 
-    /// Translation holds its own model without blocking a summary's lease.
-    pub fn text_server(&self, model: &ModelEntry) -> Result<Lease> {
-        if model.kind == catalog::ModelKind::Translation {
-            self.lease(Role::Translation, model)
-        } else {
-            self.main_server(model)
-        }
-    }
-
     /// Leases the embedder (EmbeddingGemma 2).
     pub fn embedder_server(&self) -> Result<Lease> {
         self.lease(Role::Embedder, catalog::embedding_entry())
@@ -2424,16 +2397,12 @@ mod tests {
     fn ports_and_arguments_follow_the_roles() {
         assert_eq!(Role::Main.release_port(), 17_872);
         assert_eq!(Role::Embedder.release_port(), 17_873);
-        assert_eq!(Role::Translation.release_port(), 17_874);
         assert_eq!(Role::R2t2.release_port(), 17_875);
         assert_eq!(Role::Lfm3.release_port(), 17_876);
-        assert_eq!(Role::Translation.context_tokens(), 4096);
         assert_eq!(
             Role::Lfm3.extra_args(&[]),
             ["--parallel", "1", "--temp", "0"]
         );
-        assert!(!Role::Translation.downloads_runtime());
-        assert_eq!(Role::Translation.extra_args(&[]), ["--parallel", "1"]);
         assert_eq!(
             Role::ALL
                 .map(Role::release_port)

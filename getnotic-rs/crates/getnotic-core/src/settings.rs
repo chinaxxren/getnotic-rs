@@ -131,13 +131,11 @@ pub struct Settings {
     pub apple_live_transcription: bool,
     pub r2t2_live_transcription: bool,
     pub lfm3_live_transcription: bool,
-    /// Live transcription page: translate as you speak (翻译 switch).
+    /// Enable translated subtitles during live transcription.
     pub live_translation: bool,
-    /// Live transcription language pair (🇨🇳 → 🇺🇸 is "zh" → "en").
+    /// Spoken language for live transcription.
     pub live_source_language: String,
     pub live_target_language: String,
-    /// Dedicated local translation model, independent of the summary provider.
-    pub translation_model_id: String,
     /// Settings → Models → 选择模型: where recordings are transcribed and
     /// summarized. Remembered across launches.
     pub model_source: ModelSource,
@@ -221,7 +219,6 @@ impl Default for Settings {
             live_translation: true,
             live_source_language: "zh".into(),
             live_target_language: "en".into(),
-            translation_model_id: "hy-mt2-1.8b-q4".into(),
             model_source: ModelSource::Official,
             transcription_config: TranscriptionConfig {
                 default: TranscriptionProviderConfig::Local {
@@ -338,6 +335,7 @@ impl Settings {
                         "keepRecordedAudio",
                         "multiSpeakerDiarization",
                         "microphoneIsUser",
+                        "translationModelId",
                     ]
                     .iter()
                     .any(|key| object.contains_key(*key))
@@ -350,12 +348,6 @@ impl Settings {
         };
         if settings.window_size == Some([1024, 680]) {
             settings.window_size = None;
-        }
-        // NLLB was removed from the desktop app. Reset an old selection to
-        // the current local translation model instead of showing a retired id.
-        let retired_translation = settings.translation_model_id.starts_with("nllb-");
-        if retired_translation {
-            settings.translation_model_id = Self::default().translation_model_id;
         }
         let retired = |config: &TranscriptionProviderConfig| {
             matches!(
@@ -383,7 +375,7 @@ impl Settings {
         if retired_saved {
             settings.remote_transcription_config = None;
         }
-        if (had_removed_settings || retired_translation || retired_active || retired_saved)
+        if (had_removed_settings || retired_active || retired_saved)
             && let Err(error) = settings.save(path)
         {
             log::warn!("settings.json: could not remove obsolete settings: {error}");
@@ -747,21 +739,26 @@ mod tests {
     }
 
     #[test]
-    fn translation_model_upgrade_preserves_summary_and_remote_configuration() {
-        let mut expected = Settings {
+    fn removes_legacy_translation_model_without_resetting_text_or_live_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let expected = Settings {
             built_in_model_id: "qwen3.5-2b".into(),
             summarizer_backend: SummarizerBackend::OpenAICompatible,
             openai_model: "remote-summary".into(),
+            live_translation: true,
+            live_target_language: "en".into(),
             ..Default::default()
         };
         let mut old = serde_json::to_value(&expected).unwrap();
-        old.as_object_mut().unwrap().remove("translationModelId");
-        let restored: Settings = serde_json::from_value(old).unwrap();
-        assert_eq!(restored, expected);
-        expected.translation_model_id = "future-translation-model".into();
-        let round_trip: Settings =
-            serde_json::from_slice(&serde_json::to_vec(&expected).unwrap()).unwrap();
-        assert_eq!(round_trip, expected);
+        for model in ["apple-translation", "hy-mt2-1.8b-q4", "nllb-200-600m-int8"] {
+            old["translationModelId"] = model.into();
+            std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+            assert_eq!(Settings::load(&path), expected);
+            let saved: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert!(saved.get("translationModelId").is_none());
+        }
     }
 
     #[test]
@@ -802,24 +799,6 @@ mod tests {
         ] {
             assert!(stored.get(key).is_none(), "{key}");
         }
-    }
-
-    #[test]
-    fn removed_nllb_translation_selection_falls_back_to_the_default_model() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("settings.json");
-        std::fs::write(&path, r#"{"translationModelId":"nllb-200-600m-int8"}"#).unwrap();
-        let settings = Settings::load(&path);
-        assert_eq!(
-            settings.translation_model_id,
-            Settings::default().translation_model_id
-        );
-        let saved: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        assert_eq!(
-            saved["translationModelId"],
-            Settings::default().translation_model_id
-        );
     }
 
     #[test]

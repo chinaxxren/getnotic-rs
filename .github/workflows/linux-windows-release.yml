@@ -1,8 +1,7 @@
 # Builds the Linux and Windows release archives (getnotic-rs/scripts/package.sh)
 # and the Linux .deb, .rpm and Arch packages (scripts/package-linux-distros.sh).
 #
-# Release (release.yml) calls this for a v* tag, next to the macOS job, and
-# signs and attaches what it builds once the macOS release exists. Run by
+# Release (release.yml) calls this for a v* tag, next to the macOS job. Run by
 # hand, or on a pull request that changes this pipeline, it is a dry run: it
 # builds the same archives, signs their update feeds with a throwaway key
 # through the same scripts/release-feeds.sh, checks them, and keeps
@@ -20,6 +19,10 @@ on:
         description: The release tag, e.g. v0.10.11
         required: true
         type: string
+      build_linux:
+        description: Build Linux packages alongside Windows
+        type: boolean
+        default: true
   workflow_dispatch:
     inputs:
       tag:
@@ -55,6 +58,7 @@ defaults:
 jobs:
   linux:
     name: Linux archive
+    if: github.event_name != 'push' || inputs.build_linux
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:

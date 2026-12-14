@@ -3341,7 +3341,7 @@ dependencies = [
 
 [[package]]
 name = "getnotic-ai"
-version = "0.11.6"
+version = "0.11.8"
 dependencies = [
  "aliyun-oss",
  "anyhow",
@@ -3388,7 +3388,7 @@ dependencies = [
 
 [[package]]
 name = "getnotic-app"
-version = "0.11.6"
+version = "0.11.8"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -3437,7 +3437,7 @@ dependencies = [
 
 [[package]]
 name = "getnotic-audio"
-version = "0.11.6"
+version = "0.11.8"
 dependencies = [
  "anyhow",
  "cpal",
@@ -3455,7 +3455,7 @@ dependencies = [
 
 [[package]]
 name = "getnotic-cli"
-version = "0.11.6"
+version = "0.11.8"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3472,7 +3472,7 @@ dependencies = [
 
 [[package]]
 name = "getnotic-core"
-version = "0.11.6"
+version = "0.11.8"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -3497,7 +3497,7 @@ dependencies = [
 
 [[package]]
 name = "getnotic-document-core"
-version = "0.11.6"
+version = "0.11.8"
 dependencies = [
  "anyhow",
  "dirs 7.0.0",
@@ -3516,7 +3516,7 @@ dependencies = [
 
 [[package]]
 name = "getnotic-document-editor"
-version = "0.11.6"
+version = "0.11.8"
 dependencies = [
  "anydoc",
  "anyhow",
@@ -3547,7 +3547,7 @@ dependencies = [
 
 [[package]]
 name = "getnotic-engine"
-version = "0.11.6"
+version = "0.11.8"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3581,7 +3581,7 @@ dependencies = [
 
 [[package]]
 name = "getnotic-i18n"
-version = "0.11.6"
+version = "0.11.8"
 dependencies = [
  "chrono",
  "pure-rust-locales",
@@ -3591,7 +3591,7 @@ dependencies = [
 
 [[package]]
 name = "getnotic-platform"
-version = "0.11.6"
+version = "0.11.8"
 dependencies = [
  "anyhow",
  "arboard",
@@ -3633,7 +3633,7 @@ dependencies = [
 
 [[package]]
 name = "getnotic-speech"
-version = "0.11.6"
+version = "0.11.8"
 dependencies = [
  "anyhow",
  "getnotic-audio",
@@ -3653,7 +3653,7 @@ dependencies = [
 
 [[package]]
 name = "getnotic-update"
-version = "0.11.6"
+version = "0.11.8"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

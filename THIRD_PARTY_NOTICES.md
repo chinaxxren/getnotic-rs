@@ -25,6 +25,8 @@ has its own section, [GetNotic for Linux and Windows](#getnotic-for-linux-and-wi
 | EventSource | MIT | https://github.com/mattt/EventSource |
 | yyjson | MIT | https://github.com/ibireme/yyjson |
 | llama.cpp | MIT | https://github.com/ggml-org/llama.cpp |
+| transcribe.cpp and its Rust bindings (Apple Silicon build) | MIT | https://github.com/handy-computer/transcribe.cpp/tree/v0.6.0 |
+| Cohere Transcribe 2 Nano (optional Q4_K_M GGUF) | Apache-2.0 | https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano / https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf |
 | sherpa-onnx | Apache-2.0 | https://github.com/k2-fsa/sherpa-onnx |
 | ONNX Runtime | MIT | https://github.com/microsoft/onnxruntime |
 | Sample meeting recordings (bundled; a fictional script voiced in English with the ElevenLabs Eleven v4 premade voices "Bella" and "Chris", and in German, Simplified Chinese and Serbian with Gemini 3.8 Flash TTS voices) | Generated audio used under the ElevenLabs Terms of Service and the Gemini API Terms of Service; scripts GPL-3.0 as part of GetNotic | `GetNotic/Resources/SampleMeeting/README.md` |
@@ -222,7 +224,6 @@ revision.
 | TitaNet-S, NVIDIA NeMo | recognizing voices | Apache-2.0: NVIDIA's model card puts it under the NeMo toolkit's license | https://catalog.ngc.nvidia.com/orgs/nvidia/teams/nemo/models/titanet_small |
 | ocrs text detection and recognition | screen text | CC-BY-SA-4.0 | https://huggingface.co/robertknight/ocrs |
 | Qwen3.5 0.8B, 2B and 4B; Qwen3.6 27B and 35B-A3B (GGUF by Unsloth) | Think, Autocomplete | Apache-2.0 | https://huggingface.co/Qwen |
-| LFM2.5 1.2B Instruct (GGUF by Unsloth), 2.6B and 8B-A1B, Liquid AI | Think, Autocomplete | LFM Open License v1.0 | https://huggingface.co/LiquidAI |
 | Gemma 4 E2B base (GGUF by mradermacher), E4B and 12B (GGUF by Unsloth), Google DeepMind | Think, Autocomplete | Apache-2.0 | https://ai.google.dev/gemma/docs/gemma_4_license |
 | Granite 4.1 3B, IBM | Think | Apache-2.0 | https://huggingface.co/ibm-granite/granite-4.1-3b |
 | Ministral 3 3B Instruct 2512, Mistral AI | Think | Apache-2.0 | https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512 |

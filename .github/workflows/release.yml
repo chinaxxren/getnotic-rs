@@ -13,12 +13,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  linux-windows:
+  windows:
     permissions:
       contents: read
     uses: ./.github/workflows/linux-windows-release.yml
     with:
       tag: ${{ github.ref_name }}
+      build_linux: false
     secrets: inherit
 
   macos:
@@ -151,23 +152,28 @@ jobs:
           retention-days: 7
 
   publish:
-    needs: [linux-windows, macos]
+    needs: [windows, macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v4.3.0
         with:
-          pattern: release-*
+          pattern: release-{macos-*,windows-x86_64}
           path: dist
           merge-multiple: true
 
       - name: Generate checksums
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           shopt -s nullglob
+          version="${TAG#v}"
+          for suffix in macos-arm64.zip macos-x86_64.zip windows-x86_64.zip windows-x86_64-setup.exe; do
+            test -s "dist/GetNotic-$version-$suffix"
+          done
           assets=(dist/*)
-          ((${#assets[@]} > 0)) || { echo "No release artifacts were downloaded" >&2; exit 1; }
           for asset in "${assets[@]}"; do
             [[ "$asset" == *.sha256 ]] || sha256sum "$asset"
           done > dist/checksums.txt
@@ -175,6 +181,7 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail

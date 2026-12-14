@@ -48,6 +48,7 @@ case "$(uname -s)" in
     STAGE="dist/$NAME"
     rm -rf "$STAGE" && mkdir -p "$STAGE"
     cp "$TARGET/release/getnotic.exe" "$TARGET/release/getnotic-cli.exe" "$STAGE/"
+    cp packaging/icons/getnotic.ico "$STAGE/"
     # llama.cpp's Windows builds import the Visual C++ runtime, which Windows
     # lacks until something installs the Visual C++ Redistributable. Ship the
     # build machine's copy, unmodified (Distributable Code under the Visual

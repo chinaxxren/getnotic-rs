@@ -127,10 +127,7 @@ pub struct Settings {
     // Models
     pub transcription_model: String,
     pub transcription_language: String,
-    /// Use Apple Speech for the local live socket while retaining the file transcription model.
-    pub apple_live_transcription: bool,
     pub r2t2_live_transcription: bool,
-    pub lfm3_live_transcription: bool,
     /// Enable translated subtitles during live transcription.
     pub live_translation: bool,
     /// Spoken language for live transcription.
@@ -213,9 +210,7 @@ impl Default for Settings {
 
             transcription_model: "qwen3-asr-0.6b".into(),
             transcription_language: "auto".into(),
-            apple_live_transcription: false,
             r2t2_live_transcription: false,
-            lfm3_live_transcription: false,
             live_translation: true,
             live_source_language: "zh".into(),
             live_target_language: "en".into(),

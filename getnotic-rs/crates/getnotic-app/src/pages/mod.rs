@@ -3,6 +3,7 @@
 
 pub mod ask;
 pub mod documents;
+mod folders;
 pub mod link_download;
 pub mod live_transcription;
 pub mod meetings;

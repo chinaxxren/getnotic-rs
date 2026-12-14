@@ -288,8 +288,6 @@ package.
 
 On first launch GetNotic asks you to choose Chinese or English and offers a microphone and system-audio
 check. Choose and download transcription, summary, and semantic-search models later in Settings → Models.
-In Settings → Storage, **Import model files** accepts catalog GGUF models, pinned CPU/Vulkan llama.cpp runtime archives, speech-model archives/direct files, and complete sets for multi-file speech models. Every imported file is checked against its pinned size and SHA-256 digest. For a multi-file speech model, select every catalog file together.
-
 Settings → Storage also shows the size of the app's temporary update files. **Clear update cache** removes these files while the updater is idle. The next install downloads the update again if needed.
 
 Your library lives in `~/.local/share/GetNotic` on Linux and `%LOCALAPPDATA%\GetNotic` on Windows.
@@ -341,11 +339,6 @@ multimodal projector. It uses the existing llama.cpp runtime; no Python, uv,
 or MLX environment is installed. Recording stays local. File transcription
 and recovery still use the selected offline ASR model.
 
-**LFM3-Audio-2B · llama.cpp** is another local live-transcription option on
-platforms with the llama.cpp runtime. It uses the model's realtime transcription
-WebSocket and downloads the Q4_K_M model plus its audio projector (about 1.4 GB).
-The selected source language is sent to the local runtime; audio is not uploaded.
-
 When the local batch transcriber runs, it can group voices within each track
 using the installed speaker model. Microphone input alone never identifies a voice as yours.
 
@@ -363,19 +356,6 @@ Local live translation and downloaded notes use the local text model selected in
 Settings → Models. The same model can also generate local summaries. A remote
 summary provider does not change where translation runs. Official recordings
 continue to receive translations from the official WebSocket.
-
-On macOS 26 or later, supported Macs offer **Apple Speech** for local live
-transcription. Select a spoken language and download its macOS language pack
-from the model row. The selected file transcription model handles imports and
-recovery.
-
-To replay English audio through Apple Speech on a supported Mac with the English
-recognition resource installed, provide a fixture containing the word “meeting”:
-
-```bash
-GETNOTIC_REPLAY_WAV=/path/to/english-speech.wav \
-cargo test -p getnotic-engine replay_apple_speech_over_shared_websocket -- --ignored --nocapture
-```
 
 To verify live Chinese–English translation with synthetic speech recognition
 and the actual text model, use an isolated test library with Qwen3.5 4B and the
@@ -418,6 +398,10 @@ fixture, sends 120 ms frames at real-time pace, and stores no meeting. It measur
 transport, not real translation quality/performance. Mock-decoder tests do not establish
 model speed or recognition quality. The existing speech `evaluate` example can measure
 accuracy against a labeled fixture.
+
+On Apple Silicon, **Cohere Transcribe 2 Nano** is available under Local Resources
+→ Transcription models. The Q4_K_M download is about 335 MB. The app bundles
+the transcribe.cpp CPU backend for file and chunked live transcription.
 
 ## Build from source
 

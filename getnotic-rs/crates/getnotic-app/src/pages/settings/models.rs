@@ -19,8 +19,9 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, FontWeight, IntoElement as _,
-    ParentElement as _, SharedString, Styled as _, Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Div, Entity, FontWeight, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, px,
 };
 use std::path::{Path, PathBuf};
 
@@ -87,10 +88,195 @@ fn configured_speech_label(settings: &Settings) -> String {
     }
 }
 
+#[derive(Clone, Copy)]
+struct LanguageSupport {
+    codes: &'static [&'static str],
+    optimized: &'static [&'static str],
+}
+
+fn transcription_language_support(id: &str) -> Option<LanguageSupport> {
+    if id == getnotic_engine::r2t2::local::ID {
+        return Some(LanguageSupport {
+            codes: getnotic_engine::r2t2::local::SUPPORTED_LANGUAGES,
+            optimized: getnotic_engine::r2t2::local::OPTIMIZED_LANGUAGES,
+        });
+    }
+    getnotic_speech::models::find(id)
+        .filter(|model| model.is_transcription() && !model.languages.is_empty())
+        .map(|model| LanguageSupport {
+            codes: model.languages,
+            optimized: &[],
+        })
+}
+
+fn open_transcription_languages(
+    id: String,
+    support: LanguageSupport,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let model_name = model_name(&id);
+    let palette = cx.lb().clone();
+    let labels = support
+        .codes
+        .iter()
+        .map(|code| (*code, crate::i18n::speech_language_label(code)))
+        .collect::<Vec<_>>();
+    let optimized = support.optimized;
+    let count = labels.len();
+
+    window.open_dialog(cx, move |dialog, _, _| {
+        let language_chips = |codes: &[(&str, String)], emphasized: bool| {
+            codes
+                .iter()
+                .map(|(code, label)| {
+                    let highlighted = emphasized && optimized.contains(code);
+                    div()
+                        .px(px(10.))
+                        .py(px(6.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(if highlighted {
+                            palette.accent_text.opacity(0.28)
+                        } else {
+                            palette.separator
+                        })
+                        .bg(if highlighted {
+                            palette.accent_wash
+                        } else {
+                            palette.chip_fill
+                        })
+                        .text_size(ty::CONTROL)
+                        .text_color(if highlighted {
+                            palette.accent_text
+                        } else {
+                            palette.text
+                        })
+                        .child(label.clone())
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let header = h_flex()
+            .gap(px(12.))
+            .items_center()
+            .child(
+                div()
+                    .size(px(36.))
+                    .flex_none()
+                    .rounded(px(10.))
+                    .bg(palette.accent_wash)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(crate::ui::icon(
+                        Ico::Languages,
+                        px(18.),
+                        palette.accent_text,
+                    )),
+            )
+            .child(
+                v_flex()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.text)
+                            .child(getnotic_i18n::tr("Recognition languages")),
+                    )
+                    .child(
+                        div()
+                            .text_size(ty::SECONDARY)
+                            .text_color(palette.text_secondary)
+                            .child(getnotic_i18n::format(
+                                "{model} · {count} languages",
+                                &[("model", model_name.clone()), ("count", count.to_string())],
+                            )),
+                    ),
+            );
+
+        let mut body = v_flex().gap(px(12.)).pt(px(4.));
+        if !optimized.is_empty() {
+            let (primary, additional): (Vec<_>, Vec<_>) = labels
+                .iter()
+                .cloned()
+                .partition(|(code, _)| optimized.contains(code));
+            body = body
+                .child(
+                    div()
+                        .text_size(ty::SECONDARY)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.text_secondary)
+                        .child(getnotic_i18n::tr("Optimized languages")),
+                )
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap(px(8.))
+                        .children(language_chips(&primary, true)),
+                )
+                .child(
+                    div()
+                        .text_size(ty::SECONDARY)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.text_secondary)
+                        .pt(px(4.))
+                        .child(getnotic_i18n::tr("Cross-lingual recognition")),
+                )
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap(px(8.))
+                        .children(language_chips(&additional, false)),
+                )
+                .child(
+                    div()
+                        .text_size(ty::CAPTION)
+                        .text_color(palette.text_tertiary)
+                        .child(getnotic_i18n::tr(
+                            "Recognition quality may vary outside the optimized languages.",
+                        )),
+                );
+        } else {
+            body = body.child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .children(language_chips(&labels, false)),
+            );
+        }
+
+        dialog
+            .w(px(520.))
+            .title(header)
+            .child(
+                div()
+                    .id("transcription-language-list")
+                    .max_h(px(360.))
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+            .footer(
+                h_flex()
+                    .w_full()
+                    .pt(px(12.))
+                    .border_t_1()
+                    .border_color(palette.separator)
+                    .justify_end()
+                    .child(
+                        Button::new("transcription-languages-close")
+                            .outline()
+                            .small()
+                            .label(getnotic_i18n::tr("Close"))
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    ),
+            )
+    });
+}
+
 pub(crate) fn set_local_speech_model(settings: &mut Settings, model: &str) {
-    settings.apple_live_transcription = false;
     settings.r2t2_live_transcription = false;
-    settings.lfm3_live_transcription = false;
     if let TranscriptionProviderConfig::Remote { .. } = settings.transcription_config.default {
         settings.remote_transcription_config = Some(settings.transcription_config.default.clone());
     }
@@ -169,9 +355,7 @@ fn transcription_config_model(config: &TranscriptionProviderConfig) -> &str {
 /// Display name of a speech or text model id.
 pub fn model_name(id: &str) -> String {
     match id {
-        getnotic_engine::APPLE_SPEECH => return "Apple Speech".into(),
-        getnotic_engine::r2t2::local::ID => return "Confucius4-R2T2 · llama.cpp".into(),
-        getnotic_engine::lfm3::ID => return "LFM3-Audio-2B · llama.cpp".into(),
+        getnotic_engine::r2t2::local::ID => return "Confucius4-R2T2".into(),
         getnotic_ai::pdf_ocr::MODEL_ID => return getnotic_ai::pdf_ocr::DISPLAY_NAME.into(),
         getnotic_ai::pdf_ocr::PDFIUM_ID => {
             return getnotic_ai::pdf_ocr::PDFIUM_DISPLAY_NAME.into();
@@ -194,9 +378,6 @@ pub fn model_name(id: &str) -> String {
 pub fn model_bytes(id: &str, settings: &Settings) -> u64 {
     if id == getnotic_engine::r2t2::local::ID {
         return getnotic_engine::r2t2::local::size_bytes();
-    }
-    if id == getnotic_engine::lfm3::ID {
-        return getnotic_engine::lfm3::size_bytes();
     }
     if id == getnotic_ai::pdf_ocr::MODEL_ID {
         return getnotic_ai::pdf_ocr::total_size();
@@ -224,9 +405,6 @@ pub fn models_in_use(settings: &Settings) -> Vec<String> {
     if settings.r2t2_live_transcription && !is_remote_speech(settings) {
         ids.push(getnotic_engine::r2t2::local::ID.into());
     }
-    if settings.lfm3_live_transcription && !is_remote_speech(settings) {
-        ids.push(getnotic_engine::lfm3::ID.into());
-    }
     ids.extend(getnotic_engine::local_text_requirements(settings));
     if settings.semantic_search_enabled {
         ids.push(getnotic_ai::catalog::EMBEDDING_MODEL_ID.to_string());
@@ -239,7 +417,7 @@ pub fn unused_models(settings: &Settings, installed: &[String]) -> Vec<String> {
     let in_use = models_in_use(settings);
     installed
         .iter()
-        .filter(|id| !getnotic_engine::is_apple_language_asset(id) && !in_use.contains(id))
+        .filter(|id| !in_use.contains(id))
         .cloned()
         .collect()
 }
@@ -253,9 +431,6 @@ fn model_purpose(id: &str) -> &'static str {
         return getnotic_i18n::tr("Renders PDF pages for local OCR");
     }
     if id == getnotic_engine::r2t2::local::ID {
-        return getnotic_i18n::tr("Live transcription model");
-    }
-    if id == getnotic_engine::lfm3::ID {
         return getnotic_i18n::tr("Live transcription model");
     }
     if id == RUNTIME_ID {
@@ -288,9 +463,6 @@ fn model_files_present(paths: &LibraryPaths, id: &str) -> bool {
     }
     if id == RUNTIME_ID {
         return paths.runtimes_dir().join("llama-cpp").is_dir();
-    }
-    if id == getnotic_engine::lfm3::ID {
-        return paths.models_dir().join(id).is_dir();
     }
     if id == getnotic_engine::r2t2::local::ID {
         return paths.models_dir().join(id).is_dir();
@@ -378,6 +550,26 @@ pub struct ModelsState {
     saved: Option<SharedString>,
     storage_usage: Option<Result<StorageUsage, ()>>,
     storage_usage_loading: bool,
+    resource_tab: ResourceTab,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ResourceTab {
+    #[default]
+    Transcription,
+    Text,
+    Search,
+    Runtime,
+}
+
+impl ResourceTab {
+    const ALL: [Self; 4] = [Self::Transcription, Self::Text, Self::Search, Self::Runtime];
+    const LABELS: [&'static str; 4] = [
+        "Transcription models",
+        "Text models",
+        "Search & OCR",
+        "Runtime & tools",
+    ];
 }
 
 #[derive(Clone, Copy, Default)]
@@ -563,6 +755,7 @@ impl ModelsState {
             saved: None,
             storage_usage: None,
             storage_usage_loading: false,
+            resource_tab: ResourceTab::default(),
         }
     }
 
@@ -794,24 +987,16 @@ impl SettingsPage {
             ),
         );
         if !speech_remote {
-            if settings.lfm3_live_transcription {
-                speech_needs = vec![getnotic_engine::lfm3::ID.into(), RUNTIME_ID.into()];
-            } else if settings.r2t2_live_transcription {
+            if settings.r2t2_live_transcription {
                 speech_needs = vec![getnotic_engine::r2t2::local::ID.into(), RUNTIME_ID.into()];
-            } else if settings.apple_live_transcription {
-                speech_needs = vec![getnotic_engine::apple_speech_asset(&settings)];
             }
             roles = roles.row(
                 "settings.transcriptionModel",
                 self.role_row(
                     RoleRow {
                         id: "settings.transcriptionModel",
-                        model: if settings.lfm3_live_transcription {
-                            model_name(getnotic_engine::lfm3::ID)
-                        } else if settings.r2t2_live_transcription {
+                        model: if settings.r2t2_live_transcription {
                             model_name(getnotic_engine::r2t2::local::ID)
-                        } else if settings.apple_live_transcription {
-                            model_name(getnotic_engine::APPLE_SPEECH)
                         } else {
                             configured_speech_label(&settings)
                         },
@@ -823,7 +1008,6 @@ impl SettingsPage {
                         },
                         ready: speech_needs.iter().all(|id| status.installed.contains(id)),
                         downloading: progress(&speech_needs),
-                        needs: speech_needs.clone(),
                         installed: status.installed.clone(),
                     },
                     RoleChoices::SpeechLocal,
@@ -878,7 +1062,6 @@ impl SettingsPage {
                     status.think_ready
                 },
                 downloading: progress(&think_needs),
-                needs: think_needs,
                 installed: status.installed.clone(),
             },
             RoleChoices::ThinkLocal,
@@ -1056,7 +1239,25 @@ impl SettingsPage {
         let paths = self.data.read(cx).library.paths().clone();
         let open_dir = paths.root().to_path_buf();
         let library_root = paths.root().to_path_buf();
-        let import_data = self.data.clone();
+        let selected_tab = self.models.resource_tab;
+        let page = cx.entity();
+        let tabs = settings_row::segmented(
+            "settings-resource-tabs",
+            &ResourceTab::LABELS,
+            ResourceTab::ALL
+                .iter()
+                .position(|tab| *tab == selected_tab)
+                .unwrap_or(0),
+            move |index, _, cx| {
+                if let Some(tab) = ResourceTab::ALL.get(index).copied() {
+                    page.update(cx, |page, cx| {
+                        page.models.resource_tab = tab;
+                        cx.notify();
+                    });
+                }
+            },
+            cx,
+        );
         let controls = Section::new(None).row(
             "settings.modelStorage",
             settings_row::content_row(
@@ -1064,15 +1265,8 @@ impl SettingsPage {
                 h_flex()
                     .w_full()
                     .gap(px(8.))
-                    .child(
-                        Button::new("manage-import-model")
-                            .outline()
-                            .small()
-                            .label(getnotic_i18n::tr("Import model files"))
-                            .on_click(move |_, _, cx| {
-                                import_local_model(import_data.clone(), cx);
-                            }),
-                    )
+                    .child(tabs)
+                    .child(div().flex_1())
                     .child(
                         Button::new("manage-open-model-folder")
                             .outline()
@@ -1090,55 +1284,51 @@ impl SettingsPage {
                 cx,
             ),
         );
-        let groups = [
-            (
-                "Transcription models",
-                getnotic_speech::models::transcription_models()
+        let mut sections = vec![controls];
+        let groups: Vec<(&str, Vec<String>)> = match selected_tab {
+            ResourceTab::Transcription => {
+                let mut live = vec![getnotic_engine::r2t2::local::ID.into()];
+                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                live.push("cohere-transcribe-2.0-nano".into());
+                let speech = getnotic_speech::models::transcription_models()
                     .iter()
+                    .filter(|model| model.id != "cohere-transcribe-2.0-nano")
+                    .chain(getnotic_speech::models::all().iter().filter(|model| {
+                        !getnotic_speech::models::transcription_models()
+                            .iter()
+                            .any(|transcription| transcription.id == model.id)
+                    }))
                     .map(|model| model.id.to_string())
-                    .collect::<Vec<_>>(),
-            ),
-            (
-                "Live transcription models",
+                    .collect();
                 vec![
-                    getnotic_engine::lfm3::ID.into(),
-                    getnotic_engine::r2t2::local::ID.into(),
-                ],
-            ),
-            (
+                    ("Live transcription models", live),
+                    ("Non-live transcription models", speech),
+                ]
+            }
+            ResourceTab::Text => vec![(
                 "Text models",
                 getnotic_ai::catalog::catalog()
                     .iter()
                     .filter(|model| model.kind == getnotic_ai::ModelKind::Text && model.think)
                     .map(|model| model.id.to_string())
                     .collect(),
-            ),
-            (
-                "Search models",
-                vec![getnotic_ai::catalog::EMBEDDING_MODEL_ID.into()],
-            ),
-            (
-                "PDF OCR models",
-                vec![getnotic_ai::pdf_ocr::MODEL_ID.into()],
-            ),
-            (
-                "Supporting models",
-                getnotic_speech::models::all()
-                    .iter()
-                    .filter(|model| {
-                        !getnotic_speech::models::transcription_models()
-                            .iter()
-                            .any(|transcription| transcription.id == model.id)
-                    })
-                    .map(|model| model.id.to_string())
-                    .collect(),
-            ),
-            (
-                "Runtime components",
-                vec![RUNTIME_ID.into(), getnotic_ai::pdf_ocr::PDFIUM_ID.into()],
-            ),
-        ];
-        let mut sections = vec![controls];
+            )],
+            ResourceTab::Search => vec![
+                (
+                    "Search models",
+                    vec![getnotic_ai::catalog::EMBEDDING_MODEL_ID.into()],
+                ),
+                (
+                    "PDF OCR models",
+                    vec![getnotic_ai::pdf_ocr::MODEL_ID.into()],
+                ),
+                (
+                    "Runtime components",
+                    vec![getnotic_ai::pdf_ocr::PDFIUM_ID.into()],
+                ),
+            ],
+            ResourceTab::Runtime => vec![("Runtime components", vec![RUNTIME_ID.into()])],
+        };
         for (title, ids) in groups {
             let mut section = Section::new(getnotic_i18n::tr(title));
             for id in ids {
@@ -1146,11 +1336,13 @@ impl SettingsPage {
             }
             sections.push(section);
         }
-        let mut tools = Section::new(getnotic_i18n::tr("Media tools"));
-        for tool in getnotic_engine::link_download::Tool::ALL {
-            tools = tools.row("settings.modelStorage", self.managed_tool_row(tool, cx));
+        if selected_tab == ResourceTab::Runtime {
+            let mut tools = Section::new(getnotic_i18n::tr("Media tools"));
+            for tool in getnotic_engine::link_download::Tool::ALL {
+                tools = tools.row("settings.modelStorage", self.managed_tool_row(tool, cx));
+            }
+            sections.push(tools);
         }
-        sections.push(tools);
         sections
     }
 
@@ -1455,6 +1647,27 @@ impl SettingsPage {
                 .into_any_element()
         };
 
+        let action: AnyElement = if let Some(support) = transcription_language_support(&id) {
+            let language_id = id.clone();
+            h_flex()
+                .gap(px(6.))
+                .items_center()
+                .child(
+                    Button::new(SharedString::from(format!("manage-languages-{id}")))
+                        .outline()
+                        .small()
+                        .label(getnotic_i18n::tr("Languages"))
+                        .icon(crate::ui::icon(Ico::Languages, px(13.), lb.text_secondary))
+                        .on_click(move |_, window, cx| {
+                            open_transcription_languages(language_id.clone(), support, window, cx);
+                        }),
+                )
+                .child(action)
+                .into_any_element()
+        } else {
+            action
+        };
+
         settings_row::content_row(
             SharedString::from(format!("manage-model-{id}")),
             h_flex()
@@ -1511,7 +1724,6 @@ impl SettingsPage {
         let models_dir = root.models_dir();
         let open_dir = models_dir.clone();
         let library_root = root.root().to_path_buf();
-        let import_data = self.data.clone();
         let updates = crate::updates::global(cx);
         let clearing_cache = updates
             .as_ref()
@@ -1580,31 +1792,20 @@ impl SettingsPage {
                             ),
                     )
                     .child(
-                        h_flex()
-                            .gap(px(6.))
-                            .child(
-                                Button::new("settings-import-model")
-                                    .outline()
-                                    .small()
-                                    .label(getnotic_i18n::tr("Import model files"))
-                                    .on_click(move |_, _, cx| {
-                                        import_local_model(import_data.clone(), cx);
-                                    }),
-                            )
-                            .child(
-                                Button::new("settings-open-models")
-                                    .outline()
-                                    .small()
-                                    .label(getnotic_i18n::tr("Show in Folder"))
-                                    .on_click(move |_, _, cx| {
-                                        let target = if open_dir.is_dir() {
-                                            open_dir.clone()
-                                        } else {
-                                            library_root.clone()
-                                        };
-                                        cx.open_with_system(&target);
-                                    }),
-                            ),
+                        h_flex().gap(px(6.)).child(
+                            Button::new("settings-open-models")
+                                .outline()
+                                .small()
+                                .label(getnotic_i18n::tr("Show in Folder"))
+                                .on_click(move |_, _, cx| {
+                                    let target = if open_dir.is_dir() {
+                                        open_dir.clone()
+                                    } else {
+                                        library_root.clone()
+                                    };
+                                    cx.open_with_system(&target);
+                                }),
+                        ),
                     ),
                 self.is_focused("settings.modelStorage"),
                 cx,
@@ -1839,12 +2040,6 @@ impl SettingsPage {
         let lb = cx.lb().clone();
         let settings = self.data.read(cx).settings.clone();
         let remote = row.remote.clone();
-        let system_assets = row
-            .needs
-            .iter()
-            .any(|id| getnotic_engine::is_apple_language_asset(id));
-        let auto_language =
-            system_assets && matches!(settings.live_source_language.as_str(), "" | "auto");
         let location: SharedString = match (&remote, row.ready) {
             (Some(url), _) => {
                 let host = getnotic_core::access::origin_of(url).unwrap_or_else(|| url.clone());
@@ -1855,14 +2050,6 @@ impl SettingsPage {
         };
         let status: Option<(SharedString, gpui_kit::Hsla)> =
             match (row.downloading, row.ready, &remote) {
-                (Some(_), _, _) if system_assets => Some((
-                    getnotic_i18n::tr("Preparing language packs…").into(),
-                    lb.text_secondary,
-                )),
-                (None, _, None) if auto_language => Some((
-                    getnotic_i18n::tr("Select a spoken language").into(),
-                    lb.attention_text,
-                )),
                 (Some(fraction), _, _) => Some((
                     getnotic_i18n::format(
                         "Downloading in Local Resources · {0}%",
@@ -1891,38 +2078,13 @@ impl SettingsPage {
                                 m.display_name,
                                 size_label(m.archive.size)
                             )),
-                            !settings.apple_live_transcription
-                                && !settings.r2t2_live_transcription
-                                && !settings.lfm3_live_transcription
+                            !settings.r2t2_live_transcription
                                 && configured_speech_model(&settings).as_deref() == Some(id),
                             Box::new(move |s: &mut Settings| set_local_speech_model(s, id))
                                 as Box<dyn Fn(&mut Settings)>,
                         )
                     })
                     .collect();
-                if getnotic_engine::lfm3::available()
-                    && row
-                        .installed
-                        .iter()
-                        .any(|installed| installed == getnotic_engine::lfm3::ID)
-                {
-                    let id = getnotic_engine::lfm3::ID;
-                    items.push((
-                        format!(
-                            "{} · {}",
-                            model_name(id),
-                            size_label(model_bytes(id, &settings))
-                        )
-                        .into(),
-                        settings.lfm3_live_transcription,
-                        Box::new(|s| {
-                            let model = configured_speech_model(s)
-                                .unwrap_or_else(|| s.transcription_model.clone());
-                            set_local_speech_model(s, &model);
-                            s.lfm3_live_transcription = true;
-                        }),
-                    ));
-                }
                 if getnotic_engine::r2t2::local::available()
                     && row
                         .installed
@@ -1943,18 +2105,6 @@ impl SettingsPage {
                                 .unwrap_or_else(|| s.transcription_model.clone());
                             set_local_speech_model(s, &model);
                             s.r2t2_live_transcription = true;
-                        }),
-                    ));
-                }
-                if getnotic_engine::apple_speech_available() {
-                    items.push((
-                        model_name(getnotic_engine::APPLE_SPEECH).into(),
-                        settings.apple_live_transcription,
-                        Box::new(|s| {
-                            let model = configured_speech_model(s)
-                                .unwrap_or_else(|| s.transcription_model.clone());
-                            set_local_speech_model(s, &model);
-                            s.apple_live_transcription = true;
                         }),
                     ));
                 }
@@ -2508,83 +2658,6 @@ impl SettingsPage {
     }
 }
 
-fn import_local_model(data: Entity<AppData>, cx: &mut App) {
-    let picker = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: true,
-        prompt: Some(getnotic_i18n::tr("Import model files").into()),
-    });
-    let paths = data.read(cx).library.paths().clone();
-    cx.spawn(async move |cx| {
-        let Ok(Ok(Some(selected))) = picker.await else {
-            return;
-        };
-        if selected.is_empty() {
-            return;
-        }
-        let result = cx
-            .background_executor()
-            .spawn(async move {
-                let one_gguf = selected.len() == 1
-                    && selected[0]
-                        .extension()
-                        .is_some_and(|extension| extension.eq_ignore_ascii_case("gguf"));
-                let (id, runtime_backend) = if one_gguf {
-                    (
-                        getnotic_ai::catalog::import_local(&paths, &selected[0])?
-                            .id
-                            .to_string(),
-                        None,
-                    )
-                } else if selected.len() == 1
-                    && let Ok(asset) =
-                        getnotic_ai::runtime::import_runtime_archive(&paths, &selected[0])
-                {
-                    let backend = match asset.backend {
-                        getnotic_ai::runtime::LlamaBackend::Cpu => "cpu",
-                        getnotic_ai::runtime::LlamaBackend::Vulkan => "vulkan",
-                        getnotic_ai::runtime::LlamaBackend::Cuda => unreachable!(
-                            "the offline runtime importer excludes CUDA bundles"
-                        ),
-                    };
-                    (RUNTIME_ID.to_string(), Some(backend.to_string()))
-                } else {
-                    (
-                        getnotic_speech::models::import_local(&paths, &selected)?
-                            .id
-                            .to_string(),
-                        None,
-                    )
-                };
-                anyhow::Ok((id, runtime_backend))
-            })
-            .await;
-        let _ = data.update(cx, |data, cx| match result {
-            Ok((id, runtime_backend)) => {
-                if let Some(backend) = runtime_backend {
-                    data.update_settings(|settings| settings.llama_backend = backend, cx);
-                }
-                data.request(
-                    AppEvent::DownloadResource(getnotic_engine::ResourceId::Model(id)),
-                    cx,
-                );
-                data.show_message(
-                    getnotic_i18n::tr("Model files verified. Completing setup…"),
-                    cx,
-                );
-            }
-            Err(_) => data.show_error(
-                getnotic_i18n::tr(
-                    "Could not import these files. Select a supported model file or all files for one multi-file model.",
-                ),
-                cx,
-            ),
-        });
-    })
-    .detach();
-}
-
 fn storage_usage_line(
     label: &'static str,
     bytes: u64,
@@ -2617,7 +2690,6 @@ struct RoleRow {
     /// Progress of the first of `needs` that is downloading.
     downloading: Option<f32>,
     /// Ids the role downloads (empty for a model server).
-    needs: Vec<String>,
     installed: Vec<String>,
 }
 
@@ -2832,12 +2904,6 @@ mod tests {
     }
 
     #[test]
-    fn system_language_packs_cannot_be_removed_from_model_storage() {
-        let installed = ["apple-speech:en".into()];
-        assert!(unused_models(&Settings::default(), &installed).is_empty());
-    }
-
-    #[test]
     fn failed_download_does_not_hide_retry_or_another_active_download() {
         let needs = vec!["model".into(), "runtime".into()];
         let mut downloads = std::collections::HashMap::from([(
@@ -2864,5 +2930,22 @@ mod tests {
         assert_eq!(size_label(2_740_937_888), "2.7 GB");
         assert_eq!(size_label(730_895_584), "731 MB");
         assert_eq!(model_name("qwen3.5-4b"), "Qwen3.5 4B");
+        assert_eq!(
+            model_name(getnotic_engine::r2t2::local::ID),
+            "Confucius4-R2T2"
+        );
+    }
+
+    #[test]
+    fn r2t2_languages_keep_optimized_and_cross_lingual_support_distinct() {
+        let support = transcription_language_support(getnotic_engine::r2t2::local::ID).unwrap();
+        assert_eq!(support.optimized, ["zh", "en"]);
+        assert_eq!(support.codes.len(), 11);
+        assert!(
+            support
+                .optimized
+                .iter()
+                .all(|code| support.codes.contains(code))
+        );
     }
 }

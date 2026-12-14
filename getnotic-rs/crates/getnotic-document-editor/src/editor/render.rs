@@ -591,8 +591,8 @@ impl R<'_> {
             BlockKind::SubPageList => self.sub_page_list(b, cx),
             BlockKind::Countdown(c) => self.countdown(b, c, cx),
             BlockKind::File(f) => self.file(b, f, env, cx),
-            BlockKind::Table(t) if self.ghost => self.ghost_table(b, t, cx),
-            BlockKind::Table(t) => self.table(b, t, env.root, cx),
+            BlockKind::Table(t) if self.ghost => self.ghost_table(b, t, env.width, cx),
+            BlockKind::Table(t) => self.table(b, t, env.root, env.width, cx),
             BlockKind::Grid => self.grid(b, env, cx),
             BlockKind::Column { .. } => self.blocks(&b.children, env, cx).into_any_element(),
             BlockKind::Raw { tag, .. } => div()
@@ -2278,8 +2278,8 @@ impl R<'_> {
             BlockKind::SubPageList => self.sub_page_list(b, cx),
             BlockKind::Countdown(c) => self.countdown(b, c, cx),
             BlockKind::File(f) => self.file(b, f, env, cx),
-            BlockKind::Table(t) if self.ghost => self.ghost_table(b, t, cx),
-            BlockKind::Table(t) => self.table(b, t, env.root, cx),
+            BlockKind::Table(t) if self.ghost => self.ghost_table(b, t, env.width, cx),
+            BlockKind::Table(t) => self.table(b, t, env.root, env.width, cx),
             BlockKind::Grid => self.grid(b, env, cx),
             BlockKind::Column { .. } => self.blocks(&b.children, env, cx).into_any_element(),
             BlockKind::Raw { tag, .. } => div()

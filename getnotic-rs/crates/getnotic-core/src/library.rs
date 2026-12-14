@@ -131,6 +131,17 @@ CREATE TABLE IF NOT EXISTS ask_message_sources (
     external_id TEXT NOT NULL,
     UNIQUE(source_type, source_id, external_id)
 );
+CREATE TABLE IF NOT EXISTS meeting_folders (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS meeting_folder_members (
+    folder_id TEXT NOT NULL REFERENCES meeting_folders(id) ON DELETE CASCADE,
+    meeting_id TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY(folder_id, meeting_id)
+);
 "#;
 
 /// A cheap-to-clone handle on one library root.
@@ -1241,6 +1252,10 @@ impl Library {
                     tx.execute("DELETE FROM official_transcripts WHERE meeting_id = ?1", [&id])?;
                 }
                 let source_id = meeting.id.to_string();
+                tx.execute(
+                    "DELETE FROM meeting_folder_members WHERE meeting_id = ?1 COLLATE NOCASE",
+                    [&source_id],
+                )?;
                 let key = format!("audio:{source_id}");
                 tx.execute("DELETE FROM knowledge_fts WHERE source_type = 'audio' AND source_id = ?1 COLLATE NOCASE", [&source_id])?;
                 tx.execute("DELETE FROM knowledge_sources WHERE source_type = 'audio' AND source_id = ?1 COLLATE NOCASE", [&source_id])?;

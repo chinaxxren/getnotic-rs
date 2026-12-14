@@ -927,18 +927,26 @@ impl AppData {
 
     // ------------------------------------------------------------- recording
 
+    pub fn require_login(&self, cx: &mut Context<Self>) -> bool {
+        if self.auth_state == AuthState::LoggedOut {
+            cx.emit(AppEvent::ShowLogin);
+            return false;
+        }
+        true
+    }
+
     pub fn open_live_transcription(
         &mut self,
         source: getnotic_core::settings::ModelSource,
         cx: &mut Context<Self>,
     ) {
+        if source.is_official() && !self.require_login(cx) {
+            return;
+        }
         if !self.recording.is_active() {
             self.update_settings(|settings| configure_live_source(settings, source), cx);
         }
         self.navigate(Section::LiveTranscription, cx);
-        if self.settings.model_source.is_official() && self.auth_state == AuthState::LoggedOut {
-            cx.emit(AppEvent::ShowLogin);
-        }
     }
 
     pub fn toggle_recording(&mut self, cx: &mut Context<Self>) {
@@ -953,17 +961,14 @@ impl AppData {
         if self.recording.is_active() {
             return;
         }
-        if self.settings.model_source.is_official() && self.auth_state == AuthState::LoggedOut {
-            cx.emit(AppEvent::ShowLogin);
+        if self.settings.model_source.is_official() && !self.require_login(cx) {
             return;
         }
         if self.settings.model_source == getnotic_core::settings::ModelSource::Local
             && let getnotic_core::settings::TranscriptionProviderConfig::Local { model, .. } =
                 &self.settings.transcription_config.default
             && !self.models.installed.iter().any(|id| {
-                id == if self.settings.lfm3_live_transcription {
-                    getnotic_engine::lfm3::ID
-                } else if self.settings.r2t2_live_transcription {
+                id == if self.settings.r2t2_live_transcription {
                     getnotic_engine::r2t2::local::ID
                 } else {
                     model

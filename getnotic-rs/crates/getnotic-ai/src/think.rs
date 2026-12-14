@@ -955,8 +955,6 @@ impl ReasoningSupport {
         use ReasoningLevel::*;
         if entry.no_reasoning_control {
             Self::new(&[], None)
-        } else if entry.id == "lfm2.5-2.6b" {
-            Self::new(&[Low, Medium, High], None)
         } else {
             Self::new(&[Off, Low, Medium, High], None)
         }

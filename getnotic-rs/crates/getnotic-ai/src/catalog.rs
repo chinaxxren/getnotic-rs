@@ -107,7 +107,7 @@ const fn text(
     }
 }
 
-static CATALOG: [ModelEntry; 14] = [
+static CATALOG: [ModelEntry; 11] = [
     text(
         COMPACT_FALLBACK_ID,
         "Qwen3.5 0.8B",
@@ -120,21 +120,6 @@ static CATALOG: [ModelEntry; 14] = [
         "Tiny downloadable fallback for short meetings.",
         true,
     ),
-    ModelEntry {
-        license: Some("LFM Open License v1.0"),
-        ..text(
-            "lfm2.5-1.2b-instruct",
-            "LFM2.5 1.2B Instruct",
-            "unsloth/LFM2.5-1.2B-Instruct-GGUF",
-            "bf1ebe055f24ddd24f3622d933a63b42606773f3",
-            "LFM2.5-1.2B-Instruct-Q4_K_M.gguf",
-            "Q4_K_M",
-            730_895_584,
-            "856aeee6d85ac684b1db8dee48795b44fc06731ecda03aee36ece682413a9b9a",
-            "Lightweight, English-first alternative. Under 1 GB.",
-            true,
-        )
-    },
     ModelEntry {
         license: Some("Apache 2.0"),
         ..text(
@@ -174,25 +159,6 @@ static CATALOG: [ModelEntry; 14] = [
         "Default Think model with balanced local summaries and long context. 16 GB RAM.",
         true,
     ),
-    ModelEntry {
-        request_overrides: &[
-            ("temperature", 0.1),
-            ("top_k", 50.0),
-            ("repeat_penalty", 1.1),
-        ],
-        ..text(
-            "lfm2.5-2.6b",
-            "LFM2.5 2.6B Reasoning",
-            "LiquidAI/LFM2.5-2.6B-GGUF",
-            "b22e29ebf6249a8c9fcdda36914743e9980595c4",
-            "LFM2.5-2.6B-Q4_K_M.gguf",
-            "Q4_K_M",
-            1_674_454_848,
-            "79fdf00351b46cf26f020aead28d01889886be87c55fa0eb907e6f9b00bfee14",
-            "Experimental compact reasoning model for summaries and extraction. 16 GB RAM.",
-            true,
-        )
-    },
     text(
         "granite-4.1-3b",
         "Granite 4.1 3B (Experimental)",
@@ -231,18 +197,6 @@ static CATALOG: [ModelEntry; 14] = [
         6_656_152_736,
         "5fb55145c335edd0c2e0cdd7505ed1557cd346787449479be65094c6f5b016c6",
         "Higher-capacity option (Q5 XL quant). 16 GB+ RAM.",
-        true,
-    ),
-    text(
-        "lfm2.5-8b-a1b",
-        "LFM2.5 8B (MoE)",
-        "LiquidAI/LFM2.5-8B-A1B-GGUF",
-        "dfd5fdcad7a1c0d31473fb4ca443b8befbacddf0",
-        "LFM2.5-8B-A1B-Q4_K_M.gguf",
-        "Q4_K_M",
-        5_155_564_768,
-        "4923ec14f06b968b74d663e5949867d2d9c3bf13a20b8be1a9f9af39989b2bb0",
-        "Fast meeting summaries; ~1B active. 16 GB RAM.",
         true,
     ),
     text(

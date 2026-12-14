@@ -390,6 +390,7 @@ impl SettingsPage {
         let trash_active = self.show_trash;
         let trash = h_flex()
             .id("settings-trash")
+            .debug_selector(|| "settings-trash".into())
             .mx(px(8.))
             .px(px(10.))
             .h(px(34.))
@@ -637,8 +638,14 @@ impl Render for SettingsPage {
                         v_flex().w_full().items_center().child(
                             v_flex()
                                 .w_full()
-                                .max_w(metric::READING_MAX_WIDTH + px(56.))
-                                .px(metric::DETAIL_PADDING)
+                                .when(!self.show_trash, |header| {
+                                    header.max_w(metric::READING_MAX_WIDTH + px(56.))
+                                })
+                                .px(if self.show_trash {
+                                    px(24.)
+                                } else {
+                                    metric::DETAIL_PADDING
+                                })
                                 .pt(px(16.))
                                 .pb(px(14.))
                                 .gap(px(3.))

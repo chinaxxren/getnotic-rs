@@ -24,3 +24,6 @@ unicode-normalization.workspace = true
 # Static libraries from the k2-fsa release (onnxruntime included); see
 # getnotic-rs/.cargo/config.toml for the Windows CRT setting they need.
 sherpa-onnx = "1.13.8"
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+transcribe-cpp = { version = "=0.6.0", default-features = false }

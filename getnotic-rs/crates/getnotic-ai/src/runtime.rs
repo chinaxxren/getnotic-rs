@@ -301,11 +301,10 @@ pub enum Role {
     Main,
     Embedder,
     R2t2,
-    Lfm3,
 }
 
 impl Role {
-    pub const ALL: [Role; 4] = [Role::Main, Role::Embedder, Role::R2t2, Role::Lfm3];
+    pub const ALL: [Role; 3] = [Role::Main, Role::Embedder, Role::R2t2];
 
     /// The ports the CLI and MCP clients rely on; they never move.
     pub fn release_port(self) -> u16 {
@@ -313,7 +312,6 @@ impl Role {
             Role::Main => 17_872,
             Role::Embedder => 17_873,
             Role::R2t2 => 17_875,
-            Role::Lfm3 => 17_876,
         }
     }
 
@@ -331,14 +329,12 @@ impl Role {
             // unnecessary for live recognition and can retain several GB of
             // memory while the session runs.
             Role::R2t2 => 32_768,
-            Role::Lfm3 => 8_192,
         }
     }
 
     pub fn idle_timeout(self) -> Duration {
         match self {
             Role::Main | Role::Embedder | Role::R2t2 => Duration::from_secs(600),
-            Role::Lfm3 => Duration::from_secs(10),
         }
     }
 
@@ -347,7 +343,6 @@ impl Role {
             Role::Main => "main",
             Role::Embedder => "embedder",
             Role::R2t2 => "r2t2",
-            Role::Lfm3 => "lfm3",
         }
     }
 
@@ -357,9 +352,6 @@ impl Role {
         let mut args: Vec<String> = Vec::new();
         match self {
             Role::R2t2 => args.extend(["--parallel".into(), "1".into()]),
-            Role::Lfm3 => {
-                args.extend(["--parallel".into(), "1".into(), "--temp".into(), "0".into()])
-            }
             Role::Main => {
                 if has("--cache-ram") {
                     args.extend(["--cache-ram".into(), "2048".into()]);
@@ -1740,15 +1732,11 @@ impl ServerInner {
             "-ngl".into(),
             "99".into(),
         ];
-        if matches!(self.role, Role::R2t2 | Role::Lfm3) {
+        if self.role == Role::R2t2 {
             let mmproj = model_path
                 .parent()
                 .context("multimodal model has no parent folder")?
-                .join(if self.role == Role::R2t2 {
-                    "mmproj-Confucius4-R2T2-Q8_0.gguf"
-                } else {
-                    "mmproj-LFM3-Audio-2B-Q8_0.gguf"
-                });
+                .join("mmproj-Confucius4-R2T2-Q8_0.gguf");
             args.extend(["--mmproj".into(), mmproj.to_string_lossy().into_owned()]);
         }
         if record.flags.iter().any(|f| f == "--jinja") || record.flags.is_empty() {
@@ -2398,11 +2386,6 @@ mod tests {
         assert_eq!(Role::Main.release_port(), 17_872);
         assert_eq!(Role::Embedder.release_port(), 17_873);
         assert_eq!(Role::R2t2.release_port(), 17_875);
-        assert_eq!(Role::Lfm3.release_port(), 17_876);
-        assert_eq!(
-            Role::Lfm3.extra_args(&[]),
-            ["--parallel", "1", "--temp", "0"]
-        );
         assert_eq!(
             Role::ALL
                 .map(Role::release_port)

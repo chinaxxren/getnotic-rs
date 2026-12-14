@@ -1919,7 +1919,6 @@ fi
         let meeting = Meeting::new("test", APP_NAME, chrono::Utc::now(), "test");
         let mut settings = Settings {
             summarizer_backend: SummarizerBackend::OpenAICompatible,
-            apple_live_transcription: true,
             ..Settings::default()
         };
         settings.transcription_config.default = TranscriptionProviderConfig::Remote {

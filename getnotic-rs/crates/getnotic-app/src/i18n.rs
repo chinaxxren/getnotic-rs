@@ -79,6 +79,21 @@ pub fn content_language_label(code: &str) -> &'static str {
         .unwrap_or_else(|| tr("Chinese"))
 }
 
+pub fn speech_language_label(code: &str) -> String {
+    let label = CONTENT_LANGUAGES
+        .iter()
+        .find(|(value, _)| *value == code)
+        .map(|(_, label)| *label)
+        .or_else(|| match code {
+            "yue" => Some("Cantonese"),
+            "fil" => Some("Filipino"),
+            "nb" => Some("Norwegian (Bokmål)"),
+            "mt" => Some("Maltese"),
+            _ => None,
+        });
+    label.map_or_else(|| code.to_string(), |label| tr(label).to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,6 +111,16 @@ mod tests {
         getnotic_i18n::set_language("en");
         assert_eq!(content_language_label("de"), "German");
         getnotic_i18n::set_language("zh-Hans");
+    }
+
+    #[test]
+    fn speech_language_labels_cover_every_local_transcription_model() {
+        for model in getnotic_speech::models::transcription_models() {
+            for code in model.languages {
+                assert_ne!(speech_language_label(code), *code, "{}: {code}", model.id);
+            }
+        }
+        assert_eq!(speech_language_label("unknown"), "unknown");
     }
 }
 

@@ -12,6 +12,7 @@ BIN="${CARGO_TARGET_DIR:-target}/release/getnotic"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/getnotic"
 cp packaging/icons/getnotic.icns "$APP/Contents/Resources/getnotic.icns"
+cp ../LICENSES/transcribe-cpp.txt "$APP/Contents/Resources/"
 sed "s/\$(VERSION)/$VERSION/g" packaging/macos/Info.plist > "$APP/Contents/Info.plist"
 chmod +x "$APP/Contents/MacOS/getnotic"
 if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then

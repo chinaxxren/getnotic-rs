@@ -140,15 +140,6 @@ APT 软件源为 `/etc/apt/sources.list.d/getnotic.sources`，密钥在 `/usr/sh
 
 本机实时翻译和下载笔记翻译都使用「模型配置」里选定的本地文本模型。Deepgram 和 Groq 的实时转录也在设备上翻译。官方实时转录仍接收官方 WebSocket 的译文。缺少模型或停止时尚未完成的译文会进入持久队列。
 
-macOS 26 及以上的受支持设备可以使用 **Apple Speech** 本地实时转录。选择原文语言后，在模型行下载对应的 macOS 语言包。导入和恢复使用已选的文件转录模型。
-
-在已安装英语识别资源的 Mac 上，可用含单词 “meeting” 的测试音频验证 Apple Speech：
-
-```bash
-GETNOTIC_REPLAY_WAV=/path/to/english-speech.wav \
-cargo test -p getnotic-engine replay_apple_speech_over_shared_websocket -- --ignored --nocapture
-```
-
 音频缓冲上限按采样数计为 30 秒。暂停和停止指令不会因音频队列已满而丢弃。溢出会明确结束实时会话并保留 WAV 作批处理恢复。客户端的停止确认上限为 60 秒，完整记录不受 400 行预览限制。恢复使用该录音之前的本地 ASR 模型；若禁用保留音频，完整转录成功后才移除临时音频。
 
 日志只记录回调耗时、ASR 耗时和实时因子、最近 256 次调用的 p95、排队音频峰值，不含原文和音频。这些数据不等同于界面渲染或端到端延迟。回放测试覆盖过载、临时与正式结果修订、暂停恢复、取消和 SQLite 重启恢复。可用自己提供的语音 WAV 测量已安装模型：
@@ -161,6 +152,8 @@ cargo test -p getnotic-engine --release replay_installed_model_over_websocket --
 ```
 
 模型 ID 可在「设置 → 模型」查看。回放以实时速度发送 120 ms 帧，不保存会议，用于测量 ASR 和传输。语音 `evaluate` 示例可用带标注的样本测量准确率。
+
+Apple Silicon 上可在「本地资源 → 转录模型」下载 **Cohere Transcribe 2 Nano**。Q4_K_M 权重约 335 MB，使用应用内置的 transcribe.cpp CPU 后端，支持文件转录和分段实时转录。
 
 ## 从源码构建
 

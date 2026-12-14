@@ -6,6 +6,7 @@ mod ask_ai;
 mod detail;
 mod detail_echo;
 pub(crate) mod dialogs;
+mod folders;
 mod history;
 pub(crate) mod list;
 mod live;
@@ -38,6 +39,7 @@ use uuid::Uuid;
 
 use self::model::MeetingDoc;
 use crate::pages::Page;
+use crate::pages::folders::{FolderPage, FolderView, NoteFolder};
 use crate::state::{AppData, AppEvent, MeetingTab, RecordingState};
 use crate::theme::{LbThemeExt as _, metric};
 use crate::ui::{self, Ico};
@@ -88,6 +90,15 @@ pub(crate) enum MeetingListKind {
     Local,
     #[default]
     Official,
+}
+
+impl MeetingListKind {
+    fn notes_label(self) -> &'static str {
+        match self {
+            Self::Official => "Official notes",
+            Self::Local => "Local notes",
+        }
+    }
 }
 
 /// Notes save state shown beside "Your notes".
@@ -175,11 +186,15 @@ pub struct MeetingsPage {
     tick: Option<Task<()>>,
     /// The meeting list page, starting at 1.
     history_page: usize,
+    folder_page: usize,
     /// Official meetings returned by the API, projected into the existing
     /// detail model so transcript and summary data can load remotely.
     remote_meetings: Option<Vec<Meeting>>,
     remote_meetings_loading: bool,
     remote_meetings_error: Option<String>,
+    folders: Option<Vec<NoteFolder>>,
+    folders_loading: bool,
+    folder_view: FolderView,
     ask_ai: ask_ai::Panel,
     _subscriptions: Vec<Subscription>,
 }
@@ -328,9 +343,13 @@ impl MeetingsPage {
             page_bounds: Rc::new(Cell::new(None)),
             tick: None,
             history_page: 1,
+            folder_page: 1,
             remote_meetings: None,
             remote_meetings_loading: false,
             remote_meetings_error: None,
+            folders: None,
+            folders_loading: false,
+            folder_view: FolderView::Notes,
             ask_ai: ask_ai::Panel::new(window, cx),
             _subscriptions: subscriptions,
         };
@@ -348,7 +367,11 @@ impl MeetingsPage {
         self.selection.clear();
         self.doc = None;
         self.history_page = 1;
+        self.folder_page = 1;
         self.remote_meetings_error = None;
+        self.folders = None;
+        self.folders_loading = false;
+        self.folder_view = FolderView::Notes;
         self.list_kind = kind;
         cx.notify();
     }
@@ -1213,14 +1236,14 @@ pub(super) fn directories_home() -> std::path::PathBuf {
 impl Page for MeetingsPage {
     fn title(&self, cx: &App) -> SharedString {
         let Some(meeting) = self.selected_meeting(cx) else {
-            return getnotic_i18n::tr("Voice notes").into();
+            return getnotic_i18n::tr(self.list_kind.notes_label()).into();
         };
         meeting.display_title().into()
     }
 
     fn leading(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.selected.is_none() {
-            return None;
+            return Some(self.folder_heading(self.list_kind.notes_label(), cx));
         }
         let data = self.data.clone();
         Some(
@@ -1232,9 +1255,9 @@ impl Page for MeetingsPage {
         )
     }
 
-    fn toolbar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.selected.is_none() {
-            return Some(self.history_toolbar(cx));
+            return Some(self.history_toolbar(window, cx));
         }
         if self.is_live_selected(cx) {
             let data = self.data.clone();

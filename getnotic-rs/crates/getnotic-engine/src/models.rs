@@ -16,41 +16,6 @@ use getnotic_core::settings::{SummarizerBackend, TranscriptionProviderConfig};
 use crate::{BackgroundItem, BackgroundKind, DownloadUpdate, EngineEvent, ModelStatus, Shared};
 
 pub const RUNTIME_ID: &str = "llama-runtime";
-pub const APPLE_SPEECH: &str = "apple-speech";
-
-pub fn apple_speech_available() -> bool {
-    #[cfg(target_os = "macos")]
-    return getnotic_platform::apple_language::available();
-    #[cfg(not(target_os = "macos"))]
-    false
-}
-
-pub fn apple_speech_asset(settings: &getnotic_core::Settings) -> String {
-    format!("{APPLE_SPEECH}:{}", settings.live_source_language)
-}
-
-pub fn is_apple_language_asset(id: &str) -> bool {
-    matches!(
-        id.split_once(':').map(|(family, _)| family),
-        Some(APPLE_SPEECH)
-    )
-}
-
-fn apple_asset(id: &str, download: bool) -> Result<bool> {
-    #[cfg(target_os = "macos")]
-    {
-        let language = id
-            .strip_prefix("apple-speech:")
-            .context("Missing Apple Speech language")?;
-        return getnotic_platform::apple_language::asset(language, download);
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (id, download);
-        Err(anyhow!("Apple language tools require macOS 26 or later."))
-    }
-}
-
 /// Models used for on-device translation behind the live socket.
 fn local_translation_requirements(settings: &getnotic_core::Settings) -> Vec<String> {
     if (crate::uses_local_realtime(settings)
@@ -97,7 +62,6 @@ enum ModelRef {
     Ocr,
     Pdfium,
     R2t2,
-    Lfm3,
 }
 
 impl Models {
@@ -111,9 +75,6 @@ impl Models {
     fn resolve(id: &str) -> Option<ModelRef> {
         if id == crate::r2t2::local::ID {
             return Some(ModelRef::R2t2);
-        }
-        if id == crate::lfm3::ID {
-            return Some(ModelRef::Lfm3);
         }
         if id == RUNTIME_ID {
             return Some(ModelRef::Runtime);
@@ -131,9 +92,6 @@ impl Models {
     }
 
     pub fn is_installed(&self, id: &str) -> bool {
-        if is_apple_language_asset(id) {
-            return apple_asset(id, false).unwrap_or_default();
-        }
         let paths = self.shared.library.paths();
         match Self::resolve(id) {
             Some(ModelRef::Gguf(entry)) => getnotic_ai::catalog::is_downloaded(paths, entry),
@@ -142,7 +100,6 @@ impl Models {
             Some(ModelRef::Ocr) => getnotic_ai::pdf_ocr::is_installed(paths),
             Some(ModelRef::Pdfium) => getnotic_ai::pdf_ocr::pdfium_installed(paths),
             Some(ModelRef::R2t2) => crate::r2t2::local::installed(paths),
-            Some(ModelRef::Lfm3) => crate::lfm3::installed(paths),
             None => false,
         }
     }
@@ -162,9 +119,7 @@ impl Models {
             .collect::<Vec<_>>();
         ids.extend(getnotic_speech::models::supporting_ids(true));
         if crate::uses_local_realtime(settings) {
-            if settings.lfm3_live_transcription {
-                ids.extend([crate::lfm3::ID.into(), RUNTIME_ID.into()]);
-            } else if settings.r2t2_live_transcription {
+            if settings.r2t2_live_transcription {
                 ids.extend([crate::r2t2::local::ID.into(), RUNTIME_ID.into()]);
             }
         }
@@ -197,15 +152,9 @@ impl Models {
     pub fn transcription_requirements(&self) -> Vec<String> {
         let settings = self.shared.settings();
         if crate::uses_local_realtime(&settings) {
-            if settings.lfm3_live_transcription {
-                return vec![crate::lfm3::ID.into(), RUNTIME_ID.into()];
-            }
             if settings.r2t2_live_transcription {
                 return vec![crate::r2t2::local::ID.into(), RUNTIME_ID.into()];
             }
-        }
-        if crate::uses_local_realtime(&settings) && settings.apple_live_transcription {
-            return vec![apple_speech_asset(&settings)];
         }
         let mut ids = configured_speech_model(&settings)
             .into_iter()
@@ -241,9 +190,6 @@ impl Models {
         if self.is_installed(crate::r2t2::local::ID) {
             installed.push(crate::r2t2::local::ID.into());
         }
-        if self.is_installed(crate::lfm3::ID) {
-            installed.push(crate::lfm3::ID.into());
-        }
         let runtime_backend = self.shared.runtime.installed_backend();
         if self.shared.runtime.usable_backend().is_some() {
             installed.push(RUNTIME_ID.to_string());
@@ -253,14 +199,6 @@ impl Models {
         }
         if getnotic_ai::pdf_ocr::pdfium_installed(self.shared.library.paths()) {
             installed.push(getnotic_ai::pdf_ocr::PDFIUM_ID.to_string());
-        }
-        for id in speech_requirements
-            .iter()
-            .filter(|id| is_apple_language_asset(id))
-        {
-            if self.is_installed(id) {
-                installed.push(id.clone());
-            }
         }
         let ready = |ids: Vec<String>| ids.iter().all(|id| installed.contains(id));
         let status = ModelStatus {
@@ -280,7 +218,6 @@ impl Models {
         let mut ids = self.meeting_requirements(true);
         ids.extend(local_translation_requirements(&self.shared.settings()));
         // System language packs are prepared explicitly from their model rows.
-        ids.retain(|id| !is_apple_language_asset(id));
         if self.shared.settings().semantic_search_enabled {
             ids.extend(self.embedding_requirements());
         }
@@ -325,7 +262,7 @@ impl Models {
         if missing.is_empty() {
             return Ok(true);
         }
-        if !allow_download || missing.iter().any(|id| is_apple_language_asset(id)) {
+        if !allow_download {
             return Ok(false);
         }
         for id in missing {
@@ -363,9 +300,6 @@ impl Models {
             Some(ModelRef::R2t2) => {
                 std::fs::remove_dir_all(crate::r2t2::local::path(&paths)).map_err(Into::into)
             }
-            Some(ModelRef::Lfm3) => {
-                std::fs::remove_dir_all(crate::lfm3::path(&paths)).map_err(Into::into)
-            }
             None => Err(anyhow!("unknown model {id}")),
         };
         if let Err(err) = result {
@@ -399,20 +333,6 @@ impl Models {
     }
 
     fn download_inner(&self, id: &str, cancel: &AtomicBool) -> Result<()> {
-        if is_apple_language_asset(id) {
-            self.shared.emit(EngineEvent::Download(DownloadUpdate {
-                id: id.to_string(),
-                done_bytes: 0,
-                total_bytes: 0,
-                finished: false,
-                error: None,
-            }));
-            anyhow::ensure!(
-                apple_asset(id, true)?,
-                "The Apple language pack was not installed."
-            );
-            return Ok(());
-        }
         let paths = self.shared.library.paths().clone();
         let model = Self::resolve(id).with_context(|| format!("unknown model {id}"))?;
         let name = match &model {
@@ -422,7 +342,6 @@ impl Models {
             ModelRef::Ocr => getnotic_ai::pdf_ocr::DISPLAY_NAME.to_string(),
             ModelRef::Pdfium => getnotic_ai::pdf_ocr::PDFIUM_DISPLAY_NAME.to_string(),
             ModelRef::R2t2 => crate::r2t2::local::MODEL.into(),
-            ModelRef::Lfm3 => crate::lfm3::MODEL.into(),
         };
         let shared = self.shared.clone();
         let id_owned = id.to_string();
@@ -454,7 +373,6 @@ impl Models {
         };
         match model {
             ModelRef::R2t2 => crate::r2t2::local::install(&paths, cancel, &mut progress),
-            ModelRef::Lfm3 => crate::lfm3::install(&paths, cancel, &mut progress),
             ModelRef::Gguf(entry) => {
                 let spec = getnotic_ai::catalog::download_spec(&paths, entry);
                 getnotic_ai::download::download(&spec, cancel, &mut progress)

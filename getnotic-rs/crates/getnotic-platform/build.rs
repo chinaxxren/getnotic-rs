@@ -49,10 +49,6 @@ fn main() {
         "EventKit",
         "UserNotifications",
         "Network",
-        "Speech",
-        "AVFoundation",
-        "CoreMedia",
-        "SwiftUI",
     ] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }

@@ -8,7 +8,6 @@ pub mod deepgram;
 pub mod events;
 pub mod groq;
 mod indexing;
-pub mod lfm3;
 pub mod library_ops;
 pub mod link_download;
 mod live_segments;
@@ -44,10 +43,7 @@ fn uses_local_realtime(settings: &Settings) -> bool {
 }
 
 pub use events::*;
-pub use models::{
-    APPLE_SPEECH, apple_speech_asset, apple_speech_available, is_apple_language_asset,
-    local_text_requirements,
-};
+pub use models::local_text_requirements;
 pub use recording::recover_unfinished_recordings;
 
 /// State every subsystem shares.

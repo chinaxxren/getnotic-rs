@@ -22,6 +22,21 @@ use crate::theme::{LbThemeExt as _, metric, ty};
 use crate::ui::{self, Ico};
 
 impl MeetingsPage {
+    pub(super) fn empty_start_button(&self) -> Button {
+        let data = self.data.clone();
+        Button::new("meetings-empty-start")
+            .debug_selector(|| "meetings-empty-start".into())
+            .primary()
+            .small()
+            .h(metric::CONTROL_HEIGHT)
+            .label(getnotic_i18n::tr("Start live transcription"))
+            .on_click(move |_, _, cx| {
+                data.update(cx, |data, cx| {
+                    data.open_live_transcription(getnotic_core::settings::ModelSource::Local, cx)
+                })
+            })
+    }
+
     /// Rebuilds the grouped rows when the library, query or recording changed.
     pub(super) fn rebuild_entries(&mut self, cx: &mut Context<Self>) {
         let data = self.data.read(cx);
@@ -247,7 +262,6 @@ impl MeetingsPage {
                     getnotic_i18n::tr("Try different words, a meeting title, or app."),
                 )
             };
-            let start_data = data_entity.clone();
             v_flex()
                 .flex_1()
                 .justify_center()
@@ -255,22 +269,7 @@ impl MeetingsPage {
                     ui::empty_state(Ico::AudioLines, title, message, cx)
                         .w_full()
                         .when(library_empty && self.query.is_empty(), |this| {
-                            this.child(
-                                div().pt(px(10.)).child(
-                                    Button::new("meetings-empty-start")
-                                        .primary()
-                                        .small()
-                                        .label(getnotic_i18n::tr("Start live transcription"))
-                                        .on_click(move |_, _, cx| {
-                                            start_data.update(cx, |data, cx| {
-                                                data.open_live_transcription(
-                                                    getnotic_core::settings::ModelSource::Local,
-                                                    cx,
-                                                )
-                                            })
-                                        }),
-                                ),
-                            )
+                            this.child(div().pt(px(10.)).child(self.empty_start_button()))
                         }),
                 )
                 .into_any_element()

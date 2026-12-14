@@ -473,6 +473,26 @@ impl Table {
         self.col_widths.len()
     }
 
+    /// Default-width tables fill the text column when there is enough space.
+    pub fn widths_in(&self, available: f32) -> Vec<f32> {
+        let columns = self.ncols();
+        let available = available.floor();
+        if columns == 0
+            || !available.is_finite()
+            || available <= columns as f32 * Self::DEFAULT_WIDTH
+            || self
+                .col_widths
+                .iter()
+                .any(|width| *width != Self::DEFAULT_WIDTH)
+        {
+            return self.col_widths.clone();
+        }
+        let each = (available / columns as f32).floor();
+        let mut widths = vec![each; columns];
+        widths[columns - 1] = available - each * (columns - 1) as f32;
+        widths
+    }
+
     /// The visible cell whose span covers slot `(r, c)`.
     pub fn origin(&self, r: usize, c: usize) -> (usize, usize) {
         for or in (0..=r).rev() {

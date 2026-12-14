@@ -15,6 +15,11 @@ use serde_json::json;
 
 pub const MODEL: &str = "Confucius4-R2T2";
 pub const ID: &str = "confucius4-r2t2-llama-cpp";
+// The model card distinguishes its optimized Chinese/English pair from cross-lingual support.
+pub const SUPPORTED_LANGUAGES: &[&str] = &[
+    "zh", "en", "fr", "de", "it", "ja", "ko", "pt", "ru", "es", "ar",
+];
+pub const OPTIMIZED_LANGUAGES: &[&str] = &["zh", "en"];
 const REPO: &str = "netease-youdao/Confucius4-R2T2-GGUF";
 const REV: &str = "86ff0251cb9f456b63aeef5f80137f104e22869a";
 const MODEL_FILE: &str = "Confucius4-R2T2-Q4_K_M.gguf";

@@ -50,6 +50,7 @@ pub enum Drag {
         x0: f32,
         w0: f32,
         live: f32,
+        available: f32,
     },
     /// Extending a row / column selection along its bar.
     Bars { table: BlockId, cols: bool },
@@ -89,8 +90,8 @@ impl Drag {
 
 impl Editor {
     /// Column widths a table is drawn with (live while one is dragged).
-    pub(super) fn table_widths(&self, id: BlockId, t: &Table) -> Vec<f32> {
-        let mut w = t.col_widths.clone();
+    pub(super) fn table_widths(&self, id: BlockId, t: &Table, available: f32) -> Vec<f32> {
+        let mut w = t.widths_in(available);
         if let Some(Drag::Resize {
             table, col, live, ..
         }) = &self.tables.drag
@@ -444,8 +445,12 @@ impl Editor {
         self.tables.scrolled = None;
         match d {
             Drag::Resize {
-                table, col, live, ..
-            } if self.core.table_set_width(table, col, live) => {
+                table,
+                col,
+                live,
+                available,
+                ..
+            } if self.core.table_set_width(table, col, live, available) => {
                 self.changed(window, cx);
                 // Resizing leaves the caret where it was, possibly off screen.
                 self.autoscroll = false;
@@ -724,6 +729,7 @@ impl R<'_> {
         b: &Block,
         t: &Table,
         root: bool,
+        available: f32,
         cx: &mut Context<Editor>,
     ) -> AnyElement {
         let ed = self.ed;
@@ -738,7 +744,7 @@ impl R<'_> {
             quote: false,
             width: 0.,
         };
-        let widths = ed.table_widths(id, t);
+        let widths = ed.table_widths(id, t, available);
         let n = widths.len();
         let nrows = t.rows.len();
         let total: f32 = widths.iter().sum();
@@ -1139,6 +1145,7 @@ impl R<'_> {
                                 x0: f32::from(ev.position.x),
                                 w0,
                                 live: w0,
+                                available,
                             });
                             cx.notify();
                         }),

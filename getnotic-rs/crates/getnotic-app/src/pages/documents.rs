@@ -8,14 +8,16 @@ use std::rc::Rc;
 
 use chrono::Datelike as _;
 use getnotic_document_core::model::{Align, BlockKind, Document};
-use getnotic_document_core::store::{Entry, Folder, Meta, Store, TRASH_DAYS, TrashEntry};
+use getnotic_document_core::store::{Entry, Meta, Store, TRASH_DAYS, TrashEntry};
 use getnotic_document_core::time::now;
 use getnotic_document_editor::{Editor, EditorEvent};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, Entity,
@@ -25,9 +27,10 @@ use gpui_kit::{
 };
 
 use super::Page;
+use super::folders::{FolderNote, FolderPage, FolderView, NoteFolder};
 use crate::state::{AppData, AskScope, Section};
 use crate::theme::{LbThemeExt as _, metric, ty};
-use crate::ui::{self, Ico};
+use crate::ui::{self, Ico, list_table};
 
 pub(super) fn write_markdown_export(
     doc: &Document,
@@ -99,8 +102,10 @@ pub struct DocumentsPage {
     data: Entity<AppData>,
     store: Option<Rc<RefCell<Store>>>,
     entries: Vec<Entry>,
-    pub(crate) folders: Vec<Folder>,
-    filter: DocumentFilter,
+    folders: Vec<NoteFolder>,
+    filter: FolderView,
+    list_page: usize,
+    folder_page: usize,
     trash_entries: Vec<TrashEntry>,
     show_trash: bool,
     editing: bool,
@@ -118,12 +123,6 @@ pub struct DocumentsPage {
     was_active: bool,
     floating_title_visible: bool,
     _subscriptions: Vec<Subscription>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum DocumentFilter {
-    Unfiled,
-    Folder(String),
 }
 
 impl DocumentsPage {
@@ -164,6 +163,7 @@ impl DocumentsPage {
                 cx.subscribe_in(&search, window, |page, input, event: &InputEvent, _, cx| {
                     if let InputEvent::Change = event {
                         page.query = input.read(cx).value().to_string();
+                        page.list_page = 1;
                         cx.notify();
                     }
                 }),
@@ -174,7 +174,9 @@ impl DocumentsPage {
             store,
             entries: Vec::new(),
             folders: Vec::new(),
-            filter: DocumentFilter::Unfiled,
+            filter: FolderView::Notes,
+            list_page: 1,
+            folder_page: 1,
             trash_entries: Vec::new(),
             show_trash: false,
             editing: false,
@@ -230,14 +232,28 @@ impl DocumentsPage {
     }
 
     fn reload(&mut self) {
-        self.folders = self
-            .store
-            .as_ref()
-            .map_or_else(Vec::new, |store| store.borrow().list_folders());
         self.entries = self
             .store
             .as_ref()
             .map_or_else(Vec::new, |store| store.borrow_mut().list());
+        let mut memberships = std::collections::HashMap::<_, std::collections::HashSet<_>>::new();
+        for entry in &self.entries {
+            for id in entry.meta.folder_ids() {
+                memberships.entry(id).or_default().insert(entry.id.clone());
+            }
+        }
+        self.folders = self.store.as_ref().map_or_else(Vec::new, |store| {
+            store
+                .borrow()
+                .list_folders()
+                .into_iter()
+                .map(|folder| NoteFolder {
+                    note_ids: memberships.remove(folder.id.as_str()).unwrap_or_default(),
+                    id: folder.id,
+                    name: folder.name,
+                })
+                .collect()
+        });
         self.entries
             .sort_by(|a, b| b.meta.modified.cmp(&a.meta.modified));
         log::info!(
@@ -246,23 +262,11 @@ impl DocumentsPage {
             self.entries.len(),
             self.folders.len()
         );
-        if let DocumentFilter::Folder(id) = &self.filter
+        if let FolderView::Folder(id) = &self.filter
             && !self.folders.iter().any(|folder| &folder.id == id)
         {
-            self.filter = DocumentFilter::Unfiled;
+            self.filter = FolderView::Folders;
         }
-    }
-
-    pub(crate) fn set_filter(&mut self, filter: DocumentFilter, cx: &mut Context<Self>) {
-        if self.draft.is_some() && !self.save_before_window_close(cx) {
-            return;
-        }
-        self.filter = filter;
-        self.reset_view(cx);
-    }
-
-    pub(crate) fn filter(&self) -> &DocumentFilter {
-        &self.filter
     }
 
     pub(crate) fn selected_document_id(&self) -> Option<&str> {
@@ -273,12 +277,11 @@ impl DocumentsPage {
         }
     }
 
-    fn reset_view(&mut self, cx: &mut Context<Self>) {
-        self.show_trash = false;
-        self.editing = false;
-        self.clear_editor();
-        self.reload();
-        cx.notify();
+    fn folder_store(&self) -> anyhow::Result<std::cell::RefMut<'_, Store>> {
+        self.store
+            .as_ref()
+            .map(|store| store.borrow_mut())
+            .ok_or_else(|| anyhow::anyhow!(getnotic_i18n::tr("Document library unavailable")))
     }
 
     fn clear_editor(&mut self) {
@@ -287,87 +290,6 @@ impl DocumentsPage {
         self.editor = None;
         self.editor_subscription = None;
         self.draft = None;
-    }
-
-    pub(crate) fn create_folder_dialog(page: Entity<Self>, window: &mut Window, cx: &mut App) {
-        let dialog = cx.new(|cx| CreateFolderDialog::new(page.clone(), None, window, cx));
-        window.open_dialog(cx, move |dialog_view, _, _| {
-            dialog_view
-                .w(px(420.))
-                .title(getnotic_i18n::tr("New folder"))
-                .child(dialog.clone())
-        });
-    }
-
-    pub(crate) fn rename_folder_dialog(
-        page: Entity<Self>,
-        folder: Folder,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let dialog = cx.new(|cx| CreateFolderDialog::new(page.clone(), Some(folder), window, cx));
-        window.open_dialog(cx, move |dialog_view, _, _| {
-            dialog_view
-                .w(px(420.))
-                .title(getnotic_i18n::tr("Rename folder"))
-                .child(dialog.clone())
-        });
-    }
-
-    pub(crate) fn delete_folder(
-        page: Entity<Self>,
-        folder: Folder,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let title = getnotic_i18n::format("Delete folder {0}?", &[("0", folder.name.clone())]);
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .w(px(420.))
-                .title(title.clone())
-                .child(div().child(getnotic_i18n::tr(
-                    "Notes in this folder will move to all notes.",
-                )))
-                .footer(
-                    h_flex()
-                        .justify_end()
-                        .gap(px(8.))
-                        .child(
-                            Button::new("folder-delete-cancel")
-                                .outline()
-                                .label(getnotic_i18n::tr("Cancel"))
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(
-                            Button::new("folder-delete-confirm")
-                                .danger()
-                                .label(getnotic_i18n::tr("Delete folder"))
-                                .on_click({
-                                    let page = page.clone();
-                                    let folder_id = folder.id.clone();
-                                    move |_, window, cx| {
-                                        let result = page.update(cx, |page, _| {
-                                            page.store
-                                                .as_ref()
-                                                .ok_or_else(|| {
-                                                    anyhow::anyhow!(getnotic_i18n::tr(
-                                                        "Document library unavailable"
-                                                    ))
-                                                })?
-                                                .borrow_mut()
-                                                .delete_folder(&folder_id)
-                                        });
-                                        if let Err(err) = result {
-                                            log::error!("could not delete folder: {err:#}");
-                                        } else {
-                                            page.update(cx, |page, _| page.reload());
-                                        }
-                                        window.close_dialog(cx);
-                                    }
-                                }),
-                        ),
-                )
-        });
     }
 
     fn reload_trash(&mut self) {
@@ -766,6 +688,7 @@ impl DocumentsPage {
                 }
                 EditorEvent::Search(query) => {
                     page.query = query.clone();
+                    page.list_page = 1;
                     page.search
                         .update(cx, |search, cx| search.set_value(query, window, cx));
                     cx.notify();
@@ -828,10 +751,11 @@ impl DocumentsPage {
         if self.store.is_none() {
             return;
         }
-        let target_folder = match &self.filter {
-            DocumentFilter::Folder(id) => Some(id.clone()),
-            DocumentFilter::Unfiled => None,
-        };
+        if self.filter == FolderView::Folders {
+            self.filter = FolderView::Notes;
+        }
+        let target_folder = self.filter.id().map(str::to_owned);
+        self.list_page = 1;
         let timestamp = now();
         let meta = Meta {
             created: timestamp,
@@ -935,19 +859,6 @@ impl DocumentsPage {
         cx.notify();
     }
 
-    fn move_to_folder(&mut self, id: String, folder_id: Option<String>, cx: &mut Context<Self>) {
-        let Some(store) = &self.store else { return };
-        if let Err(err) = store.borrow_mut().set_folder(&id, folder_id.as_deref()) {
-            self.error = Some(
-                getnotic_i18n::format("Could not move document: {0}", &[("0", format!("{err:#}"))])
-                    .into(),
-            );
-        } else {
-            self.reload();
-        }
-        cx.notify();
-    }
-
     fn restore(&mut self, id: String, cx: &mut Context<Self>) {
         let Some(store) = self.store.clone() else {
             return;
@@ -982,8 +893,21 @@ impl DocumentsPage {
         cx.notify();
     }
 
-    fn confirm_purge(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn confirm_purge(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let page = cx.entity();
+        let (title, detail, action) = if id.is_some() {
+            (
+                "Permanently delete this document?",
+                "This action cannot be undone.",
+                "Delete permanently",
+            )
+        } else {
+            (
+                "Empty Trash?",
+                "All documents in the Trash will be permanently deleted. This action cannot be undone.",
+                "Empty Trash",
+            )
+        };
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
                 .w(px(420.))
@@ -991,13 +915,9 @@ impl DocumentsPage {
                     div()
                         .text_size(ty::COLUMN_TITLE)
                         .font_weight(FontWeight::BOLD)
-                        .child(getnotic_i18n::tr("Permanently delete this document?")),
+                        .child(getnotic_i18n::tr(title)),
                 )
-                .child(
-                    div()
-                        .text_size(ty::BODY)
-                        .child(getnotic_i18n::tr("This action cannot be undone.")),
-                )
+                .child(div().text_size(ty::BODY).child(getnotic_i18n::tr(detail)))
                 .footer(
                     gpui_kit::component::h_flex()
                         .w_full()
@@ -1008,18 +928,20 @@ impl DocumentsPage {
                                 "document-purge-cancel",
                                 getnotic_i18n::tr("Cancel"),
                             )
+                            .debug_selector(|| "document-purge-cancel".into())
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
                         .child(
                             Button::new("document-purge-confirm")
+                                .debug_selector(|| "document-purge-confirm".into())
                                 .danger()
-                                .label(getnotic_i18n::tr("Delete permanently"))
+                                .label(getnotic_i18n::tr(action))
                                 .on_click({
                                     let page = page.clone();
                                     let id = id.clone();
                                     move |_, window, cx| {
-                                        page.update(cx, |page, cx| page.purge(id.clone(), cx));
                                         window.close_dialog(cx);
+                                        page.update(cx, |page, cx| page.purge(id.as_deref(), cx));
                                     }
                                 }),
                         ),
@@ -1027,9 +949,25 @@ impl DocumentsPage {
         });
     }
 
-    fn purge(&mut self, id: String, cx: &mut Context<Self>) {
+    fn purge(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
         let Some(store) = &self.store else { return };
-        if let Err(err) = store.borrow_mut().purge(&id) {
+        let result = match id {
+            Some(id) => store.borrow_mut().purge(id),
+            None => store.borrow_mut().empty_trash(),
+        };
+        if id.is_none() {
+            self.reload_trash();
+            self.data.update(cx, |data, cx| match result {
+                Ok(()) => data.show_message(getnotic_i18n::tr("Trash emptied"), cx),
+                Err(err) => data.show_error(
+                    getnotic_i18n::format(
+                        "Could not empty Trash: {0}",
+                        &[("0", format!("{err:#}"))],
+                    ),
+                    cx,
+                ),
+            });
+        } else if let Err(err) = result {
             self.error = Some(
                 getnotic_i18n::format(
                     "Could not permanently delete document: {0}",
@@ -1435,27 +1373,29 @@ impl DocumentsPage {
         .detach();
     }
 
-    fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.show_trash {
             return self.render_trash_list(cx);
         }
+        let surface = crate::ui::list_table::surface(cx);
+        if self.filter == FolderView::Folders {
+            return surface.child(self.folder_list(cx)).into_any_element();
+        }
         let query = self.query.trim().to_lowercase();
         let selected = self.selected.clone();
-        let filter = self.filter.clone();
-        let entries: Vec<Entry> = self
+        let filter = &self.filter;
+        let entries: Vec<_> = self
             .entries
             .iter()
             .filter(|entry| {
-                let in_filter = match &filter {
-                    DocumentFilter::Unfiled => entry.meta.folder_id.is_none(),
-                    DocumentFilter::Folder(id) => entry.meta.folder_id.as_deref() == Some(id),
-                };
+                let in_filter = filter
+                    .id()
+                    .is_none_or(|id| entry.meta.folder_ids().any(|folder| folder == id));
                 in_filter
                     && (query.is_empty()
                         || entry.title.to_lowercase().contains(&query)
                         || entry.body.to_lowercase().contains(&query))
             })
-            .cloned()
             .collect();
         log::info!(
             "document list rendered filter={:?} query={:?} rows={}",
@@ -1465,8 +1405,10 @@ impl DocumentsPage {
         );
         let mono = cx.theme().mono_font_family.clone();
         let page = cx.entity();
-        let rows = entries
-            .into_iter()
+        let pagination = list_table::Pagination::new(&mut self.list_page, entries.len());
+        let rows = entries[pagination.range()]
+            .iter()
+            .copied()
             .enumerate()
             .map(|(ix, entry)| {
                 let id = entry.id.clone();
@@ -1477,11 +1419,9 @@ impl DocumentsPage {
                     .as_ref()
                     .filter(|(rename_id, _)| rename_id == &id)
                     .map(|(_, input)| input.clone());
-                let title: SharedString = if entry.title.trim().is_empty() {
-                    getnotic_i18n::tr("Untitled").into()
-                } else {
-                    entry.title.clone().into()
-                };
+                let renaming = rename_input.is_some();
+                let folder_note = document_note(entry);
+                let title: SharedString = folder_note.title.clone().into();
                 let title_cell = match rename_input {
                     Some(input) => gpui_kit::component::v_flex()
                         .w_full()
@@ -1542,86 +1482,44 @@ impl DocumentsPage {
                 let rename_page = page.clone();
                 let delete_page = page.clone();
                 let delete_id = id.clone();
-                let move_page = page.clone();
-                let move_id = id.clone();
-                let folders = self.folders.clone();
-                let actions = crate::ui::list_table::more_actions_button(
-                    format!("document-more-{id}"),
-                    move |mut menu: PopupMenu, window, cx| {
-                        let rename_page = rename_page.clone();
-                        let rename_id = rename_id.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(getnotic_i18n::tr("Rename"))
-                                .icon(ui::violet_icon(Ico::Pencil))
-                                .on_click(move |_, window, cx| {
-                                    rename_page.update(cx, |page, cx| {
-                                        page.start_rename(rename_id.clone(), window, cx)
-                                    })
-                                }),
-                        );
-                        let submenu_page = move_page.clone();
-                        let document_id = move_id.clone();
-                        let page_for_unfiled = move_page.clone();
-                        let folders = folders.clone();
-                        menu = menu.submenu_with_icon(
-                            Some(ui::violet_icon(Ico::Folder)),
-                            getnotic_i18n::tr("Move"),
-                            window,
-                            cx,
-                            move |mut submenu, _, _| {
-                                for folder in folders.iter().cloned() {
-                                    let page = submenu_page.clone();
-                                    let document_id = document_id.clone();
-                                    submenu = submenu.item(
-                                        PopupMenuItem::new(folder.name.clone()).on_click(
-                                            move |_, _, cx| {
-                                                page.update(cx, |page, cx| {
-                                                    page.move_to_folder(
-                                                        document_id.clone(),
-                                                        Some(folder.id.clone()),
-                                                        cx,
-                                                    )
-                                                })
-                                            },
-                                        ),
-                                    );
-                                }
-                                let page = page_for_unfiled.clone();
-                                let document_id = document_id.clone();
-                                submenu.separator().item(
-                                    PopupMenuItem::new(getnotic_i18n::tr("Uncategorized"))
-                                        .on_click(move |_, _, cx| {
-                                            page.update(cx, |page, cx| {
-                                                page.move_to_folder(document_id.clone(), None, cx)
-                                            })
-                                        }),
-                                )
-                            },
-                        );
-                        let page = delete_page.clone();
-                        let delete_id = delete_id.clone();
-                        menu = menu.separator().item(
-                            PopupMenuItem::new(getnotic_i18n::tr("Delete"))
-                                .icon(ui::violet_icon(Ico::Trash))
-                                .on_click(move |_, window, cx| {
-                                    page.update(cx, |page, cx| {
-                                        page.confirm_delete(delete_id.clone(), window, cx)
-                                    })
-                                }),
-                        );
-                        menu
+                let folder_page = page.clone();
+                let rename_delete = crate::ui::list_table::rename_delete_menu(
+                    move |_, window, cx| {
+                        rename_page.update(cx, |page, cx| {
+                            page.start_rename(rename_id.clone(), window, cx)
+                        });
+                    },
+                    move |_, window, cx| {
+                        delete_page.update(cx, |page, cx| {
+                            page.confirm_delete(delete_id.clone(), window, cx)
+                        });
                     },
                 );
-                crate::ui::list_table::row(
+                let actions = crate::ui::list_table::more_actions_button(
+                    format!("document-more-{id}"),
+                    move |menu, window, cx| {
+                        let menu = Self::folder_membership_action(
+                            folder_page.clone(),
+                            folder_note.clone(),
+                            menu,
+                        );
+                        rename_delete(menu, window, cx)
+                    },
+                );
+                crate::ui::list_table::row_with_memberships(
                     ("document-row", ix),
                     title_cell,
+                    self.folder_memberships(ix, &id, cx),
                     crate::ui::list_table::time_label(modified, mono.clone(), cx),
-                    actions,
+                    h_flex()
+                        .debug_selector(|| format!("document-actions-{ix}"))
+                        .child(actions),
                     active,
                     ix > 0,
-                    false,
+                    true,
                     cx,
                 )
+                .when(renaming, |row| row.min_h(px(72.)))
                 .cursor_pointer()
                 .on_click({
                     let page = page.clone();
@@ -1633,7 +1531,7 @@ impl DocumentsPage {
             })
             .collect::<Vec<_>>();
         let has_rows = !rows.is_empty();
-        let header = crate::ui::list_table::header(cx);
+        let header = crate::ui::list_table::header_with_memberships(cx);
         let body: AnyElement = if !has_rows {
             v_flex()
                 .flex_1()
@@ -1641,31 +1539,45 @@ impl DocumentsPage {
                 .items_center()
                 .justify_center()
                 .child(
-                    ui::empty_state(
-                        Ico::FileText,
-                        getnotic_i18n::tr("No documents yet"),
-                        getnotic_i18n::tr("Create a document to start writing."),
-                        cx,
-                    )
+                    if !query.is_empty() {
+                        ui::empty_state(
+                            Ico::Search,
+                            getnotic_i18n::tr("No matching notes found"),
+                            "",
+                            cx,
+                        )
+                    } else if filter.id().is_some() {
+                        ui::empty_state(
+                            Ico::Folder,
+                            getnotic_i18n::tr("This folder is empty"),
+                            "",
+                            cx,
+                        )
+                    } else {
+                        ui::empty_state(
+                            Ico::FileText,
+                            getnotic_i18n::tr("No documents yet"),
+                            getnotic_i18n::tr("Create a document to start writing."),
+                            cx,
+                        )
+                    }
                     .w_full(),
                 )
                 .into_any_element()
         } else {
-            gpui_kit::component::v_flex()
-                .id("document-rows")
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .overflow_y_scroll()
-                .children(rows)
+            pagination
+                .rows("document-rows", rows, cx)
                 .into_any_element()
         };
-        crate::ui::list_table::page_frame()
-            .child(
-                crate::ui::list_table::surface(cx)
-                    .when(has_rows, |surface| surface.child(header))
-                    .child(body),
-            )
+        surface
+            .when(has_rows, |surface| surface.child(header))
+            .child(body)
+            .when(has_rows, |surface| {
+                surface.child(pagination.footer(None, cx, |page, target, cx| {
+                    page.finish_rename(true, cx);
+                    page.list_page = target;
+                }))
+            })
             .into_any_element()
     }
 
@@ -1727,7 +1639,7 @@ impl DocumentsPage {
                                 .icon(ui::violet_icon(Ico::Trash))
                                 .on_click(move |_, window, cx| {
                                     purge_page.update(cx, |page, cx| {
-                                        page.confirm_purge(purge_id.clone(), window, cx)
+                                        page.confirm_purge(Some(purge_id.clone()), window, cx)
                                     })
                                 }),
                         )
@@ -1771,132 +1683,118 @@ impl DocumentsPage {
                     cx,
                 )))
             });
-        v_flex()
-            .size_full()
-            .items_center()
-            .overflow_y_scrollbar()
+        crate::ui::list_table::surface(cx)
             .child(
-                v_flex()
-                    .w_full()
-                    .max_w(metric::READING_MAX_WIDTH + px(56.))
-                    .h_full()
-                    .min_h_0()
-                    .px(metric::DETAIL_PADDING)
-                    .py(metric::DETAIL_PADDING)
+                gpui_kit::component::h_flex()
+                    .px(px(24.))
+                    .py(px(8.))
+                    .justify_end()
                     .child(
-                        crate::ui::list_table::surface(cx)
-                            .child(crate::ui::list_table::header(cx))
-                            .child(body),
+                        Button::new("document-empty-trash")
+                            .debug_selector(|| "document-empty-trash".into())
+                            .outline()
+                            .small()
+                            .disabled(self.trash_entries.is_empty())
+                            .label(getnotic_i18n::tr("Empty Trash"))
+                            .on_click(move |_, window, cx| {
+                                page.update(cx, |page, cx| page.confirm_purge(None, window, cx));
+                            }),
                     ),
             )
+            .child(crate::ui::list_table::header(cx))
+            .child(body)
             .into_any_element()
     }
 }
 
-struct CreateFolderDialog {
-    page: Entity<DocumentsPage>,
-    folder_id: Option<String>,
-    name: Entity<InputState>,
-    error: Option<SharedString>,
+fn document_note(entry: &Entry) -> FolderNote {
+    FolderNote {
+        id: entry.id.clone(),
+        title: if entry.title.trim().is_empty() {
+            getnotic_i18n::tr("Untitled").to_owned()
+        } else {
+            entry.title.clone()
+        },
+    }
 }
 
-impl CreateFolderDialog {
-    fn new(
-        page: Entity<DocumentsPage>,
-        folder: Option<Folder>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let default_name = folder
-            .as_ref()
-            .map(|folder| folder.name.clone())
-            .unwrap_or_default();
-        let name = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(getnotic_i18n::tr("Folder name"))
-                .default_value(default_name)
-        });
-        Self {
-            page,
-            folder_id: folder.map(|folder| folder.id),
-            name,
-            error: None,
-        }
+impl FolderPage for DocumentsPage {
+    fn folders(&self) -> &[NoteFolder] {
+        &self.folders
+    }
+    fn folder_page(&mut self) -> &mut usize {
+        &mut self.folder_page
+    }
+    fn folder_view(&self) -> &FolderView {
+        &self.filter
+    }
+    fn can_manage_folders(&self, _: &App) -> bool {
+        self.store.is_some()
     }
 
-    fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.name.read(cx).value().trim().to_string();
-        if name.is_empty() {
-            self.error = Some(getnotic_i18n::tr("Folder name cannot be empty").into());
-            cx.notify();
+    fn select_folder_view(&mut self, view: FolderView, cx: &mut Context<Self>) {
+        if (self.rename.is_some() || self.draft.is_some() || self.editing)
+            && !self.save_before_window_close(cx)
+        {
             return;
         }
-        let folder_id = self.folder_id.clone();
-        let result = self.page.update(cx, |page, _| {
-            let store = page.store.as_ref().ok_or_else(|| {
-                anyhow::anyhow!(getnotic_i18n::tr("Document library unavailable"))
-            })?;
-            if let Some(id) = folder_id {
-                store.borrow_mut().rename_folder(&id, &name)
-            } else {
-                store.borrow_mut().create_folder(&name).map(|_| ())
-            }
-        });
-        match result {
-            Ok(_) => {
-                self.page.update(cx, |page, _| page.reload());
-                window.close_dialog(cx);
-            }
-            Err(err) => {
-                self.error = Some(
-                    getnotic_i18n::format(
-                        if self.folder_id.is_some() {
-                            "Could not rename folder: {0}"
-                        } else {
-                            "Could not create folder: {0}"
-                        },
-                        &[("0", format!("{err:#}"))],
-                    )
-                    .into(),
-                );
-                cx.notify();
-            }
-        }
+        self.show_trash = false;
+        self.editing = false;
+        self.clear_editor();
+        self.filter = view;
+        self.list_page = 1;
+        self.reload();
+        cx.notify();
     }
-}
 
-impl Render for CreateFolderDialog {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let error = self.error.clone();
-        v_flex()
-            .gap(px(14.))
-            .child(Input::new(&self.name))
-            .when_some(error, |this, error| {
-                this.child(div().text_color(cx.lb().attention_text).child(error))
-            })
-            .child(
-                h_flex()
-                    .justify_end()
-                    .gap(px(8.))
-                    .child(
-                        Button::new("folder-cancel")
-                            .outline()
-                            .label(getnotic_i18n::tr("Cancel"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        Button::new("folder-create")
-                            .primary()
-                            .label(getnotic_i18n::tr(if self.folder_id.is_some() {
-                                "Save"
-                            } else {
-                                "Create"
-                            }))
-                            .on_click(
-                                cx.listener(move |this, _, window, cx| this.create(window, cx)),
-                            ),
-                    ),
-            )
+    fn folder_notes(&self, _: &App) -> Vec<FolderNote> {
+        self.entries.iter().map(document_note).collect()
+    }
+
+    fn save_folder(
+        &mut self,
+        id: Option<String>,
+        name: String,
+        add: Vec<String>,
+        remove: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        let folder = self
+            .folder_store()?
+            .save_folder(id.as_deref(), &name, &add, &remove)?;
+        self.select_folder_view(
+            FolderView::saved(folder.id, id.is_some() || !add.is_empty()),
+            cx,
+        );
+        Ok(())
+    }
+
+    fn delete_folder(&mut self, id: String, cx: &mut Context<Self>) -> anyhow::Result<()> {
+        let result = self
+            .folder_store()
+            .and_then(|mut store| store.delete_folder(&id));
+        if result.is_err() {
+            self.data.update(cx, |data, cx| {
+                data.show_error(getnotic_i18n::tr("Could not delete folder."), cx)
+            });
+            return result;
+        }
+        self.select_folder_view(FolderView::Folders, cx);
+        Ok(())
+    }
+
+    fn save_folder_memberships(
+        &mut self,
+        note_id: String,
+        add: Option<String>,
+        remove: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        self.folder_store()?
+            .change_folders(&note_id, add.as_deref(), &remove)?;
+        self.reload();
+        cx.notify();
+        Ok(())
     }
 }
 
@@ -1906,6 +1804,9 @@ impl Page for DocumentsPage {
     }
 
     fn leading(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.editing && !self.show_trash {
+            return Some(self.folder_heading("Text notes", cx));
+        }
         if !self.editing || self.selected.is_none() {
             return None;
         }
@@ -1917,18 +1818,23 @@ impl Page for DocumentsPage {
         )
     }
 
-    fn toolbar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let page = cx.entity();
         let e = crate::ui::echo::echo(cx);
-        let toolbar = div().flex().items_center().gap(px(8.));
-        let toolbar = toolbar.when(!self.editing && !self.show_trash, |toolbar| {
-            toolbar.child(
-                Input::new(&self.search)
-                    .w(px(192.))
-                    .prefix(ui::icon(Ico::Search, px(14.), e.muted))
-                    .cleanable(true),
-            )
-        });
+        let compact = self.filter.compact_toolbar(window);
+        let compact_import = compact && self.filter.id().is_some();
+        let toolbar = div().flex().min_w_0().items_center().gap(px(8.));
+        let toolbar = toolbar.when(
+            !self.editing && !self.show_trash && self.filter != FolderView::Folders,
+            |toolbar| {
+                toolbar.child(
+                    Input::new(&self.search)
+                        .w(if compact { px(140.) } else { px(192.) })
+                        .prefix(ui::icon(Ico::Search, px(14.), e.muted))
+                        .cleanable(true),
+                )
+            },
+        );
         let toolbar = toolbar.when(!self.editing, |toolbar| {
             toolbar
                 .when(self.show_trash, |toolbar| {
@@ -1973,7 +1879,16 @@ impl Page for DocumentsPage {
                                 .border_color(e.border)
                                 .bg(e.card)
                                 .text_color(e.text)
-                                .label(getnotic_i18n::tr("Import"))
+                                .when(compact_import, |button| {
+                                    button
+                                        .w(metric::CONTROL_HEIGHT)
+                                        .icon(ui::violet_icon(Ico::Upload))
+                                        .accessibility_label(getnotic_i18n::tr("Local import"))
+                                        .tooltip(getnotic_i18n::tr("Local import"))
+                                })
+                                .when(!compact_import, |button| {
+                                    button.label(getnotic_i18n::tr("Local import"))
+                                })
                                 .on_click({
                                     let page = page.clone();
                                     move |_, window, cx| {
@@ -1981,6 +1896,7 @@ impl Page for DocumentsPage {
                                     }
                                 }),
                         )
+                        .children(self.folder_action(cx))
                 })
         });
         let toolbar = toolbar.when(self.editing, |toolbar| {
@@ -2037,6 +1953,208 @@ mod tests {
     use super::*;
     use crate::state::AppHandle;
     use getnotic_core::{Library, LibraryPaths, Settings};
+
+    #[gpui::test]
+    fn text_note_folders_share_the_picker_and_keep_prior_memberships(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let library = Library::open(LibraryPaths::new(root.path().join("meetings"))).unwrap();
+        let mut store = Store::open_at(root.path().join("documents")).unwrap();
+        let (id, _) = store.create().unwrap();
+        let old = store
+            .create_folder("Archive of quarterly reviews and working notes")
+            .unwrap();
+        store.set_folder(&id, Some(&old.id)).unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+            crate::theme::apply(false, None, cx);
+            let data = cx.new(|_| AppData::new(library, Settings::default()));
+            cx.set_global(AppHandle(data));
+        });
+        let mut documents = None;
+        let window = cx.add_window(|window, cx| {
+            let page = cx.new(|cx| DocumentsPage::with_store(Ok(store), window, cx));
+            documents = Some(page.clone());
+            let host = crate::shell::PageWithToolbar::new(page, cx);
+            gpui_kit::component::Root::new(host, window, cx)
+        });
+        let page = documents.unwrap();
+        let mut view = gpui::VisualTestContext::from_window(window.into(), cx);
+        let click = |view: &mut gpui::VisualTestContext, selector| {
+            let bounds = view
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("missing {selector}"));
+            view.simulate_click(bounds.center(), Default::default());
+            view.run_until_parked();
+            view.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        view.simulate_resize(gpui_kit::size(px(720.), px(640.)));
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(view.debug_bounds("Text notes").unwrap().bottom() <= metric::TOOLBAR_HEIGHT);
+        assert_eq!(
+            view.debug_bounds("note-columns").unwrap().top(),
+            metric::TOOLBAR_HEIGHT
+        );
+        click(&mut view, "folder-link-0-0");
+        assert!(view.debug_bounds("meeting-folder-edit").unwrap().right() <= px(720.));
+        view.update(|_, cx| assert_eq!(page.read(cx).filter.id(), Some(old.id.as_str())));
+        click(&mut view, "meeting-folder-back");
+        click(&mut view, "meeting-folder-create");
+        view.simulate_input("Work");
+        click(&mut view, "meeting-folder-note-0");
+        click(&mut view, "meeting-folder-save");
+        view.update(|_, cx| assert_eq!(page.read(cx).entries[0].meta.folder_ids().count(), 2));
+        click(&mut view, "meeting-folder-edit");
+        click(&mut view, "meeting-folder-note-0");
+        click(&mut view, "meeting-folder-save");
+        assert!(view.debug_bounds("folder-link-0-0").is_none());
+        click(&mut view, "meeting-folder-back");
+        click(&mut view, "Text notes");
+        click(&mut view, "document-actions-0");
+        view.simulate_keystrokes("down enter");
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        click(&mut view, "folder-choice-1");
+        click(&mut view, "folder-membership-save");
+        assert!(view.debug_bounds("folder-link-0-1").is_some());
+        let persisted = Store::open_at(root.path().join("documents"))
+            .unwrap()
+            .list();
+        assert_eq!(persisted[0].meta.folder_ids().count(), 2);
+        assert_eq!(persisted[0].id, id);
+        click(&mut view, "document-actions-0");
+        view.simulate_keystrokes("down enter");
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        click(&mut view, "meeting-folder-membership-new");
+        view.simulate_input("Project");
+        click(&mut view, "meeting-folder-save");
+        view.update(|_, cx| {
+            let page = page.read(cx);
+            let project = page.folders.iter().find(|f| f.name == "Project").unwrap();
+            assert!(project.note_ids.contains(&id));
+            assert_eq!(page.filter.id(), Some(project.id.as_str()));
+            let mut store = page.folder_store().unwrap();
+            for i in page.folders.len()..16 {
+                store.create_folder(&format!("Folder {i}")).unwrap();
+            }
+        });
+        click(&mut view, "meeting-folder-back");
+        assert!(view.debug_bounds("meeting-folder-open-14").is_some());
+        assert!(view.debug_bounds("meeting-folder-open-15").is_none());
+        list_table::click_control(&mut view, "history-next");
+        assert!(view.debug_bounds("meeting-folder-open-0").is_some());
+        assert!(view.debug_bounds("meeting-folder-open-1").is_none());
+        view.update(|_, cx| {
+            page.update(cx, |page, cx| {
+                page.delete_folder(page.folders[15].id.clone(), cx).unwrap();
+            });
+        });
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(view.debug_bounds("meeting-folder-open-14").is_some());
+        view.update(|_, cx| assert_eq!(page.read(cx).folder_page, 1));
+    }
+
+    #[gpui::test]
+    fn document_and_trash_lists_fill_the_pane(cx: &mut gpui_kit::TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let library = Library::open(LibraryPaths::new(root.path().join("meetings"))).unwrap();
+        let store = Store::open_at(root.path().join("documents")).unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(false, None, cx);
+            let data = cx.new(|_| AppData::new(library, Settings::default()));
+            cx.set_global(AppHandle(data));
+        });
+        let mut documents = None;
+        let window = cx.add_window(|window, cx| {
+            let page = cx.new(|cx| DocumentsPage::with_store(Ok(store), window, cx));
+            documents = Some(page.clone());
+            gpui_kit::component::Root::new(page, window, cx)
+        });
+        let mut view = gpui::VisualTestContext::from_window(window.into(), cx);
+        crate::ui::list_table::assert_fills_pane(&mut view);
+        assert!(view.debug_bounds("history-footer").is_none());
+        let documents = documents.unwrap();
+        view.update(|_, cx| {
+            documents.update(cx, |page, cx| {
+                {
+                    let mut store = page.folder_store().unwrap();
+                    for i in 0..11 {
+                        let (id, _) = store.create().unwrap();
+                        store.rename(&id, &format!("Note {i}")).unwrap();
+                    }
+                }
+                page.reload();
+                cx.notify();
+            });
+        });
+        list_table::assert_fills_pane(&mut view);
+        assert!(view.debug_bounds("document-actions-9").is_some());
+        assert!(view.debug_bounds("document-actions-10").is_none());
+        list_table::click_control(&mut view, "history-next");
+        assert!(view.debug_bounds("document-actions-0").is_some());
+        assert!(view.debug_bounds("document-actions-1").is_none());
+        view.update(|window, cx| {
+            let search = documents.read(cx).search.clone();
+            search.update(cx, |input, cx| input.replace_all("Note", window, cx));
+        });
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        view.update(|_, cx| assert_eq!(documents.read(cx).query, "Note"));
+        assert!(view.debug_bounds("document-actions-9").is_some());
+        view.update(|_, cx| documents.update(cx, |page, cx| page.open_trash(cx)));
+        crate::ui::list_table::assert_fills_pane(&mut view);
+    }
+
+    #[gpui::test]
+    fn empty_trash_requires_confirmation_and_refreshes_the_list(cx: &mut gpui_kit::TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let library = Library::open(LibraryPaths::new(root.path().join("meetings"))).unwrap();
+        let mut store = Store::open_at(root.path().join("documents")).unwrap();
+        let (id, _) = store.create().unwrap();
+        store.delete(&id, None).unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+            crate::theme::apply(false, None, cx);
+            let data = cx.new(|_| AppData::new(library, Settings::default()));
+            cx.set_global(AppHandle(data));
+        });
+        let window = cx.add_window(|window, cx| {
+            let documents = cx.new(|cx| DocumentsPage::with_store(Ok(store), window, cx));
+            let settings =
+                cx.new(|cx| super::super::settings::SettingsPage::new(window, documents, cx));
+            gpui_kit::component::Root::new(settings, window, cx)
+        });
+        let mut view = gpui::VisualTestContext::from_window(window.into(), cx);
+        view.simulate_resize(gpui::size(px(800.), px(760.)));
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        let click = |view: &mut gpui::VisualTestContext, selector| {
+            let bounds = view
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("missing {selector}"));
+            view.simulate_click(bounds.center(), Default::default());
+            view.run_until_parked();
+            view.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let trash_len = || {
+            Store::open_at(root.path().join("documents"))
+                .unwrap()
+                .list_trash()
+                .len()
+        };
+        click(&mut view, "settings-trash");
+        click(&mut view, "document-empty-trash");
+        assert_eq!(trash_len(), 1);
+        click(&mut view, "document-purge-cancel");
+        assert_eq!(trash_len(), 1);
+        click(&mut view, "document-empty-trash");
+        click(&mut view, "document-purge-confirm");
+        assert_eq!(trash_len(), 0);
+        click(&mut view, "document-empty-trash");
+        assert!(view.debug_bounds("document-purge-confirm").is_none());
+    }
 
     #[test]
     fn markdown_export_copies_images_to_a_named_sibling_directory() {
@@ -2132,7 +2250,7 @@ mod tests {
         let library = Library::open(LibraryPaths::new(root.path().join("meetings"))).unwrap();
         let mut store = Store::open_at(root.path().join("documents")).unwrap();
         let folder = store.create_folder("Work").unwrap();
-        let filter = DocumentFilter::Folder(folder.id.clone());
+        let filter = FolderView::Folder(folder.id.clone());
         cx.update(|cx| {
             gpui_kit::init(cx);
             let data = cx.new(|_| AppData::new(library, Settings::default()));
@@ -2143,7 +2261,7 @@ mod tests {
             .update(cx, |_, window, cx| {
                 let page = cx.new(|cx| DocumentsPage::with_store(Ok(store), window, cx));
                 page.update(cx, |page, cx| {
-                    page.set_filter(filter, cx);
+                    page.select_folder_view(filter, cx);
                     page.create(window, cx);
                 });
                 assert!(page.read(cx).editing);

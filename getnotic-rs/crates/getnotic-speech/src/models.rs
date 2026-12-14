@@ -1,6 +1,5 @@
 //! Speech model catalog: transcription models plus voice activity detection
-//! and speaker separation, all sherpa-onnx exports pinned by URL, size and
-//! SHA-256 (GitHub release assets of `k2-fsa/sherpa-onnx`).
+//! and speaker separation, pinned by URL, size and SHA-256.
 //!
 //! Most models are one `.tar.bz2` archive extracted into [`model_dir`]. Some
 //! Hugging Face exports are pinned as several files and downloaded into the
@@ -28,6 +27,8 @@ pub enum Family {
     SenseVoice,
     /// Whisper encoder/decoder; language fixed per recognizer, 30 s windows.
     Whisper,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    CohereNano,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,7 +163,27 @@ pub const VAD_MODEL: &str = "silero-vad";
 pub const SEGMENTATION_MODEL: &str = "pyannote-segmentation-3.0";
 pub const EMBEDDING_MODEL: &str = "speaker-titanet-small";
 
-static MODELS: [SpeechModel; 10] = [
+static MODELS: &[SpeechModel] = &[
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    SpeechModel {
+        id: "cohere-transcribe-2.0-nano",
+        display_name: "Cohere Transcribe 2 Nano",
+        kind: ModelKind::Transcription(Family::CohereNano),
+        languages: &[
+            "ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh",
+        ],
+        archive: DownloadInfo {
+            url: "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/cohere-transcribe-2.0-nano-Q4_K_M.gguf",
+            sha256: "96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81",
+            size: 334_728_224,
+            archive_root: None,
+        },
+        downloads: &[],
+        files: &["cohere-transcribe-2.0-nano-Q4_K_M.gguf"],
+        summary: "14 languages including Mandarin and English. Supports chunked live transcription.",
+        license: "Apache-2.0",
+        supports_prompt: false,
+    },
     SpeechModel {
         id: DEFAULT_TRANSCRIPTION_MODEL,
         display_name: "Qwen3-ASR 0.6B",
@@ -377,20 +398,22 @@ const WHISPER_LARGE_V3_SHA256: &str =
 
 /// Every speech model: transcription models first, then VAD and speaker separation.
 pub fn all() -> &'static [SpeechModel] {
-    &MODELS
+    MODELS
 }
 
+const SUPPORT_START: usize = MODELS.len() - 3;
+
 pub fn transcription_models() -> &'static [SpeechModel] {
-    &MODELS[..7]
+    &MODELS[..SUPPORT_START]
 }
 
 pub fn vad_model() -> &'static SpeechModel {
-    &MODELS[7]
+    &MODELS[SUPPORT_START]
 }
 
 /// Segmentation and speaker-embedding models used for "Separate speakers".
 pub fn diarization_models() -> &'static [SpeechModel] {
-    &MODELS[8..10]
+    &MODELS[SUPPORT_START + 1..]
 }
 
 pub fn find(id: &str) -> Option<&'static SpeechModel> {
@@ -475,7 +498,7 @@ pub fn download_part_dest(
 /// pinned multi-file export, into the downloader's verified staging paths.
 /// The normal model installer then performs extraction and final validation.
 pub fn import_local(paths: &LibraryPaths, sources: &[PathBuf]) -> Result<&'static SpeechModel> {
-    import_from_catalog(paths, sources, &MODELS)
+    import_from_catalog(paths, sources, MODELS)
 }
 
 fn import_from_catalog<'a>(
@@ -735,6 +758,19 @@ pub fn uninstall(paths: &LibraryPaths, model: &SpeechModel) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn cohere_nano_is_a_downloadable_transcription_model() {
+        let model = transcription_models()
+            .iter()
+            .find(|model| model.id == "cohere-transcribe-2.0-nano")
+            .expect("Cohere Nano must appear in the transcription catalog");
+        assert_eq!(model.family(), Some(Family::CohereNano));
+        assert!(model.supports_language("zh") && model.supports_language("en"));
+        assert_eq!(download_info(model).size, 334_728_224);
+        assert!(!is_archive(model));
+    }
+
     const RELEASES: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download";
     const FIXTURE_PARTS: [DownloadPart; 2] = [
         DownloadPart {
@@ -776,7 +812,13 @@ mod tests {
         for model in all() {
             assert!(ids.insert(model.id), "duplicate id {}", model.id);
             if model.downloads.is_empty() {
-                assert!(model.archive.url.starts_with(RELEASES), "{}", model.id);
+                assert!(
+                    model.archive.url.starts_with(RELEASES)
+                        || (!is_archive(model)
+                            && model.archive.url.starts_with("https://huggingface.co/")),
+                    "{}",
+                    model.id
+                );
             } else {
                 assert_eq!(
                     model.downloads.iter().map(|part| part.size).sum::<u64>(),

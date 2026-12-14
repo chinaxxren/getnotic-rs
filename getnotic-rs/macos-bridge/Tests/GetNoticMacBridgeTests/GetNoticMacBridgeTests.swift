@@ -15,27 +15,4 @@ final class GetNoticMacBridgeTests: XCTestCase {
         XCTAssertEqual(Array(remaining.prefix(count)), [4, 5, 6, 7, 8])
     }
 
-    @MainActor
-    func testAppleSpeechChecksInstalledAssetsWithoutDownloading() async throws {
-        guard appleSpeechAvailable() else {
-            throw XCTSkip("Apple Speech is unavailable.")
-        }
-        let status: Int32 = await withCheckedContinuation { continuation in
-            let context = Unmanaged.passRetained(AppleAssetCheck(continuation)).toOpaque()
-            "en".withCString { source in
-                appleSpeechAsset(source, false, context) { context, status, _ in
-                    Unmanaged<AppleAssetCheck>.fromOpaque(context!).takeRetainedValue()
-                        .continuation.resume(returning: status)
-                }
-            }
-        }
-        XCTAssertTrue(status == 0 || status == 1)
-    }
-}
-
-private final class AppleAssetCheck {
-    let continuation: CheckedContinuation<Int32, Never>
-    init(_ continuation: CheckedContinuation<Int32, Never>) {
-        self.continuation = continuation
-    }
 }

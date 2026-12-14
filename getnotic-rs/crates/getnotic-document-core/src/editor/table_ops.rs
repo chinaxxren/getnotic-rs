@@ -358,17 +358,17 @@ impl Core {
         self.caret_in_cell(s.table, s.anchor.0, s.anchor.1);
     }
 
-    /// Commits a column resize; false when nothing changed.
-    pub fn table_set_width(&mut self, table: BlockId, col: usize, w: f32) -> bool {
+    /// Commits a column resize, keeping the other columns at their displayed widths.
+    pub fn table_set_width(&mut self, table: BlockId, col: usize, w: f32, available: f32) -> bool {
         let w = w.max(Table::MIN_WIDTH).round();
-        if self
-            .table(table)
-            .and_then(|t| t.col_widths.get(col))
-            .is_none_or(|x| *x == w)
-        {
+        let Some(mut widths) = self.table(table).map(|t| t.widths_in(available)) else {
+            return false;
+        };
+        if widths.get(col).is_none_or(|width| *width == w) {
             return false;
         }
-        self.edit_table(table, |t| t.col_widths[col] = w)
+        widths[col] = w;
+        self.edit_table(table, |t| t.col_widths = widths)
     }
 
     /// 均分列宽: every column gets the average width.
@@ -587,7 +587,7 @@ mod tests {
         let t = c.table(id).unwrap();
         assert!(t.rows[0][1].bg.is_some() && t.rows[1][0].bg.is_none());
         assert_eq!(t.rows[0][0].valign.as_deref(), Some("middle"));
-        assert!(c.table_set_width(id, 0, 20.));
+        assert!(c.table_set_width(id, 0, 20., 0.));
         assert_eq!(c.table(id).unwrap().col_widths[0], Table::MIN_WIDTH);
         c.table_distribute(id);
         assert_eq!(c.table(id).unwrap().col_widths, vec![75., 75.]);
@@ -595,6 +595,27 @@ mod tests {
         c.table_toggle_header_col(id);
         let t = c.table(id).unwrap();
         assert!(t.header_rows == 1 && t.header_col);
+    }
+
+    #[test]
+    fn resizing_a_fitting_table_preserves_other_widths_and_can_be_undone() {
+        let (mut core, id) = core_with(2, 3);
+        let table = core.table(id).unwrap();
+        assert_eq!(table.widths_in(250.), vec![100.; 3]);
+        assert_eq!(table.widths_in(700.5), vec![233., 233., 234.]);
+        assert!(!core.table_set_width(id, 1, 233., 700.5));
+        assert!(core.table_set_width(id, 1, 300., 700.5));
+        assert_eq!(
+            core.table(id).unwrap().widths_in(900.),
+            vec![233., 300., 234.]
+        );
+        assert!(core.undo());
+        assert_eq!(core.table(id).unwrap().widths_in(900.), vec![300.; 3]);
+        assert!(core.redo());
+        assert_eq!(
+            core.table(id).unwrap().widths_in(900.),
+            vec![233., 300., 234.]
+        );
     }
 
     #[test]
@@ -642,7 +663,7 @@ mod tests {
             head: (0, 2),
             kind: CellSelKind::Cols,
         });
-        c.table_set_width(id, 2, 180.);
+        c.table_set_width(id, 2, 180., 0.);
         assert!(c.table_move_selected(0));
         let t = c.table(id).unwrap();
         assert_eq!(t.col_widths, vec![180., 100., 100.]);

@@ -320,6 +320,7 @@ pub struct LinkDownload {
     web_tab: bool,
     translation_target: &'static str,
     queue: Queue,
+    list_page: usize,
     _browser: Option<browser_bridge::Bridge>,
     history: Option<History>,
     history_error: bool,
@@ -394,6 +395,7 @@ impl LinkDownload {
             web_tab: false,
             translation_target: "zh",
             queue,
+            list_page: 1,
             _browser: browser,
             history_error: history.is_none(),
             history,
@@ -723,6 +725,7 @@ impl LinkDownload {
         self.invalid = invalid.len();
         self.duplicates = duplicates;
         if self.queue.tasks.len() > before {
+            self.list_page = 1;
             self.save_history();
             window.close_dialog(cx);
         } else {
@@ -1689,9 +1692,10 @@ impl LinkDownload {
             actions,
             false,
             divider,
-            false,
+            true,
             cx,
         )
+        .debug_selector(|| format!("download-row-{id}"))
         .aria_description(status)
         .cursor_pointer()
         .on_click(cx.listener(move |this, _, window, cx| {
@@ -1726,6 +1730,50 @@ fn download_language_label(code: &str) -> &'static str {
 mod tests {
     use super::*;
     use getnotic_core::{Library, LibraryPaths, Settings};
+
+    #[gpui::test]
+    fn downloads_fill_the_pane(cx: &mut gpui_kit::TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let library = Library::open(LibraryPaths::new(root.path())).unwrap();
+        let mut downloads = None;
+        let window = cx.add_window(|window, cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(false, None, cx);
+            let data = cx.new(|_| AppData::new(library, Settings::default()));
+            let page = cx.new(|cx| LinkDownload::new(data, window, cx));
+            downloads = Some(page.clone());
+            gpui_kit::component::Root::new(page, window, cx)
+        });
+        let mut view = gpui::VisualTestContext::from_window(window.into(), cx);
+        list_table::assert_fills_pane(&mut view);
+        assert!(view.debug_bounds("history-footer").is_none());
+        let downloads = downloads.unwrap();
+        view.update(|_, cx| {
+            downloads.update(cx, |page, cx| {
+                for i in 0..11 {
+                    page.queue
+                        .add(&format!("https://example.test/media/{i}"), "", false);
+                }
+                page.queue.tasks[0].status = Status::Completed;
+                cx.notify();
+            })
+        });
+        list_table::assert_fills_pane(&mut view);
+        assert!(view.debug_bounds("download-row-10").is_some());
+        assert!(view.debug_bounds("download-row-0").is_none());
+        list_table::click_control(&mut view, "history-next");
+        assert!(view.debug_bounds("download-row-0").is_some());
+        assert!(view.debug_bounds("download-row-1").is_none());
+        list_table::click_control(&mut view, "download-clear-finished");
+        assert!(view.debug_bounds("download-row-1").is_some());
+        assert!(view.debug_bounds("download-clear-finished").is_none());
+        view.update(|_, cx| {
+            let page = downloads.read(cx);
+            assert_eq!(page.list_page, 1);
+            assert_eq!(page.queue.tasks.len(), 10);
+            assert_eq!(page.queue.next(), Some(1));
+        });
+    }
 
     #[test]
     fn web_failure_logs_use_codes_not_error_text() {
@@ -2203,57 +2251,38 @@ impl super::Page for LinkDownload {
 impl Render for LinkDownload {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lb = cx.lb().clone();
-        let content = list_table::page_frame()
-            .gap(px(8.))
+        let notice = || {
+            div()
+                .flex_none()
+                .px(px(24.))
+                .py(px(6.))
+                .text_size(ty::SECONDARY)
+        };
+        let content = list_table::surface(cx)
             .when(self.history_error, |view| {
-                view.child(
-                    div()
-                        .text_size(ty::SECONDARY)
-                        .text_color(lb.attention_text)
-                        .child(tr(
-                            "Download history is unavailable. New changes may not be saved.",
-                        )),
-                )
+                view.child(notice().text_color(lb.attention_text).child(tr(
+                    "Download history is unavailable. New changes may not be saved.",
+                )))
             })
             .when(self.invalid > 0, |view| {
-                view.child(
-                    div()
-                        .text_size(ty::SECONDARY)
-                        .text_color(lb.attention_text)
-                        .child(format(
-                            "{count} invalid link(s) left in the input.",
-                            &[("count", self.invalid.to_string())],
-                        )),
-                )
+                view.child(notice().text_color(lb.attention_text).child(format(
+                    "{count} invalid link(s) left in the input.",
+                    &[("count", self.invalid.to_string())],
+                )))
             })
             .when(self.duplicates > 0, |view| {
-                view.child(
-                    div()
-                        .text_size(ty::SECONDARY)
-                        .text_color(lb.supporting)
-                        .child(format(
-                            "{count} duplicate link(s) skipped.",
-                            &[("count", self.duplicates.to_string())],
-                        )),
-                )
+                view.child(notice().text_color(lb.supporting).child(format(
+                    "{count} duplicate link(s) skipped.",
+                    &[("count", self.duplicates.to_string())],
+                )))
             });
 
         let mut tasks: Vec<_> = self.queue.tasks.iter().collect();
+        let pagination = list_table::Pagination::new(&mut self.list_page, tasks.len());
         if tasks.is_empty() {
-            return content.child(
-                list_table::surface(cx).child(
-                    v_flex()
-                        .flex_1()
-                        .items_center()
-                        .justify_center()
-                        .child(ui::empty_state(
-                            Ico::Download,
-                            tr("No downloads yet."),
-                            "",
-                            cx,
-                        )),
-                ),
-            );
+            return content.child(v_flex().flex_1().items_center().justify_center().child(
+                ui::empty_state(Ico::Download, tr("No downloads yet."), "", cx),
+            ));
         }
         // Preserve queue order; put the latest results first within each status group.
         tasks.sort_by_key(|task| match task.status {
@@ -2265,45 +2294,25 @@ impl Render for LinkDownload {
             Status::Cancelled | Status::Completed => (3, Some(std::cmp::Reverse(task.updated_at))),
         });
         let has_finished = tasks.iter().any(|task| task.status.finished());
-        let e = ui::echo::echo(cx);
-        content.child(
-            list_table::surface(cx)
-                .child(list_table::header(cx))
-                .child(
-                    v_flex()
-                        .id("download-rows")
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .overflow_y_scroll()
-                        .children(
-                            tasks
-                                .into_iter()
-                                .enumerate()
-                                .map(|(ix, task)| self.row(task, ix > 0, cx)),
-                        ),
-                )
-                .when(has_finished, |table| {
-                    table.child(
-                        h_flex()
-                            .flex_none()
-                            .h(px(48.))
-                            .px(px(24.))
-                            .justify_end()
-                            .border_t_1()
-                            .border_color(e.border)
-                            .bg(e.header)
-                            .child(
-                                Button::new("download-clear-finished")
-                                    .ghost()
-                                    .small()
-                                    .label(tr("Clear finished"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.remove_tasks(|task| task.status.finished(), cx);
-                                    })),
-                            ),
-                    )
-                }),
-        )
+        let rows = tasks[pagination.range()]
+            .iter()
+            .enumerate()
+            .map(|(ix, task)| self.row(task, ix > 0, cx))
+            .collect();
+        let clear = has_finished.then(|| {
+            Button::new("download-clear-finished")
+                .debug_selector(|| "download-clear-finished".into())
+                .ghost()
+                .small()
+                .label(tr("Clear finished"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.remove_tasks(|task| task.status.finished(), cx);
+                }))
+                .into_any_element()
+        });
+        content
+            .child(list_table::header(cx))
+            .child(pagination.rows("download-rows", rows, cx))
+            .child(pagination.footer(clear, cx, |page, target, _| page.list_page = target))
     }
 }

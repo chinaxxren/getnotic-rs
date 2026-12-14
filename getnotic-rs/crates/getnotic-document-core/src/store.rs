@@ -30,9 +30,11 @@ pub struct Meta {
     /// 父文档: the page this one hangs under in the 我的文档库 tree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
-    /// One-level note folder; folders cannot contain other folders.
+    /// Keep the original folder field readable by older libraries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_folder_ids: Vec<String>,
     /// Position among its siblings (milliseconds of the last move); 0 falls
     /// back to `created`.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -66,6 +68,7 @@ impl Default for Meta {
             catalogue_closed: true,
             parent: None,
             folder_id: None,
+            additional_folder_ids: Vec::new(),
             order: 0,
             starred: 0,
             reading: false,
@@ -106,6 +109,28 @@ fn is_zero(n: &u64) -> bool {
 }
 
 impl Meta {
+    pub fn folder_ids(&self) -> impl Iterator<Item = &str> {
+        self.folder_id
+            .iter()
+            .chain(&self.additional_folder_ids)
+            .map(String::as_str)
+    }
+
+    fn add_folder(&mut self, id: &str) {
+        if self.folder_id.is_none() {
+            self.folder_id = Some(id.to_owned());
+        } else if !self.folder_ids().any(|existing| existing == id) {
+            self.additional_folder_ids.push(id.to_owned());
+        }
+    }
+
+    fn retain_folders(&mut self, keep: impl Fn(&str) -> bool) {
+        self.additional_folder_ids.retain(|id| keep(id));
+        if self.folder_id.as_deref().is_none_or(|id| !keep(id)) {
+            self.folder_id = self.additional_folder_ids.pop();
+        }
+    }
+
     /// Sort key among siblings: oldest first, moved pages last.
     pub fn sibling_key(&self) -> u64 {
         if self.order > 0 {
@@ -682,16 +707,34 @@ impl Store {
         Ok(())
     }
 
-    fn save_folders(&self) -> Result<()> {
+    fn commit_folder(
+        &mut self,
+        id: &str,
+        folder: Option<&Folder>,
+        updates: HashMap<String, Meta>,
+    ) -> Result<()> {
         let tx = self.db.unchecked_transaction()?;
-        tx.execute("DELETE FROM folders", [])?;
-        for (id, folder) in &self.folders {
+        if let Some(folder) = folder {
             tx.execute(
-                "INSERT INTO folders(id, value) VALUES (?1, ?2)",
+                "INSERT INTO folders(id, value) VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
                 rusqlite::params![id, serde_json::to_string(folder)?],
+            )?;
+        } else {
+            tx.execute("DELETE FROM folders WHERE id = ?1", [id])?;
+        }
+        for (doc_id, meta) in &updates {
+            tx.execute(
+                "UPDATE documents SET meta = ?2 WHERE id = ?1",
+                rusqlite::params![doc_id, serde_json::to_string(meta)?],
             )?;
         }
         tx.commit()?;
+        self.index.extend(updates);
+        if let Some(folder) = folder {
+            self.folders.insert(id.to_owned(), folder.clone());
+        } else {
+            self.folders.remove(id);
+        }
         Ok(())
     }
 
@@ -702,44 +745,80 @@ impl Store {
     }
 
     pub fn create_folder(&mut self, name: &str) -> Result<Folder> {
+        self.save_folder(None, name, &[], &[])
+    }
+
+    pub fn rename_folder(&mut self, id: &str, name: &str) -> Result<()> {
+        self.save_folder(Some(id), name, &[], &[]).map(|_| ())
+    }
+
+    pub fn save_folder(
+        &mut self,
+        id: Option<&str>,
+        name: &str,
+        add: &[String],
+        remove: &[String],
+    ) -> Result<Folder> {
         let name = name.trim();
         anyhow::ensure!(!name.is_empty(), "文件夹名称不能为空");
         anyhow::ensure!(name.chars().count() <= 80, "文件夹名称过长");
         let _lock = self.begin_write()?;
-        let created = now();
-        let folder = Folder {
-            id: uuid::Uuid::new_v4().to_string(),
-            name: name.to_string(),
-            created,
-            order: created,
+        let folder = if let Some(id) = id {
+            let mut folder = self.folders.get(id).context("文件夹不存在")?.clone();
+            folder.name = name.to_string();
+            folder
+        } else {
+            let created = now();
+            Folder {
+                id: uuid::Uuid::new_v4().to_string(),
+                name: name.to_string(),
+                created,
+                order: created,
+            }
         };
-        self.folders.insert(folder.id.clone(), folder.clone());
-        self.save_folders()?;
+        let mut updates = HashMap::new();
+        for doc_id in add {
+            let mut meta = self.index.get(doc_id).context("文档不存在")?.clone();
+            meta.add_folder(&folder.id);
+            updates.insert(doc_id.clone(), meta);
+        }
+        for doc_id in remove {
+            let mut meta = self.index.get(doc_id).context("文档不存在")?.clone();
+            meta.retain_folders(|id| id != folder.id);
+            updates.insert(doc_id.clone(), meta);
+        }
+        self.commit_folder(&folder.id, Some(&folder), updates)?;
         Ok(folder)
     }
 
-    pub fn rename_folder(&mut self, id: &str, name: &str) -> Result<()> {
-        let name = name.trim();
-        anyhow::ensure!(!name.is_empty(), "文件夹名称不能为空");
+    pub fn change_folders(&mut self, id: &str, add: Option<&str>, remove: &[String]) -> Result<()> {
         let _lock = self.begin_write()?;
-        let folder = self
-            .folders
-            .get_mut(id)
-            .ok_or_else(|| anyhow::anyhow!("文件夹不存在"))?;
-        folder.name = name.to_string();
-        self.save_folders()
+        let mut meta = self.index.get(id).context("文档不存在")?.clone();
+        meta.retain_folders(|folder| !remove.iter().any(|r| r == folder));
+        if let Some(folder) = add {
+            anyhow::ensure!(self.folders.contains_key(folder), "文件夹不存在");
+            meta.add_folder(folder);
+        }
+        self.db.execute(
+            "UPDATE documents SET meta = ?2 WHERE id = ?1",
+            rusqlite::params![id, serde_json::to_string(&meta)?],
+        )?;
+        self.index.insert(id.to_owned(), meta);
+        Ok(())
     }
 
     pub fn delete_folder(&mut self, id: &str) -> Result<()> {
         let _lock = self.begin_write()?;
-        anyhow::ensure!(self.folders.remove(id).is_some(), "文件夹不存在");
-        for meta in self.index.values_mut() {
-            if meta.folder_id.as_deref() == Some(id) {
-                meta.folder_id = None;
+        anyhow::ensure!(self.folders.contains_key(id), "文件夹不存在");
+        let mut updates = HashMap::new();
+        for (doc_id, meta) in &self.index {
+            if meta.folder_ids().any(|folder| folder == id) {
+                let mut meta = meta.clone();
+                meta.retain_folders(|folder| folder != id);
+                updates.insert(doc_id.clone(), meta);
             }
         }
-        self.save_index()?;
-        self.save_folders()
+        self.commit_folder(id, None, updates)
     }
 
     pub fn set_folder(&mut self, id: &str, folder_id: Option<&str>) -> Result<Meta> {
@@ -752,6 +831,7 @@ impl Store {
             .get_mut(id)
             .ok_or_else(|| anyhow::anyhow!("文档不存在"))?;
         meta.folder_id = folder_id.map(str::to_string);
+        meta.additional_folder_ids.clear();
         meta.order = now();
         let meta = meta.clone();
         self.save_index()?;
@@ -870,13 +950,7 @@ impl Store {
 
     pub fn save_draft(&mut self, id: &str, doc: &Document, mut meta: Meta) -> Result<Meta> {
         let _lock = self.begin_write()?;
-        if meta
-            .folder_id
-            .as_ref()
-            .is_some_and(|id| !self.folders.contains_key(id))
-        {
-            meta.folder_id = None;
-        }
+        meta.retain_folders(|id| self.folders.contains_key(id));
         self.save_now(id, doc, Some(meta))
     }
 
@@ -1067,6 +1141,7 @@ impl Store {
             )?;
             anyhow::ensure!(!exists, "文档库已存在同名文档，未覆盖：{k}");
             let mut meta = t.meta.clone();
+            meta.retain_folders(|folder| self.folders.contains_key(folder));
             if k == id && moved {
                 meta.parent = None;
             }
@@ -1110,6 +1185,14 @@ impl Store {
             self.trash.remove(&k);
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Permanently delete every document in the trash, including grouped children.
+    pub fn empty_trash(&mut self) -> Result<()> {
+        let _lock = self.begin_write()?;
+        self.db.execute("DELETE FROM trash", [])?;
+        self.trash.clear();
         Ok(())
     }
 
@@ -1481,6 +1564,33 @@ mod tests {
     }
 
     #[test]
+    fn empty_trash_removes_all_deleted_documents_and_keeps_active_notes() {
+        let lib = Lib::new("empty-trash");
+        let mut store = lib.open();
+        let active = store.create_from(&doc("Active")).unwrap();
+        let root = store.create_from(&doc("Deleted parent")).unwrap();
+        let child = store.create_from(&doc("Deleted child")).unwrap();
+        store.set_parent(&child, Some(&root)).unwrap();
+        store.delete(&child, Some(&root)).unwrap();
+        store.delete(&root, None).unwrap();
+        let mut other = lib.open();
+        let separate = other.create_from(&doc("Also deleted")).unwrap();
+        other.delete(&separate, None).unwrap();
+
+        store.empty_trash().unwrap();
+        store.empty_trash().unwrap();
+        assert!(store.trash.is_empty());
+        drop(store);
+        let mut reopened = lib.open();
+        assert!(
+            reopened.trash.is_empty(),
+            "grouped children must also be removed"
+        );
+        assert_eq!(reopened.list().len(), 1);
+        assert_eq!(reopened.load(&active).unwrap().title.text, "Active");
+    }
+
+    #[test]
     fn folders_move_notes_and_unfile_on_delete() {
         let lib = Lib::new("folders");
         let mut store = lib.open();
@@ -1495,6 +1605,50 @@ mod tests {
         store.delete_folder(&folder.id).unwrap();
         assert!(store.list_folders().is_empty());
         assert!(store.list()[0].meta.folder_id.is_none());
+    }
+
+    #[test]
+    fn folder_edits_keep_existing_memberships_across_reopen_and_trash() {
+        let lib = Lib::new("multiple-folders");
+        let mut store = lib.open();
+        let a = store.create_from(&doc("First")).unwrap();
+        let b = store.create_from(&doc("Second")).unwrap();
+        let work = store.create_folder("Work").unwrap();
+        store.set_folder(&a, Some(&work.id)).unwrap();
+        let shared = store
+            .save_folder(None, "Shared", &[a.clone(), b.clone()], &[])
+            .unwrap();
+        let mut store = lib.open();
+        assert_eq!(
+            store.index[&a].folder_ids().collect::<Vec<_>>(),
+            [work.id.as_str(), shared.id.as_str()]
+        );
+        assert!(
+            store
+                .save_folder(
+                    Some(&shared.id),
+                    "Wrong",
+                    &["missing".into()],
+                    std::slice::from_ref(&a)
+                )
+                .is_err()
+        );
+        assert_eq!(lib.open().folders[&shared.id].name, "Shared");
+        store
+            .save_folder(Some(&shared.id), "Team", &[], std::slice::from_ref(&b))
+            .unwrap();
+        assert_eq!(store.index[&b].folder_ids().count(), 0);
+        store.change_folders(&b, Some(&shared.id), &[]).unwrap();
+        store
+            .change_folders(&b, Some(&work.id), std::slice::from_ref(&shared.id))
+            .unwrap();
+        store.delete(&a, None).unwrap();
+        store.delete_folder(&work.id).unwrap();
+        store.restore(&a).unwrap();
+        let store = lib.open();
+        assert_eq!(store.index[&a].folder_id.as_ref(), Some(&shared.id));
+        assert_eq!(store.index[&b].folder_ids().count(), 0);
+        assert_eq!(store.load(&a).unwrap().title.text, "First");
     }
 
     #[test]

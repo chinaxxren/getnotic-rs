@@ -1,6 +1,6 @@
 //! Authenticated GetNotic meeting HTTP API.
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct MeetingSummary {
@@ -14,6 +14,32 @@ pub struct MeetingSummary {
     pub status: String,
     #[serde(default, rename = "createdAt")]
     pub created_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct FolderNote {
+    pub id: String,
+    pub title: String,
+    #[serde(default, rename = "createdAt")]
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct NoteFolder {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub notes: Vec<FolderNote>,
+}
+
+#[derive(Serialize)]
+struct FolderChange<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<&'a str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    add: Vec<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    remove: Vec<u64>,
 }
 
 fn default_note_title() -> String {
@@ -129,6 +155,93 @@ impl GetNoticApi {
             page += 1;
         }
         Ok(meetings)
+    }
+    pub fn list_note_folders(&self) -> Result<Vec<NoteFolder>> {
+        let envelope: Envelope<Vec<NoteFolder>> = crate::network::default_agent()
+            .get(note_folders_url(&self.base_url)?.as_str())
+            .header("Authorization", format!("Bearer {}", self.token))
+            .call()
+            .context("listing GetNotic note folders")?
+            .into_body()
+            .read_json()
+            .context("decoding GetNotic note folders")?;
+        if !envelope.success {
+            bail!(
+                envelope
+                    .message
+                    .unwrap_or_else(|| "GetNotic note folders request failed".into())
+            );
+        }
+        Ok(envelope.data.unwrap_or_default())
+    }
+    pub fn create_note_folder(&self, name: &str, meeting_id: Option<&str>) -> Result<String> {
+        let name = name.trim();
+        if name.is_empty() {
+            bail!("folder name cannot be empty");
+        }
+        let add = meeting_id
+            .map(|id| id.parse::<u64>().context("invalid GetNotic meeting id"))
+            .transpose()?
+            .into_iter()
+            .collect();
+        self.mutate_note_folder(
+            None,
+            "POST",
+            Some(FolderChange {
+                name: Some(name),
+                add,
+                remove: Vec::new(),
+            }),
+        )?
+        .context("GetNotic folder response has no id")
+    }
+    pub fn rename_note_folder(&self, id: &str, name: &str) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            bail!("folder name cannot be empty");
+        }
+        self.mutate_note_folder(
+            Some(id),
+            "PATCH",
+            Some(FolderChange {
+                name: Some(name),
+                add: Vec::new(),
+                remove: Vec::new(),
+            }),
+        )?;
+        Ok(())
+    }
+    pub fn delete_note_folder(&self, id: &str) -> Result<()> {
+        self.mutate_note_folder(id.into(), "DELETE", None)?;
+        Ok(())
+    }
+    pub fn set_note_folder_membership(
+        &self,
+        folder_id: &str,
+        meeting_id: &str,
+        included: bool,
+    ) -> Result<()> {
+        let meeting_id = meeting_id
+            .parse::<u64>()
+            .context("invalid GetNotic meeting id")?;
+        self.mutate_note_folder(
+            Some(folder_id),
+            "PATCH",
+            Some(FolderChange {
+                name: None,
+                add: if included {
+                    vec![meeting_id]
+                } else {
+                    Vec::new()
+                },
+                remove: if included {
+                    Vec::new()
+                } else {
+                    vec![meeting_id]
+                },
+            }),
+        )?;
+        Ok(())
     }
     pub fn download_meeting(&self, id: u64) -> Result<Vec<u8>> {
         let response = crate::network::default_agent()
@@ -323,6 +436,49 @@ impl GetNoticApi {
         }
         Ok(())
     }
+
+    fn mutate_note_folder(
+        &self,
+        id: Option<&str>,
+        method: &str,
+        body: Option<FolderChange<'_>>,
+    ) -> Result<Option<String>> {
+        let mut url = note_folders_url(&self.base_url)?;
+        if let Some(id) = id {
+            url.path_segments_mut()
+                .expect("URL path segments remain available")
+                .push(id);
+        }
+        let request = crate::network::default_agent();
+        let response = match (method, body) {
+            ("POST", Some(body)) => request
+                .post(url.as_str())
+                .header("Authorization", format!("Bearer {}", self.token))
+                .send_json(body),
+            ("PATCH", Some(body)) => request
+                .patch(url.as_str())
+                .header("Authorization", format!("Bearer {}", self.token))
+                .send_json(body),
+            ("DELETE", None) => request
+                .delete(url.as_str())
+                .header("Authorization", format!("Bearer {}", self.token))
+                .call(),
+            _ => bail!("unsupported note folder mutation"),
+        }
+        .context("sending GetNotic note folder mutation")?;
+        let envelope: Envelope<String> = response
+            .into_body()
+            .read_json()
+            .context("decoding GetNotic note folder mutation")?;
+        if !envelope.success {
+            bail!(
+                envelope
+                    .message
+                    .unwrap_or_else(|| "GetNotic note folder update failed".into())
+            );
+        }
+        Ok(envelope.data)
+    }
 }
 
 fn meetings_list_url(base_url: &str, page: usize) -> String {
@@ -330,6 +486,14 @@ fn meetings_list_url(base_url: &str, page: usize) -> String {
         "{}/api2/meetings/list?page={page}&pageSize={MEETINGS_PAGE_SIZE}",
         base_url.trim_end_matches('/')
     )
+}
+
+fn note_folders_url(base_url: &str) -> Result<url::Url> {
+    let mut url = url::Url::parse(base_url).context("invalid GetNotic base URL")?;
+    url.path_segments_mut()
+        .map_err(|_| anyhow::anyhow!("GetNotic base URL cannot accept a path"))?
+        .extend(["api", "note-folders"]);
+    Ok(url)
 }
 
 fn manual_note_url(base_url: &str, id: &str) -> Result<String> {
@@ -343,8 +507,8 @@ fn manual_note_url(base_url: &str, id: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Envelope, ManualNoteData, MeetingListData, MeetingSummary, manual_note_url,
-        meetings_list_url,
+        Envelope, FolderChange, ManualNoteData, MeetingListData, MeetingSummary, NoteFolder,
+        manual_note_url, meetings_list_url, note_folders_url,
     };
 
     #[test]
@@ -381,6 +545,30 @@ mod tests {
         assert_eq!(
             meetings_list_url("http://192.168.3.186:3000/", 2),
             "http://192.168.3.186:3000/api2/meetings/list?page=2&pageSize=10"
+        );
+    }
+
+    #[test]
+    fn decodes_web_note_folders_and_uses_the_web_route() {
+        assert_eq!(
+            note_folders_url("http://127.0.0.1:3000/").unwrap().as_str(),
+            "http://127.0.0.1:3000/api/note-folders"
+        );
+        let response: Envelope<Vec<NoteFolder>> = serde_json::from_str(
+            r#"{"success":true,"data":[{"id":"7","name":"Work","notes":[{"id":"42","title":"Plan","createdAt":1793804554}]}]}"#,
+        )
+        .unwrap();
+        let folders = response.data.unwrap();
+        assert_eq!(folders[0].id, "7");
+        assert_eq!(folders[0].notes[0].id, "42");
+        assert_eq!(
+            serde_json::to_value(FolderChange {
+                name: None,
+                add: vec![42],
+                remove: Vec::new(),
+            })
+            .unwrap(),
+            serde_json::json!({ "add": [42] })
         );
     }
 

@@ -19,35 +19,44 @@ use gpui_kit::{
 
 use super::{Entry, MeetingListKind, MeetingsPage};
 use crate::i18n::h_flex;
-use crate::state::AppData;
-use crate::theme::{metric, ty};
+use crate::pages::folders::{FolderPage, FolderView};
+use crate::state::{AppData, AppEvent, AuthState};
+use crate::theme::metric;
 use crate::ui::echo::{self, Echo};
-use crate::ui::{self, Ico};
+use crate::ui::{self, Ico, list_table};
 use uuid::Uuid;
 
-const PAGE_SIZE: usize = 10;
-
 impl MeetingsPage {
-    /// Search, upload and the window utilities, right of the 我的笔记 title.
-    pub(super) fn history_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// Actions to the right of the notes and folders tabs.
+    pub(super) fn history_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let e = echo::echo(cx);
         let data = self.data.clone();
         let live_data = self.data.clone();
         let local = self.list_kind == MeetingListKind::Local;
+        let compact = self.folder_view.compact_toolbar(window);
+        let compact_live = compact && self.folder_view.id().is_some();
+        let live_label = getnotic_i18n::tr(if local {
+            "Local live transcription"
+        } else {
+            "Official live transcription"
+        });
         let action_label = getnotic_i18n::tr(if local {
             "Link Download"
         } else {
             "Upload File"
         });
         h_flex()
-            .gap(px(12.))
+            .min_w_0()
+            .gap(px(8.))
             .items_center()
-            .child(
-                Input::new(&self.search)
-                    .w(px(192.))
-                    .prefix(ui::icon(Ico::Search, px(14.), e.muted))
-                    .cleanable(true),
-            )
+            .when(self.folder_view != FolderView::Folders, |row| {
+                row.child(
+                    Input::new(&self.search)
+                        .w(if compact { px(140.) } else { px(192.) })
+                        .prefix(ui::icon(Ico::Search, px(14.), e.muted))
+                        .cleanable(true),
+                )
+            })
             .child(
                 Button::new(if local {
                     "meeting-link-download"
@@ -63,12 +72,13 @@ impl MeetingsPage {
                 )
                 .small()
                 .h(metric::CONTROL_HEIGHT)
-                .px(px(14.))
+                .px(if compact { px(8.) } else { px(14.) })
                 .py(px(0.))
                 .rounded(px(8.))
                 .border_1()
                 .border_color(e.border)
                 .accessibility_label(action_label)
+                .when(compact, |button| button.tooltip(action_label))
                 .child(
                     h_flex()
                         .h_full()
@@ -87,30 +97,33 @@ impl MeetingsPage {
                             px(14.),
                             e.primary_text,
                         ))
-                        .child(div().text_center().child(action_label)),
+                        .when(!compact, |row| {
+                            row.child(div().text_center().child(action_label))
+                        }),
                 )
                 .on_click(move |_, window, cx| {
                     if local {
                         data.update(cx, |data, cx| {
                             data.navigate(crate::state::Section::Downloads, cx)
                         });
-                    } else {
+                    } else if data.update(cx, |data, cx| data.require_login(cx)) {
                         super::list::choose_recordings(data.clone(), window, cx);
                     }
                 }),
             )
             .child(
                 Button::new("meeting-live-transcription")
+                    .debug_selector(|| "meeting-live-transcription".into())
                     .outline()
                     .small()
                     .h(metric::CONTROL_HEIGHT)
                     .rounded(px(8.))
                     .icon(ui::violet_icon(Ico::Radio))
-                    .label(getnotic_i18n::tr(if local {
-                        "Local live transcription"
-                    } else {
-                        "Official live transcription"
-                    }))
+                    .accessibility_label(live_label)
+                    .when(compact_live, |button| {
+                        button.w(metric::CONTROL_HEIGHT).tooltip(live_label)
+                    })
+                    .when(!compact_live, |button| button.label(live_label))
                     .on_click(move |_, _, cx| {
                         live_data.update(cx, |data, cx| {
                             data.open_live_transcription(
@@ -124,7 +137,7 @@ impl MeetingsPage {
                         });
                     }),
             )
-            .child(echo::utilities(&self.data, false, cx))
+            .children(self.folder_action(cx))
             .into_any_element()
     }
 
@@ -139,7 +152,9 @@ impl MeetingsPage {
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|meeting| {
-                    query.is_empty() || note_title(&meeting.title).to_lowercase().contains(&query)
+                    self.meeting_matches_folder(meeting)
+                        && (query.is_empty()
+                            || note_title(&meeting.title).to_lowercase().contains(&query))
                 })
                 .collect();
         }
@@ -149,7 +164,9 @@ impl MeetingsPage {
                 Entry::Meeting {
                     meeting,
                     live: false,
-                } if is_nonofficial(meeting) => Some((**meeting).clone()),
+                } if is_nonofficial(meeting) && self.meeting_matches_folder(meeting) => {
+                    Some((**meeting).clone())
+                }
                 _ => None,
             })
             .collect()
@@ -160,15 +177,26 @@ impl MeetingsPage {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if self.list_kind == MeetingListKind::Official {
+        let needs_login = self.list_kind == MeetingListKind::Official
+            && self.data.read(cx).auth_state == AuthState::LoggedOut;
+        if needs_login {
+            self.remote_meetings = None;
+            self.remote_meetings_error = None;
+            self.folders = None;
+            if self.folder_view.id().is_some() {
+                self.folder_view = FolderView::Folders;
+            }
+        } else if self.list_kind == MeetingListKind::Official {
             self.load_remote_meetings(cx);
+        }
+        if !needs_login {
+            self.load_folders(cx);
         }
         let e = echo::echo(cx);
         let mono: SharedString = cx.theme().mono_font_family.clone();
         let meetings = self.history_meetings();
         let total = meetings.len();
-        let pages = total.div_ceil(PAGE_SIZE).max(1);
-        let page = self.history_page.clamp(1, pages);
+        let pagination = list_table::Pagination::new(&mut self.history_page, total);
         let (loaded, importing) = {
             let data = self.data.read(cx);
             (
@@ -181,33 +209,20 @@ impl MeetingsPage {
             )
         };
 
-        let mut rows: Vec<AnyElement> = meetings
+        let rows: Vec<AnyElement> = meetings[pagination.range()]
             .iter()
-            .skip((page - 1) * PAGE_SIZE)
-            .take(PAGE_SIZE)
             .enumerate()
             .map(|(ix, meeting)| self.render_history_row(ix, meeting, &e, mono.clone(), cx))
             .collect();
-        let row_count = rows.len();
-        if row_count > 0 {
-            rows.extend((row_count..PAGE_SIZE).map(|ix| {
-                h_flex()
-                    .id(("history-row-empty", ix))
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .when(ix > 0, |this| {
-                        this.border_t_1().border_color(e.border.opacity(0.6))
-                    })
-                    .into_any_element()
-            }));
-        }
 
-        let header = crate::ui::list_table::header(cx);
+        let folder_index = self.folder_view == FolderView::Folders;
+        let header = crate::ui::list_table::header_with_memberships(cx);
         let has_rows = !rows.is_empty();
 
         let body: AnyElement = if !has_rows {
-            let message = if self.remote_meetings_error.is_some()
+            let message = if needs_login {
+                getnotic_i18n::tr("Sign in to view official meetings")
+            } else if self.remote_meetings_error.is_some()
                 && self.list_kind == MeetingListKind::Official
             {
                 self.remote_meetings_error.as_deref().unwrap_or_default()
@@ -217,15 +232,21 @@ impl MeetingsPage {
                 } else {
                     getnotic_i18n::tr("Loading my notes\u{2026}")
                 }
+            } else if self.folder_view.id().is_some() {
+                getnotic_i18n::tr("This folder is empty")
             } else if self.query.is_empty() {
                 getnotic_i18n::tr("No notes yet")
             } else {
                 getnotic_i18n::tr("No matching notes found")
             }
             .to_string();
-            if loaded && self.query.is_empty() && self.remote_meetings_error.is_none() {
+            if !needs_login
+                && loaded
+                && self.query.is_empty()
+                && self.folder_view.id().is_none()
+                && self.remote_meetings_error.is_none()
+            {
                 let local_empty = self.list_kind == MeetingListKind::Local;
-                let start_data = self.data.clone();
                 v_flex()
                     .flex_1()
                     .items_center()
@@ -247,22 +268,7 @@ impl MeetingsPage {
                         )
                         .w_full()
                         .when(local_empty, |this| {
-                            this.child(
-                                div().pt(px(10.)).child(
-                                    Button::new("meetings-empty-start")
-                                        .primary()
-                                        .small()
-                                        .label(getnotic_i18n::tr("Start live transcription"))
-                                        .on_click(move |_, _, cx| {
-                                            start_data.update(cx, |data, cx| {
-                                                data.open_live_transcription(
-                                                    getnotic_core::settings::ModelSource::Local,
-                                                    cx,
-                                                )
-                                            })
-                                        }),
-                                ),
-                            )
+                            this.child(div().pt(px(10.)).child(self.empty_start_button()))
                         }),
                     )
                     .into_any_element()
@@ -277,6 +283,19 @@ impl MeetingsPage {
                     .text_color(e.muted)
                     .child(ui::icon(Ico::FileText, px(32.), e.muted.opacity(0.6)))
                     .child(message)
+                    .when(needs_login, |this| {
+                        this.child(
+                            Button::new("history-login-official")
+                                .outline()
+                                .small()
+                                .label(getnotic_i18n::tr("Log in"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.data.update(cx, |data, cx| {
+                                        data.request(AppEvent::ShowLogin, cx)
+                                    });
+                                })),
+                        )
+                    })
                     .when(
                         self.list_kind == MeetingListKind::Official
                             && self.remote_meetings_error.is_some(),
@@ -298,89 +317,20 @@ impl MeetingsPage {
                     .into_any_element()
             }
         } else {
-            v_flex()
-                .id("history-rows")
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .overflow_y_scroll()
-                .children(rows)
-                .into_any_element()
+            pagination.rows("history-rows", rows, cx).into_any_element()
         };
 
-        let footer = h_flex()
-            .flex_none()
-            .h(px(48.))
-            .px(px(24.))
-            .items_center()
-            .justify_between()
-            .border_t_1()
-            .border_color(e.border)
-            .bg(e.header)
-            .text_size(px(12.))
-            .child(
-                div()
-                    .font_family(mono.clone())
-                    .text_color(e.secondary)
-                    .child(getnotic_i18n::format(
-                        "Page {page} / {pages} · {per_page} per page · {total} records",
-                        &[
-                            ("page", page.to_string()),
-                            ("pages", pages.to_string()),
-                            ("per_page", PAGE_SIZE.to_string()),
-                            ("total", total.to_string()),
-                        ],
-                    )),
-            )
-            .child(
-                h_flex()
-                    .gap(px(6.))
-                    .items_center()
-                    .child(step_button(
-                        "history-prev",
-                        getnotic_i18n::tr("Previous page"),
-                        Ico::ChevronLeft,
-                        true,
-                        page > 1,
-                        page.saturating_sub(1),
-                        &e,
-                        cx,
-                    ))
-                    .child(
-                        h_flex().px(px(4.)).child(
-                            div()
-                                .id("history-current-page")
-                                .size(metric::CONTROL_HEIGHT)
-                                .rounded(px(6.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .font_family(mono.clone())
-                                .bg(e.primary)
-                                .text_color(e.primary_text)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(page.to_string()),
-                        ),
-                    )
-                    .child(step_button(
-                        "history-next",
-                        getnotic_i18n::tr("Next page"),
-                        Ico::ChevronRight,
-                        false,
-                        page < pages,
-                        page + 1,
-                        &e,
-                        cx,
-                    )),
-            );
+        let body = if folder_index {
+            self.folder_list(cx)
+        } else {
+            body
+        };
 
         let drop_target = e.accent;
         let drop_data = self.data.clone();
         let official_drop = self.list_kind == MeetingListKind::Official;
-        v_flex()
+        crate::ui::list_table::surface(cx)
             .id("meetings-history")
-            .size_full()
-            .bg(e.page)
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_target.opacity(0.06)))
             .on_drop(move |paths: &ExternalPaths, _, cx| {
                 if !official_drop {
@@ -394,32 +344,29 @@ impl MeetingsPage {
                     .collect();
                 drop_data.update(cx, |data, cx| data.import_recordings(files, cx));
             })
-            .child(
-                crate::ui::list_table::page_frame().child(
-                    crate::ui::list_table::surface(cx)
-                        .when(has_rows, |surface| surface.child(header))
-                        .when_some(importing, |this, name| {
-                            this.child(
-                                h_flex()
-                                    .flex_none()
-                                    .gap(px(8.))
-                                    .px(px(24.))
-                                    .py(px(10.))
-                                    .items_center()
-                                    .border_b_1()
-                                    .border_color(e.border)
-                                    .text_size(px(12.))
-                                    .text_color(e.secondary)
-                                    .child(Spinner::new().xsmall())
-                                    .child(
-                                        getnotic_i18n::tr("Importing %@…").replacen("%@", &name, 1),
-                                    ),
-                            )
-                        })
-                        .child(body)
-                        .when(total > 0, |surface| surface.child(footer)),
-                ),
-            )
+            .when(has_rows && !folder_index, |this| this.child(header))
+            .when_some(importing, |this, name| {
+                this.child(
+                    h_flex()
+                        .flex_none()
+                        .gap(px(8.))
+                        .px(px(24.))
+                        .py(px(10.))
+                        .items_center()
+                        .border_b_1()
+                        .border_color(e.border)
+                        .text_size(px(12.))
+                        .text_color(e.secondary)
+                        .child(Spinner::new().xsmall())
+                        .child(getnotic_i18n::tr("Importing %@…").replacen("%@", &name, 1)),
+                )
+            })
+            .child(body)
+            .when(has_rows && !folder_index, |this| {
+                this.child(
+                    pagination.footer(None, cx, |page, target, _| page.history_page = target),
+                )
+            })
             .into_any_element()
     }
 
@@ -439,36 +386,49 @@ impl MeetingsPage {
         let menu_meeting = meeting.clone();
         let rename_data = data.clone();
         let delete_data = data;
+        let folder_page = page.clone();
         let rename_page = page.clone();
         let delete_page = page;
+        let folder_note = super::folders::folder_note(self.list_kind, meeting);
+        let memberships = self.folder_memberships(
+            ix,
+            folder_note.as_ref().map_or("", |note| note.id.as_str()),
+            cx,
+        );
         let rename_meeting = menu_meeting.clone();
         let delete_meeting = menu_meeting;
         let group = SharedString::from(format!("history-row-{ix}"));
         let accent = e.accent;
+        let rename_delete = crate::ui::list_table::rename_delete_menu(
+            move |_, window, cx| {
+                open_rename(
+                    rename_page.clone(),
+                    rename_data.clone(),
+                    &rename_meeting,
+                    window,
+                    cx,
+                )
+            },
+            move |_, window, cx| {
+                open_delete(
+                    delete_page.clone(),
+                    delete_data.clone(),
+                    &delete_meeting,
+                    window,
+                    cx,
+                )
+            },
+        );
         let actions = crate::ui::list_table::more_actions_button(
             ("history-more", ix),
-            crate::ui::list_table::rename_delete_menu(
-                move |_, window, cx| {
-                    open_rename(
-                        rename_page.clone(),
-                        rename_data.clone(),
-                        &rename_meeting,
-                        window,
-                        cx,
-                    )
-                },
-                move |_, window, cx| {
-                    open_delete(
-                        delete_page.clone(),
-                        delete_data.clone(),
-                        &delete_meeting,
-                        window,
-                        cx,
-                    )
-                },
-            ),
+            move |menu, window, cx| {
+                let menu = menu.when_some(folder_note.clone(), |menu, note| {
+                    MeetingsPage::folder_membership_action(folder_page.clone(), note, menu)
+                });
+                rename_delete(menu, window, cx)
+            },
         );
-        crate::ui::list_table::row(
+        crate::ui::list_table::row_with_memberships(
             ("history-row", ix),
             div()
                 .min_w_0()
@@ -477,6 +437,7 @@ impl MeetingsPage {
                 .text_color(e.text)
                 .group_hover(group.clone(), move |style| style.text_color(accent))
                 .child(title),
+            memberships,
             crate::ui::list_table::time_label(date, mono, cx),
             actions,
             false,
@@ -669,48 +630,6 @@ mod tests {
         let meeting = remote_meeting("42".into(), "Server title".into(), Some(1793804554), &[]);
         assert_eq!(meeting.started_at.timestamp(), 1793804554);
     }
-}
-
-/// 上一页 / 下一页.
-#[allow(clippy::too_many_arguments)]
-fn step_button(
-    id: &'static str,
-    label: &'static str,
-    icon: Ico,
-    leading: bool,
-    enabled: bool,
-    target: usize,
-    e: &Echo,
-    cx: &mut Context<MeetingsPage>,
-) -> AnyElement {
-    let hover = e.nav_hover;
-    let color = e.control_text;
-    h_flex()
-        .id(id)
-        .gap(px(4.))
-        .items_center()
-        .min_h(metric::CONTROL_HEIGHT)
-        .px(px(10.))
-        .py(px(4.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(e.control_border)
-        .bg(e.control)
-        .text_size(ty::CONTROL)
-        .text_color(color)
-        .when(leading, |this| this.child(ui::icon(icon, px(14.), color)))
-        .child(label)
-        .when(!leading, |this| this.child(ui::icon(icon, px(14.), color)))
-        .when(!enabled, |this| this.opacity(0.4))
-        .when(enabled, |this| {
-            this.cursor_pointer()
-                .hover(move |style| style.bg(hover))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.history_page = target;
-                    cx.notify();
-                }))
-        })
-        .into_any_element()
 }
 
 /// 修改会议名称.

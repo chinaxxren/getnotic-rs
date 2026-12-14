@@ -1,4 +1,4 @@
-//! One loaded sherpa-onnx recognizer and how each model family is configured
+//! Loaded speech recognizers and how each model family is configured
 //! and fed (`QwenASREngine`, `OnnxTranscriptionEngine` on macOS).
 
 use std::path::Path;
@@ -22,6 +22,8 @@ pub fn max_span_seconds(family: Family) -> f64 {
         Family::Qwen3Asr => 15.0,
         Family::NemoTransducer | Family::NemotronStreaming | Family::SenseVoice => 30.0,
         Family::Whisper => 28.0,
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        Family::CohereNano => 15.0,
     }
 }
 
@@ -90,6 +92,8 @@ pub struct Asr {
     family: Family,
     base: OfflineRecognizerConfig,
     online: Option<Arc<OnlineRecognizer>>,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    cohere: Option<Mutex<transcribe_cpp::Session>>,
     /// Language the current recognizer was built for (SenseVoice and Whisper
     /// fix it at creation), and the recognizer.
     current: Option<Mutex<(Option<String>, Arc<OfflineRecognizer>)>>,
@@ -105,6 +109,22 @@ impl Asr {
         let mut config = OfflineRecognizerConfig::default();
         config.model_config.num_threads = threads;
         config.model_config.provider = Some("cpu".into());
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if family == Family::CohereNano {
+            let session = transcribe_cpp::Model::load(model_file(paths, model, model.files[0]))?
+                .session_with(&transcribe_cpp::SessionOptions {
+                    n_threads: threads,
+                    ..Default::default()
+                })?;
+            return Ok(Self {
+                model,
+                family,
+                base: config,
+                online: None,
+                cohere: Some(Mutex::new(session)),
+                current: None,
+            });
+        }
         let online = if family == Family::NemotronStreaming {
             let mut online_config = OnlineRecognizerConfig::default();
             online_config.model_config.num_threads = threads;
@@ -130,6 +150,8 @@ impl Asr {
             None
         };
         match family {
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            Family::CohereNano => unreachable!("Cohere uses transcribe.cpp"),
             Family::Qwen3Asr => {
                 config.model_config.qwen3_asr = OfflineQwen3ASRModelConfig {
                     conv_frontend: file("conv_frontend.onnx"),
@@ -188,6 +210,8 @@ impl Asr {
             family,
             base: config,
             online,
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            cohere: None,
             current: recognizer.map(|recognizer| Mutex::new((None, recognizer))),
         })
     }
@@ -197,7 +221,7 @@ impl Asr {
     }
 
     pub fn prepare(&self, language: Option<&str>) -> Result<()> {
-        if self.online.is_none() {
+        if self.current.is_some() {
             self.recognizer(language)?;
         }
         Ok(())
@@ -229,6 +253,8 @@ impl Asr {
                 .map(str::to_string),
             Family::Whisper => language.map(str::to_string),
             Family::Qwen3Asr | Family::NemoTransducer | Family::NemotronStreaming => None,
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            Family::CohereNano => unreachable!("Cohere uses transcribe.cpp"),
         };
         let mut current = self.current.as_ref().expect("offline recognizer").lock();
         if current.0 == fixed_language {
@@ -261,6 +287,29 @@ impl Asr {
     ) -> Result<Decoded> {
         if samples.is_empty() {
             return Ok(Decoded::default());
+        }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if let Some(session) = &self.cohere {
+            // The model needs at least two feature hops.
+            if samples.len() < 320 {
+                return Ok(Decoded::default());
+            }
+            let language = language
+                .and_then(|code| code.split(['-', '_']).next())
+                .filter(|code| self.model.supports_language(code))
+                .map(str::to_owned);
+            let result = session.lock().run(
+                samples,
+                &transcribe_cpp::RunOptions {
+                    language,
+                    timestamps: transcribe_cpp::TimestampKind::None,
+                    ..Default::default()
+                },
+            )?;
+            return Ok(Decoded {
+                text: result.text,
+                ..Default::default()
+            });
         }
         if self.family == Family::NemotronStreaming {
             return self.decode_streaming(samples, language);
@@ -445,6 +494,34 @@ fn create(config: &OfflineRecognizerConfig, model: &SpeechModel) -> Result<Offli
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    #[ignore = "requires GETNOTIC_COHERE_GGUF and GETNOTIC_COHERE_WAV"]
+    fn cohere_nano_transcribes_after_verified_install() -> Result<()> {
+        use crate::models;
+        let dir = tempfile::tempdir()?;
+        let paths = LibraryPaths::new(dir.path());
+        let weights = std::env::var_os("GETNOTIC_COHERE_GGUF").expect("Cohere weights path");
+        let wav = std::env::var_os("GETNOTIC_COHERE_WAV").expect("English WAV fixture path");
+        let model = models::import_local(&paths, &[weights.into()])?;
+        assert_eq!(model.id, "cohere-transcribe-2.0-nano");
+        assert!(!models::is_installed(&paths, model));
+        models::finish_install(&paths, model)?;
+        let transcriber = crate::Transcriber::load(&paths, model.id, 4)?;
+        transcriber.prepare_live(Some("en"))?;
+        assert!(transcriber.streaming_session(Some("en")).is_none());
+        let samples = getnotic_audio::read_mono_16k(Path::new(&wav))?;
+        let segments = transcriber.transcribe_samples(&samples, Some("en"))?;
+        assert!(
+            segments
+                .iter()
+                .any(|segment| segment.text.to_lowercase().contains("country"))
+        );
+        models::uninstall(&paths, model)?;
+        assert!(!models::is_installed(&paths, model));
+        Ok(())
+    }
 
     #[test]
     fn qwen_settings() {

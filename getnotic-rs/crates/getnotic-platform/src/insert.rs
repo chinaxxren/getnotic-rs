@@ -184,8 +184,8 @@ mod keys {
 
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput, VIRTUAL_KEY,
-        VK_CONTROL, VK_INSERT, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT, VK_TAB, VK_V,
+        KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU,
+        VK_RETURN, VK_RWIN, VK_SHIFT, VK_TAB, VK_V,
     };
 
     use super::{MODIFIER_WAIT, PasteCombo};
@@ -196,14 +196,11 @@ mod keys {
     const MASK_KEY: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
 
     fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
-        let mut flags = if up {
+        let flags = if up {
             KEYEVENTF_KEYUP
         } else {
             KEYBD_EVENT_FLAGS(0)
         };
-        if vk == VK_INSERT {
-            flags |= KEYEVENTF_EXTENDEDKEY;
-        }
         INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
@@ -277,7 +274,6 @@ mod keys {
         release_modifiers()?;
         let (modifier, letter) = match combo {
             PasteCombo::CtrlV => (VK_CONTROL, VK_V),
-            PasteCombo::ShiftInsert => (VK_SHIFT, VK_INSERT),
         };
         send(&[
             key(modifier, false),

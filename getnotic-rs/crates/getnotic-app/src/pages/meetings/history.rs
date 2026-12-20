@@ -531,8 +531,10 @@ fn remote_meeting(
         meeting.started_at = started_at;
         return meeting;
     }
-    let id_hash = getnotic_core::ids::fnv1a64(&id) as u128;
-    let namespace_hash = getnotic_core::ids::fnv1a64(&format!("getnotic-official:{id}")) as u128;
+    let base = getnotic_core::config::Config::global().base_url();
+    let id_hash = getnotic_core::ids::fnv1a64(&format!("{base}:{id}")) as u128;
+    let namespace_hash =
+        getnotic_core::ids::fnv1a64(&format!("getnotic-official:{base}:{id}")) as u128;
     let local_id = Uuid::from_u128(namespace_hash << 64 | id_hash);
     let mut meeting = Meeting::new(
         &note_title(&title),
@@ -547,7 +549,7 @@ fn remote_meeting(
 }
 
 fn is_nonofficial(meeting: &Meeting) -> bool {
-    meeting.getnotic_meeting_id().is_none()
+    meeting.server_meeting_id.is_none()
 }
 
 fn history_title(meeting: &Meeting) -> String {

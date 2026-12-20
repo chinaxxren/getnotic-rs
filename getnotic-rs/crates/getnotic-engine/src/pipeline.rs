@@ -313,7 +313,7 @@ impl Inner {
         // The GetNotic server transcribed this meeting and writes its summary
         // and mind map asynchronously; the meeting page reads them from there,
         // as the web client does. No local model runs for it.
-        if meeting.getnotic_meeting_id().is_some() {
+        if meeting.server_meeting_id.is_some() {
             return Ok(Outcome::Done);
         }
         self.yield_to_capture();

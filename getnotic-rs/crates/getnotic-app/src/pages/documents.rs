@@ -130,7 +130,7 @@ impl DocumentsPage {
         Self::with_store(Store::open(), window, cx)
     }
 
-    fn with_store(
+    pub(crate) fn with_store(
         store: anyhow::Result<Store>,
         window: &mut Window,
         cx: &mut Context<Self>,

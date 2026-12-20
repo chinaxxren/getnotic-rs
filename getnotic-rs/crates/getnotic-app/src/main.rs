@@ -200,6 +200,7 @@ fn main() {
         }
     };
     let mut settings = Settings::load(&paths.settings_file());
+    getnotic_core::config::Config::initialize(&paths, settings.server_environment);
     if !bridge::getnotic_logged_in() {
         settings.model_source = getnotic_core::settings::ModelSource::Local;
     }
@@ -217,6 +218,12 @@ fn main() {
     }
 
     gpui_kit::application()
+        .with_restart_arguments(vec![
+            getnotic_core::paths::STORAGE_ROOT_FLAG.into(),
+            paths.root().as_os_str().to_owned(),
+            "--page".into(),
+            "settings".into(),
+        ])
         .with_quit_mode(gpui_kit::QuitMode::Explicit)
         .with_assets(assets::Assets)
         .run(move |cx: &mut App| {

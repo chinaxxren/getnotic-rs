@@ -313,7 +313,7 @@ fn scoped_hit(
         }
         AskScope::LocalMeeting(id) => {
             let meeting = library.meeting(*id)?.with_context(unavailable)?;
-            ensure!(meeting.getnotic_meeting_id().is_none(), "{}", unavailable());
+            ensure!(meeting.server_meeting_id.is_none(), "{}", unavailable());
             let transcript = library
                 .transcript(&meeting)?
                 .filter(|transcript| !transcript.segments.is_empty())

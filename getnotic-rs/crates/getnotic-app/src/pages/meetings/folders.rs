@@ -137,7 +137,7 @@ impl FolderPage for MeetingsPage {
         notes
             .iter()
             .filter(|m| {
-                self.list_kind == MeetingListKind::Official || m.getnotic_meeting_id().is_none()
+                self.list_kind == MeetingListKind::Official || m.server_meeting_id.is_none()
             })
             .filter_map(|m| folder_note(self.list_kind, m))
             .collect()

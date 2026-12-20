@@ -136,6 +136,8 @@ pub struct Settings {
     /// Settings → Models → 选择模型: where recordings are transcribed and
     /// summarized. Remembered across launches.
     pub model_source: ModelSource,
+    /// GetNotic deployment selected for the next launch.
+    pub server_environment: crate::config::ServerEnvironment,
     pub transcription_config: TranscriptionConfig,
     /// Saved remote provider while the active transcription mode is local.
     pub remote_transcription_config: Option<TranscriptionProviderConfig>,
@@ -215,6 +217,7 @@ impl Default for Settings {
             live_source_language: "zh".into(),
             live_target_language: "en".into(),
             model_source: ModelSource::Official,
+            server_environment: crate::config::ServerEnvironment::Prod,
             transcription_config: TranscriptionConfig {
                 default: TranscriptionProviderConfig::Local {
                     model: "qwen3-asr-0.6b".into(),
@@ -816,8 +819,23 @@ mod tests {
         assert_eq!(back, Settings::default());
         assert!(json.contains("\"builtInModelID\":\"qwen3.5-4b\""));
         assert!(json.contains("\"globalAskMode\":\"wiki\""));
+        assert!(json.contains("\"serverEnvironment\":\"prod\""));
         let old: Settings = serde_json::from_str(r#"{"builtInModelID":"old"}"#).unwrap();
         assert_eq!(old.global_ask_mode, GlobalAskMode::Wiki);
+        assert_eq!(
+            old.server_environment,
+            crate::config::ServerEnvironment::Prod
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for environment in crate::config::ServerEnvironment::ALL {
+            let settings = Settings {
+                server_environment: environment,
+                ..Settings::default()
+            };
+            settings.save(&path).unwrap();
+            assert_eq!(Settings::load(&path).server_environment, environment);
+        }
     }
 
     #[test]

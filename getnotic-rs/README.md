@@ -405,6 +405,22 @@ the transcribe.cpp CPU backend for file and chunked live transcription.
 
 ## Build from source
 
+### Server environments
+
+Settings → General → Server environment offers Test, Local and Production.
+Production is the default, including for existing settings that have no environment selection.
+The addresses are `server.base_url_test`, `server.base_url_local` and
+`server.base_url_prod` in `config.toml`. Selecting a different environment saves
+settings and text notes and automatically restarts the app. Stop recording before switching.
+HTTP and transcription WebSocket connections use the same environment after restart.
+
+Sign-in is stored separately per service address. Older sign-ins and official-note
+cache entries have no service address, so they are not reused across environments.
+Sign in again to load official notes. Local notes and recordings are preserved.
+The configured test address uses HTTP without TLS. Use test data with this endpoint.
+Legacy `base_url` or `websocket_url` values and `GETNOTIC_SERVER_URL` or
+`GETNOTIC_TRANSCRIPTION_WS_URL` overrides keep priority and disable the switch.
+
 Requires Rust 1.99.1 (pinned in `rust-toolchain.toml`), CMake and a C++17 compiler.
 ```bash
 # Ubuntu/Debian build dependencies

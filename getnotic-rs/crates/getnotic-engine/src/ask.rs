@@ -138,7 +138,7 @@ fn answer(
         .library
         .meeting(meeting_id)?
         .context("This meeting is no longer in the local library")?;
-    if meeting.getnotic_meeting_id().is_some() {
+    if meeting.server_meeting_id.is_some() {
         bail!("Ask AI for this meeting uses the official meeting service");
     }
     let transcript: Transcript = shared

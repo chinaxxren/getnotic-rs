@@ -36,6 +36,13 @@ pub fn theme_label(theme: AppTheme) -> &'static str {
 
 pub const ENTRIES: &[Entry] = &[
     Entry {
+        id: "settings.serverEnvironment",
+        title: "Server environment",
+        category: General,
+        aliases: "server environment test local production base_url",
+        value: |s| getnotic_i18n::tr(s.server_environment.label()).into(),
+    },
+    Entry {
         id: "settings.appLanguage",
         title: "Interface language",
         category: General,
@@ -242,6 +249,17 @@ fn category_key(category: SettingsCategory) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_environment_is_searchable_in_both_languages() {
+        for (query, locale) in [("server environment", "en"), ("环境", "zh-Hans")] {
+            assert!(
+                search_in(query, locale)
+                    .iter()
+                    .any(|entry| entry.id == "settings.serverEnvironment")
+            );
+        }
+    }
 
     #[test]
     fn local_resource_search_opens_resource_management() {

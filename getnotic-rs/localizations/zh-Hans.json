@@ -1811,5 +1811,13 @@
   "Cannot remove {name} while it is downloading.": "{name} 正在下载，无法删除。",
   "{name} removed.": "已删除 {name}。",
   "Could not remove {name}: {error}": "无法删除 {name}：{error}",
-  "Downloading {name} failed: {error}": "下载 {name} 失败：{error}"
+  "Downloading {name} failed: {error}": "下载 {name} 失败：{error}",
+  "Server environment": "服务环境",
+  "Test environment": "测试环境",
+  "Local environment": "本地环境",
+  "Production environment": "生产环境",
+  "Switching environments automatically restarts GetNotic. Sign-in is stored separately for each server.": "切换环境后软件将自动重启，各服务地址的登录状态独立保存。",
+  "Stop recording before changing the server environment.": "请先停止录音，再切换服务环境。",
+  "A server URL override is active. Remove it to use environment switching.": "当前服务地址已被覆盖，移除覆盖配置后可切换环境。",
+  "Could not save environment: {err}": "无法保存环境设置：{err}"
 }

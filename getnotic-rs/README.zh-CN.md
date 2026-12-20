@@ -157,6 +157,16 @@ Apple Silicon 上可在「本地资源 → 转录模型」下载 **Cohere Transc
 
 ## 从源码构建
 
+### 服务环境
+
+在「设置 → 通用 → 服务环境」选择测试、本地或生产环境。默认生产环境，旧设置没有环境字段时也使用生产环境。
+三个地址来自 `config.toml` 的 `server.base_url_test`、`server.base_url_local` 和 `server.base_url_prod`。
+选择不同环境后保存设置和文本笔记，软件自动重启，HTTP 和转录 WebSocket 一起切换。录音期间需先停止录音。
+
+各服务地址的登录状态独立保存。旧登录信息和官方笔记缓存没有服务地址标记，不会自动跨环境复用，需重新登录加载官方笔记。
+本地笔记和录音不会删除。当前测试地址使用未加密的 HTTP，请使用测试数据。
+旧 `base_url`、`websocket_url` 以及 `GETNOTIC_SERVER_URL`、`GETNOTIC_TRANSCRIPTION_WS_URL` 覆盖仍优先，存在覆盖时禁用环境切换。
+
 
 ```bash
 # Ubuntu/Debian build dependencies

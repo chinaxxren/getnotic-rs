@@ -1811,5 +1811,13 @@
   "Cannot remove {name} while it is downloading.": "Cannot remove {name} while it is downloading.",
   "{name} removed.": "{name} removed.",
   "Could not remove {name}: {error}": "Could not remove {name}: {error}",
-  "Downloading {name} failed: {error}": "Downloading {name} failed: {error}"
+  "Downloading {name} failed: {error}": "Downloading {name} failed: {error}",
+  "Server environment": "Server environment",
+  "Test environment": "Test environment",
+  "Local environment": "Local environment",
+  "Production environment": "Production environment",
+  "Switching environments automatically restarts GetNotic. Sign-in is stored separately for each server.": "Switching environments automatically restarts GetNotic. Sign-in is stored separately for each server.",
+  "Stop recording before changing the server environment.": "Stop recording before changing the server environment.",
+  "A server URL override is active. Remove it to use environment switching.": "A server URL override is active. Remove it to use environment switching.",
+  "Could not save environment: {err}": "Could not save environment: {err}"
 }

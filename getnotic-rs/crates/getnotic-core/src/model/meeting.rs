@@ -54,6 +54,8 @@ pub struct Meeting {
         rename = "getnoticMeetingId"
     )]
     pub server_meeting_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_base_url: Option<String>,
 }
 
 const GENERIC_TITLES: &[&str] = &[
@@ -84,17 +86,25 @@ impl Meeting {
             imported_file_names: None,
             recorded_duration: None,
             server_meeting_id: None,
+            server_base_url: None,
         }
     }
 
     /// The GetNotic server's id for this meeting (`meta.json`
     /// `getnoticMeetingId`), set when the server transcribed it live.
     pub fn getnotic_meeting_id(&self) -> Option<String> {
-        self.server_meeting_id.clone()
+        if self.server_base_url.as_deref()
+            == Some(crate::config::Config::global().base_url().as_str())
+        {
+            self.server_meeting_id.clone()
+        } else {
+            None
+        }
     }
 
     pub fn set_getnotic_meeting_id(&mut self, id: &str) {
         self.server_meeting_id = Some(id.trim().to_string());
+        self.server_base_url = Some(crate::config::Config::global().base_url());
     }
 
     pub fn is_live(&self) -> bool {
@@ -150,5 +160,22 @@ impl Meeting {
 
     pub fn short_id(&self) -> String {
         crate::ids::short_id(&self.id)
+    }
+}
+
+#[cfg(test)]
+mod environment_tests {
+    use super::*;
+
+    #[test]
+    fn server_id_is_only_available_to_the_original_server() {
+        let mut meeting = Meeting::new("Plan", "Test", Utc::now(), "meetings/plan");
+        meeting.set_getnotic_meeting_id("42");
+        assert_eq!(meeting.getnotic_meeting_id().as_deref(), Some("42"));
+        meeting.server_base_url = Some("https://different.example".into());
+        assert_eq!(meeting.getnotic_meeting_id(), None);
+        meeting.server_base_url = None;
+        assert_eq!(meeting.getnotic_meeting_id(), None);
+        assert_eq!(meeting.server_meeting_id.as_deref(), Some("42"));
     }
 }

@@ -84,7 +84,18 @@ pub(crate) fn live_provider_key(
 fn getnotic_token_file() -> std::path::PathBuf {
     getnotic_core::LibraryPaths::resolve(None)
         .root()
-        .join("getnotic-token")
+        .join(login_file_name(
+            "getnotic-token",
+            &getnotic_core::config::Config::global().base_url(),
+        ))
+}
+
+fn login_file_name(name: &str, base: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    format!(
+        "{name}-{}",
+        hex::encode(Sha256::digest(base.trim_end_matches('/').as_bytes()))
+    )
 }
 
 pub(crate) fn entry(account: &str) -> Result<keyring::Entry> {
@@ -103,7 +114,10 @@ pub fn openai_api_key() -> Option<String> {
 fn getnotic_user_id_file() -> std::path::PathBuf {
     getnotic_core::LibraryPaths::resolve(None)
         .root()
-        .join("getnotic-user-id")
+        .join(login_file_name(
+            "getnotic-user-id",
+            &getnotic_core::config::Config::global().base_url(),
+        ))
 }
 
 /// Saves the QR login: the bearer token and the account's user id, which the
@@ -181,4 +195,31 @@ fn remove_private(path: &std::path::Path, what: &str) -> Result<()> {
 fn read_private(path: &std::path::Path) -> Option<String> {
     let value = std::fs::read_to_string(path).ok()?.trim().to_string();
     (!value.is_empty()).then_some(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn official_credentials_are_isolated_by_server() {
+        let local = login_file_name("getnotic-token", "http://localhost:3000");
+        assert_eq!(
+            local,
+            login_file_name("getnotic-token", "http://localhost:3000/")
+        );
+        assert_ne!(
+            local,
+            login_file_name("getnotic-token", "http://8.216.45.201:3000")
+        );
+        assert_ne!(
+            local,
+            login_file_name("getnotic-token", "https://getnotic.com")
+        );
+        assert_ne!(
+            local,
+            login_file_name("getnotic-user-id", "http://localhost:3000")
+        );
+        assert!(!local.contains("localhost"));
+    }
 }

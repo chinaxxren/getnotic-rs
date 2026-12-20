@@ -2,6 +2,7 @@
 
 use crate::i18n::h_flex;
 use crate::updates;
+use getnotic_core::config::{Config, ServerEnvironment};
 use getnotic_core::settings::AppTheme;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
@@ -34,6 +35,91 @@ pub(super) fn window_size_label(preference: Option<[u32; 2]>) -> String {
     }
 }
 
+#[cfg(test)]
+mod environment_tests {
+    use super::*;
+    use crate::state::{AppData, AppHandle, RecordingState};
+    use gpui_kit::AppContext as _;
+
+    #[gpui::test]
+    fn switching_environment_saves_before_automatic_restart(cx: &mut gpui_kit::TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let library =
+            getnotic_core::Library::open(getnotic_core::LibraryPaths::new(root.path())).unwrap();
+        let store =
+            getnotic_document_core::store::Store::open_at(root.path().join("documents")).unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(false, None, cx);
+            let data = cx.new(|_| AppData::new(library, getnotic_core::Settings::default()));
+            cx.set_global(AppHandle(data));
+        });
+        let mut restart = cx.expect_restart();
+        let window = cx.add_window(|window, cx| {
+            let documents = cx.new(|cx| {
+                crate::pages::documents::DocumentsPage::with_store(Ok(store), window, cx)
+            });
+            let page = cx.new(|cx| SettingsPage::new(window, documents, cx));
+            page.update(cx, |page, cx| {
+                page.switch_environment(ServerEnvironment::Prod, cx)
+            });
+            assert!(restart.try_recv().unwrap().is_none());
+            let data = AppData::global(cx);
+            data.update(cx, |data, _| {
+                data.recording = RecordingState::Recording {
+                    meeting: getnotic_core::Meeting::new(
+                        "Test",
+                        "Test",
+                        chrono::Utc::now(),
+                        "meetings/test",
+                    ),
+                    started: std::time::Instant::now(),
+                    elapsed_seconds: 0.,
+                    has_system_audio: false,
+                    mic_level: 0.,
+                    system_level: 0.,
+                }
+            });
+            page.update(cx, |page, cx| {
+                page.switch_environment(ServerEnvironment::Local, cx)
+            });
+            assert!(restart.try_recv().unwrap().is_none());
+            assert_eq!(
+                data.read(cx).settings.server_environment,
+                ServerEnvironment::Prod
+            );
+            data.update(cx, |data, _| data.recording = RecordingState::Idle);
+
+            let settings_file = root.path().join("settings.json");
+            std::fs::create_dir(&settings_file).unwrap();
+            page.update(cx, |page, cx| {
+                page.switch_environment(ServerEnvironment::Local, cx)
+            });
+            assert!(restart.try_recv().unwrap().is_none());
+            assert_eq!(
+                data.read(cx).settings.server_environment,
+                ServerEnvironment::Prod
+            );
+            std::fs::remove_dir(&settings_file).unwrap();
+
+            page.update(cx, |page, cx| {
+                page.switch_environment(ServerEnvironment::Local, cx)
+            });
+            assert_eq!(
+                getnotic_core::Settings::load(&settings_file).server_environment,
+                ServerEnvironment::Local
+            );
+            gpui_kit::component::Root::new(page, window, cx)
+        });
+        let _ = window;
+        cx.run_until_parked();
+        restart
+            .try_recv()
+            .unwrap()
+            .expect("changing the environment must restart after saving");
+    }
+}
+
 impl SettingsPage {
     pub(super) fn general_sections(&mut self, cx: &mut Context<Self>) -> Vec<Section> {
         let settings = self.data.read(cx).settings.clone();
@@ -44,6 +130,7 @@ impl SettingsPage {
             .unwrap_or(0);
 
         let mut general = Section::new(getnotic_i18n::tr("GetNotic"))
+            .row("settings.serverEnvironment", self.environment_row(cx))
             .row(
                 "settings.launchAtLogin",
                 self.toggle(
@@ -331,6 +418,98 @@ impl SettingsPage {
             ),
         );
         vec![general, configuration, appearance, audio_notes]
+    }
+
+    fn environment_row(&self, cx: &mut Context<Self>) -> impl gpui_kit::IntoElement + use<> {
+        let config = Config::global();
+        let data = self.data.read(cx);
+        let selected = data.settings.server_environment;
+        let recording = data.recording.is_active();
+        let overridden = config.has_server_override();
+        let description = if overridden {
+            getnotic_i18n::tr(
+                "A server URL override is active. Remove it to use environment switching.",
+            )
+        } else if recording {
+            getnotic_i18n::tr("Stop recording before changing the server environment.")
+        } else {
+            getnotic_i18n::tr(
+                "Switching environments automatically restarts GetNotic. Sign-in is stored separately for each server.",
+            )
+        };
+        let page = cx.entity();
+        let help = format!("{}\n{}", config.base_url_for(selected), description);
+        settings_row::row(
+            "settings.serverEnvironment",
+            getnotic_i18n::tr("Server environment"),
+            Some(help.into()),
+            h_flex().gap(px(8.)).items_center().child(
+                settings_row::segmented(
+                    "settings-server-environment",
+                    &ServerEnvironment::ALL.map(|env| getnotic_i18n::tr(env.label())),
+                    ServerEnvironment::ALL
+                        .iter()
+                        .position(|env| *env == selected)
+                        .unwrap_or(0),
+                    move |index, _, cx| {
+                        if overridden {
+                            return;
+                        }
+                        page.update(cx, |page, cx| {
+                            page.switch_environment(ServerEnvironment::ALL[index], cx)
+                        });
+                    },
+                    cx,
+                )
+                .when(recording || overridden, |row| row.opacity(0.5)),
+            ),
+            self.is_focused("settings.serverEnvironment"),
+            cx,
+        )
+    }
+
+    fn switch_environment(&mut self, environment: ServerEnvironment, cx: &mut Context<Self>) {
+        let data = self.data.read(cx);
+        if data.recording.is_active()
+            || data.settings.server_environment == environment
+            || Config::global().has_server_override()
+        {
+            return;
+        }
+        if !self
+            .documents
+            .update(cx, |documents, cx| documents.save_before_window_close(cx))
+        {
+            return;
+        }
+        let result = self.data.update(cx, |data, cx| {
+            let mut settings = data.settings.clone();
+            settings.server_environment = environment;
+            data.import_settings(settings, cx)
+        });
+        if let Err(error) = result {
+            self.data.update(cx, |data, cx| {
+                data.show_error(
+                    getnotic_i18n::format(
+                        "Could not save environment: {err}",
+                        &[("err", error.to_string())],
+                    ),
+                    cx,
+                )
+            });
+            return;
+        }
+        let engine = cx
+            .try_global::<crate::bridge::EngineHandle>()
+            .map(|handle| handle.0.clone());
+        cx.spawn(async move |_, cx| {
+            if let Some(engine) = engine {
+                cx.background_spawn(async move { engine.runtime().shutdown() })
+                    .await;
+            }
+            cx.update(|cx| cx.restart());
+        })
+        .detach();
     }
 
     fn import_settings(

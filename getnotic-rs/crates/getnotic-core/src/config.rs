@@ -11,24 +11,48 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::LibraryPaths;
 
 pub const FILE_NAME: &str = "config.toml";
 /// `getnotic-rs/config.toml`, built in.
 pub const PROJECT_CONFIG: &str = include_str!("../../../config.toml");
-/// Used only when no config names a server.
-const FALLBACK_BASE_URL: &str = "http://127.0.0.1:3000";
+/// Production endpoint used when no config names the selected environment.
+const FALLBACK_BASE_URL: &str = "https://getnotic.com";
 pub const BASE_URL_ENV: &str = "GETNOTIC_SERVER_URL";
 pub const WEBSOCKET_URL_ENV: &str = "GETNOTIC_TRANSCRIPTION_WS_URL";
 const TRANSCRIPTION_PATH: &str = "/ws/transcription";
+static CONFIG: OnceLock<Config> = OnceLock::new();
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ServerEnvironment {
+    Test,
+    Local,
+    #[default]
+    Prod,
+}
+
+impl ServerEnvironment {
+    pub const ALL: [Self; 3] = [Self::Test, Self::Local, Self::Prod];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Test => "Test environment",
+            Self::Local => "Local environment",
+            Self::Prod => "Production environment",
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub server: ServerConfig,
     pub window: WindowConfig,
+    #[serde(skip)]
+    pub environment: ServerEnvironment,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -45,6 +69,9 @@ pub struct WindowConfig {
 pub struct ServerConfig {
     /// HTTP address for QR login and the API.
     pub base_url: Option<String>,
+    pub base_url_test: Option<String>,
+    pub base_url_local: Option<String>,
+    pub base_url_prod: Option<String>,
     /// Transcription WebSocket; derived from `base_url` when absent.
     pub websocket_url: Option<String>,
 }
@@ -89,6 +116,15 @@ impl Config {
         if non_empty(&other.server.base_url).is_some() {
             self.server.base_url = other.server.base_url;
         }
+        for (target, value) in [
+            (&mut self.server.base_url_test, other.server.base_url_test),
+            (&mut self.server.base_url_local, other.server.base_url_local),
+            (&mut self.server.base_url_prod, other.server.base_url_prod),
+        ] {
+            if non_empty(&value).is_some() {
+                *target = value;
+            }
+        }
         if non_empty(&other.server.websocket_url).is_some() {
             self.server.websocket_url = other.server.websocket_url;
         }
@@ -103,17 +139,49 @@ impl Config {
 
     /// The project config with the library-folder file over it, read once per run.
     pub fn global() -> &'static Config {
-        static CONFIG: OnceLock<Config> = OnceLock::new();
-        CONFIG.get_or_init(|| Self::project().merged(Self::load(&Self::path())))
+        CONFIG.get_or_init(|| {
+            let mut config = Self::project().merged(Self::load(&Self::path()));
+            config.environment =
+                crate::Settings::load(&LibraryPaths::resolve(None).settings_file())
+                    .server_environment;
+            config
+        })
+    }
+
+    /// Binds the selected library and environment before any service starts.
+    pub fn initialize(paths: &LibraryPaths, environment: ServerEnvironment) {
+        CONFIG.get_or_init(|| {
+            let mut config = Self::project().merged(Self::load(&paths.root().join(FILE_NAME)));
+            config.environment = environment;
+            config
+        });
     }
 
     /// HTTP base URL: env, then the config files.
     pub fn base_url(&self) -> String {
+        self.base_url_for(self.environment)
+    }
+
+    pub fn base_url_for(&self, environment: ServerEnvironment) -> String {
+        let (configured, fallback) = match environment {
+            ServerEnvironment::Test => (&self.server.base_url_test, "http://8.216.45.201:3000"),
+            ServerEnvironment::Local => (&self.server.base_url_local, "http://localhost:3000"),
+            ServerEnvironment::Prod => (&self.server.base_url_prod, FALLBACK_BASE_URL),
+        };
         env(BASE_URL_ENV)
             .or_else(|| non_empty(&self.server.base_url))
-            .unwrap_or_else(|| FALLBACK_BASE_URL.into())
+            .or_else(|| non_empty(configured))
+            .unwrap_or_else(|| fallback.into())
             .trim_end_matches('/')
             .to_string()
+    }
+
+    /// Explicit endpoints take priority over environment presets.
+    pub fn has_server_override(&self) -> bool {
+        env(BASE_URL_ENV).is_some()
+            || env(WEBSOCKET_URL_ENV).is_some()
+            || non_empty(&self.server.base_url).is_some()
+            || non_empty(&self.server.websocket_url).is_some()
     }
 
     /// Transcription WebSocket URL: env, then the file, then `base_url`
@@ -185,7 +253,8 @@ mod tests {
     fn project_config_parses_and_names_a_server() {
         let config =
             Config::parse(PROJECT_CONFIG).expect("getnotic-rs/config.toml must be valid TOML");
-        assert!(non_empty(&config.server.base_url).is_some());
+        assert!(non_empty(&config.server.base_url_test).is_some());
+        assert_eq!(config.environment, ServerEnvironment::Prod);
         assert_eq!(config.window.width, Some(1100));
         assert_eq!(config.window.height, Some(760));
     }
@@ -217,5 +286,33 @@ mod tests {
         let broken = dir.path().join("broken.toml");
         std::fs::write(&broken, "[server\nbase_url = ").unwrap();
         assert_eq!(Config::load(&broken), Config::default());
+    }
+
+    #[test]
+    fn deployment_environments_resolve_independently_and_merge_per_key() {
+        let project = Config::project();
+        for (environment, expected) in [
+            (ServerEnvironment::Test, "http://8.216.45.201:3000"),
+            (ServerEnvironment::Local, "http://localhost:3000"),
+            (ServerEnvironment::Prod, "https://getnotic.com"),
+        ] {
+            let mut config = project.clone();
+            config.environment = environment;
+            assert_eq!(config.base_url(), expected);
+            assert_eq!(config.websocket_url(), websocket_from_base(expected));
+        }
+        let merged = project
+            .merged(Config::parse("[server]\nbase_url_local = 'http://localhost:4000/'").unwrap());
+        assert_eq!(
+            merged.base_url_for(ServerEnvironment::Local),
+            "http://localhost:4000"
+        );
+        assert_eq!(
+            merged.base_url_for(ServerEnvironment::Test),
+            "http://8.216.45.201:3000"
+        );
+        let overridden = merged
+            .merged(Config::parse("[server]\nwebsocket_url = 'ws://localhost:5000/ws'").unwrap());
+        assert!(overridden.has_server_override());
     }
 }

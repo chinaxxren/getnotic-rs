@@ -92,6 +92,7 @@ jobs:
         working-directory: getnotic-rs
         env:
           CODESIGN_IDENTITY: ${{ steps.signing.outputs.identity }}
+          MACOS_ARCH: ${{ matrix.arch }}
         run: scripts/package-macos.sh dist
 
       - name: Notarize and staple the app when Developer ID is available
@@ -112,21 +113,20 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           profile=getnotic-notarization
           key="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
-          original_zip="dist/GetNotic-$version-macos.zip"
+          original_dmg="dist/GetNotic-$version-macos-${{ matrix.arch }}.dmg"
           arch="${{ matrix.arch }}"
-          asset="GetNotic-$version-macos-$arch.zip"
           umask 077
           printf '%s' "$APPLE_API_PRIVATE_KEY" > "$key"
           if xcrun notarytool store-credentials "$profile" \
               --key "$key" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" \
             && codesign --verify --deep --strict --verbose=2 dist/GetNotic.app \
-            && xcrun notarytool submit "$original_zip" --keychain-profile "$profile" --wait \
-            && xcrun stapler staple dist/GetNotic.app \
-            && xcrun stapler validate dist/GetNotic.app \
+            && xcrun notarytool submit "$original_dmg" --keychain-profile "$profile" --wait \
+            && xcrun stapler staple "$original_dmg" \
+            && xcrun stapler validate "$original_dmg" \
             && spctl --assess --type execute --verbose=2 dist/GetNotic.app; then
             echo "notarized=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::Notarization failed; the ZIP will still be published with Gatekeeper opening instructions" >&2
+            echo "::warning::Notarization failed; the DMG will still be published with Gatekeeper opening instructions" >&2
           fi
           rm -f "$key"
 
@@ -137,17 +137,14 @@ jobs:
         run: |
           set -euo pipefail
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          original_zip="dist/GetNotic-$version-macos.zip"
-          asset="GetNotic-$version-macos-$ARCH.zip"
-          rm -f "$original_zip" "$original_zip.sha256"
-          ditto -c -k --keepParent dist/GetNotic.app "$original_zip"
-          mv "$original_zip" "dist/$asset"
+          asset="GetNotic-$version-macos-$ARCH.dmg"
+          test -s "dist/$asset"
           (cd dist && shasum -a 256 "$asset" > "$asset.sha256")
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v4.6.2
         with:
           name: release-macos-${{ matrix.arch }}
-          path: getnotic-rs/dist/GetNotic-*-macos-*.zip*
+          path: getnotic-rs/dist/GetNotic-*-macos-*.dmg*
           if-no-files-found: error
           retention-days: 7
 
@@ -170,7 +167,7 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           version="${TAG#v}"
-          for suffix in macos-arm64.zip macos-x86_64.zip windows-x86_64.zip windows-x86_64-setup.exe; do
+          for suffix in macos-arm64.dmg macos-x86_64.dmg windows-x86_64.zip windows-x86_64-setup.exe; do
             test -s "dist/GetNotic-$version-$suffix"
           done
           assets=(dist/*)
@@ -191,7 +188,7 @@ jobs:
           [[ "$TAG" != *-* ]] || args+=(--prerelease)
           notes="$RUNNER_TEMP/release-notes.md"
           cat > "$notes" <<'EOF'
-          macOS builds are provided as ZIP files for Apple Silicon and Intel. If Gatekeeper blocks the first launch, open Finder, Control-click GetNotic.app, choose Open, and confirm. If needed, use System Settings > Privacy & Security > Open Anyway.
+          macOS builds are provided as DMG files for Apple Silicon and Intel. If Gatekeeper blocks the first launch, open Finder, Control-click GetNotic.app, choose Open, and confirm. If needed, use System Settings > Privacy & Security > Open Anyway.
           EOF
           args+=(--notes-file "$notes")
           gh release create "$TAG" "${assets[@]}" "${args[@]}"

@@ -414,6 +414,8 @@ The addresses are `server.base_url_test`, `server.base_url_local` and
 settings and text notes and automatically restarts the app. Stop recording before switching.
 HTTP and transcription WebSocket connections use the same environment after restart.
 
+macOS releases are distributed as separate Apple Silicon (`arm64`) and Intel (`x86_64`) DMG files.
+
 Sign-in is stored separately per service address. Older sign-ins and official-note
 cache entries have no service address, so they are not reused across environments.
 Sign in again to load official notes. Local notes and recordings are preserved.

@@ -449,7 +449,12 @@ fn model_purpose(id: &str) -> &'static str {
         Some(getnotic_speech::models::ModelKind::VoiceActivity) => {
             getnotic_i18n::tr("Finds speech in recordings")
         }
-        Some(_) => getnotic_i18n::tr("Separates speakers"),
+        Some(getnotic_speech::models::ModelKind::SpeakerSegmentation) => {
+            getnotic_i18n::tr("Separates speakers")
+        }
+        Some(getnotic_speech::models::ModelKind::SpeakerEmbedding) => {
+            getnotic_i18n::tr("Distinguishes voices")
+        }
         None => getnotic_i18n::tr("Model"),
     }
 }
@@ -488,6 +493,9 @@ fn model_files_present(paths: &LibraryPaths, id: &str) -> bool {
 
 /// "2.7 GB", "730 MB".
 pub fn size_label(bytes: u64) -> String {
+    if (1_000..1_000_000).contains(&bytes) {
+        return getnotic_i18n::format("{0} KB", &[("0", bytes.div_ceil(1_000).to_string())]);
+    }
     let gb = bytes as f64 / 1_000_000_000.0;
     if gb >= 1.0 {
         getnotic_i18n::format("{gb} GB", &[("gb", format!("{:.1}", gb))])
@@ -1293,11 +1301,6 @@ impl SettingsPage {
                 let speech = getnotic_speech::models::transcription_models()
                     .iter()
                     .filter(|model| model.id != "cohere-transcribe-2.0-nano")
-                    .chain(getnotic_speech::models::all().iter().filter(|model| {
-                        !getnotic_speech::models::transcription_models()
-                            .iter()
-                            .any(|transcription| transcription.id == model.id)
-                    }))
                     .map(|model| model.id.to_string())
                     .collect();
                 vec![
@@ -1335,6 +1338,51 @@ impl SettingsPage {
                 section = section.row("settings.modelStorage", self.managed_model_row(id, cx));
             }
             sections.push(section);
+        }
+        if selected_tab == ResourceTab::Transcription {
+            let data = self.data.read(cx);
+            let mut components = Section::new(getnotic_i18n::tr("Transcription components")).row(
+                "settings.modelStorage",
+                settings_row::content_row(
+                    "transcription-components-help",
+                    settings_row::help(
+                        getnotic_i18n::tr("Installed automatically with any transcription model."),
+                        cx,
+                    ),
+                    false,
+                    cx,
+                ),
+            );
+            for component in getnotic_speech::models::supporting_models() {
+                let id = component.id;
+                let installed = data.models.installed.iter().any(|item| item == id);
+                components = components.row(
+                    "settings.modelStorage",
+                    settings_row::row(
+                        SharedString::from(format!("component-{id}")),
+                        component.display_name,
+                        Some(
+                            format!(
+                                "{} · {}",
+                                model_purpose(id),
+                                size_label(component.archive.size)
+                            )
+                            .into(),
+                        ),
+                        settings_row::value(
+                            getnotic_i18n::tr(if installed {
+                                "Installed"
+                            } else {
+                                "Not installed"
+                            }),
+                            cx,
+                        ),
+                        false,
+                        cx,
+                    ),
+                );
+            }
+            sections.push(components);
         }
         if selected_tab == ResourceTab::Runtime {
             let mut tools = Section::new(getnotic_i18n::tr("Media tools"));
@@ -1529,13 +1577,20 @@ impl SettingsPage {
     }
 
     fn managed_model_row(&self, id: String, cx: &mut Context<Self>) -> AnyElement {
-        let (settings, installed, in_use, progress, has_files) = {
+        let (bytes, installed, in_use, progress, has_files) = {
             let data = self.data.read(cx);
-            let settings = data.settings.clone();
+            let pending = getnotic_engine::transcription_downloads(&id, |part| {
+                data.models.installed.iter().any(|item| item == part)
+            });
+            let bytes = if pending.is_empty() {
+                model_bytes(&id, &data.settings)
+            } else {
+                pending.iter().map(|(_, bytes)| bytes).sum()
+            };
             (
-                settings.clone(),
-                data.models.installed.contains(&id),
-                models_in_use(&settings).contains(&id),
+                bytes,
+                pending.is_empty() && data.models.installed.contains(&id),
+                models_in_use(&data.settings).contains(&id),
                 data.downloads.get(&id).cloned(),
                 model_files_present(data.library.paths(), &id),
             )
@@ -1551,7 +1606,7 @@ impl SettingsPage {
                     &[("0", format!("{}", (download.fraction() * 100.).round()))],
                 )
             }
-        } else if in_use {
+        } else if installed && in_use {
             getnotic_i18n::tr("In use").to_string()
         } else if installed {
             getnotic_i18n::tr("Downloaded").to_string()
@@ -1700,11 +1755,7 @@ impl SettingsPage {
                                         lb.text_secondary
                                     },
                                 )
-                                .child(format!(
-                                    "{} · {}",
-                                    status,
-                                    size_label(model_bytes(&id, &settings))
-                                )),
+                                .child(format!("{} · {}", status, size_label(bytes))),
                         ),
                 )
                 .child(action),
@@ -2927,6 +2978,7 @@ mod tests {
 
     #[test]
     fn model_labels_are_stable() {
+        assert_eq!(size_label(643_854), "644 KB");
         assert_eq!(size_label(2_740_937_888), "2.7 GB");
         assert_eq!(size_label(730_895_584), "731 MB");
         assert_eq!(model_name("qwen3.5-4b"), "Qwen3.5 4B");

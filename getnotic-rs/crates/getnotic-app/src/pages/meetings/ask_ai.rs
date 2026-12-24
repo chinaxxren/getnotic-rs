@@ -1,17 +1,19 @@
 use getnotic_ai::getnotic_api::GetNoticApi;
-use gpui_kit::component::Sizable as _;
+use getnotic_core::MeetingBookmark;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::InputEvent;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Window, div, px,
+    AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, ScrollHandle, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, px,
 };
 
 use super::MeetingsPage;
+use crate::pages::ask::{bookmark_preview, bookmark_question, bookmark_text};
 use crate::state::AppData;
 use crate::theme::{LbThemeExt as _, ty};
 use crate::ui::{self, Ico};
@@ -31,7 +33,8 @@ pub(crate) struct Panel {
     width: f32,
     target: Option<String>,
     messages: Vec<Message>,
-    input: Entity<InputState>,
+    input: Entity<TextareaState>,
+    bookmarks: Option<Vec<MeetingBookmark>>,
     scroll: ScrollHandle,
     loading: bool,
     generation: u64,
@@ -41,13 +44,14 @@ pub(crate) struct Panel {
     _subscriptions: Vec<Subscription>,
     follow_latest: bool,
     copied_answer: Option<usize>,
-    retry_question: Option<String>,
+    retry_question: Option<(String, String)>,
 }
 
 impl Panel {
     pub fn new(window: &mut Window, cx: &mut Context<MeetingsPage>) -> Self {
         let input = cx.new(|cx| {
-            InputState::new(window, cx)
+            TextareaState::new(window, cx)
+                .rows(3)
                 .submit_on_enter(true)
                 .placeholder(getnotic_i18n::tr("Ask questions about this meeting only"))
         });
@@ -68,6 +72,7 @@ impl Panel {
             target: None,
             messages: Vec::new(),
             input,
+            bookmarks: None,
             scroll: ScrollHandle::new(),
             loading: false,
             generation: 0,
@@ -88,12 +93,33 @@ impl Panel {
         ))
     }
 
-    pub fn open_for(&mut self, id: String, cx: &mut Context<MeetingsPage>) {
-        let changed = self.target != Some(id.clone());
+    pub fn open_for(
+        &mut self,
+        id: String,
+        bookmarks: Vec<MeetingBookmark>,
+        window: &mut Window,
+        cx: &mut Context<MeetingsPage>,
+    ) {
+        let changed = self.target.as_ref() != Some(&id);
         self.open_target(id.clone(), cx);
         if changed {
+            self.input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.bookmarks = None;
             self.load_history(id, None, cx);
         }
+        if !bookmarks.is_empty() {
+            let question = bookmark_question(&self.input.read(cx).value());
+            self.input
+                .update(cx, |input, cx| input.set_value(question, window, cx));
+            self.bookmarks = Some(bookmarks);
+        }
+        self.input.focus_handle(cx).focus(window, cx);
+    }
+
+    pub(super) fn close(&mut self) {
+        self.open = false;
+        self.bookmarks = None;
     }
 
     fn open_target(&mut self, target: String, cx: &mut Context<MeetingsPage>) {
@@ -184,24 +210,30 @@ impl Panel {
         .detach();
     }
 
-    fn start_request(&mut self, question: String, cx: &mut Context<MeetingsPage>) {
+    fn start_request(&mut self, question: String, context: String, cx: &mut Context<MeetingsPage>) {
         if self.loading {
             return;
         }
         let Some(id) = self.target.clone() else {
             return;
         };
-        let Some(api) = Self::api() else { return };
+        let Some(api) = Self::api() else {
+            self.error = Some(getnotic_i18n::tr("Sign in to view official meetings").into());
+            self.retry_question = Some((question, context));
+            return;
+        };
         self.loading = true;
         self.error = None;
         self.retry_question = None;
         let generation = self.generation;
-        let retry_question = question.clone();
         let meeting_id = id.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { api.ask_ai(&id, &question) })
+                .spawn(async move {
+                    api.ask_ai(&id, &question, &context)
+                        .map_err(|err| (err, question, context))
+                })
                 .await;
             let _ = this.update(cx, |page, cx| {
                 let panel = &mut page.ask_ai;
@@ -230,9 +262,9 @@ impl Panel {
                             created_at: Some(getnotic_core::time::to_epoch(chrono::Utc::now())),
                         });
                     }
-                    Err(err) => {
+                    Err((err, question, context)) => {
                         panel.error = Some(format!("{err:#}"));
-                        panel.retry_question = Some(retry_question);
+                        panel.retry_question = Some((question, context));
                     }
                 }
                 panel.follow_latest = true;
@@ -254,7 +286,20 @@ impl Panel {
             return;
         }
         let question = self.input.read(cx).value().trim().to_string();
-        if question.is_empty() {
+        let context = bookmark_text(self.bookmarks.as_deref().unwrap_or_default());
+        if question.is_empty() || (self.bookmarks.is_some() && context.trim().is_empty()) {
+            return;
+        }
+        if question.chars().count() > 2000 || context.chars().count() > 120_000 {
+            AppData::global(cx).update(cx, |data, cx| {
+                data.show_error(
+                    getnotic_i18n::tr(
+                        "Limit your question to 2,000 characters and excerpts to 120,000.",
+                    )
+                    .to_string(),
+                    cx,
+                )
+            });
             return;
         }
         let Some(target) = self.target.clone() else {
@@ -283,15 +328,16 @@ impl Panel {
             content: question.clone(),
             created_at: None,
         });
-        self.start_request(question, cx);
+        self.bookmarks = None;
+        self.start_request(question, context, cx);
         cx.notify();
     }
 
     fn retry(&mut self, cx: &mut Context<MeetingsPage>) {
-        let Some(question) = self.retry_question.clone() else {
+        let Some((question, context)) = self.retry_question.take() else {
             return;
         };
-        self.start_request(question, cx);
+        self.start_request(question, context, cx);
         cx.notify();
     }
 
@@ -421,7 +467,7 @@ impl Panel {
                         .ghost()
                         .label(getnotic_i18n::tr("Close"))
                         .on_click(cx.listener(|page, _, _, cx| {
-                            page.ask_ai.open = false;
+                            page.ask_ai.close();
                             cx.notify();
                         })),
                 ],
@@ -489,6 +535,17 @@ impl Panel {
                         )
                     }),
             )
+            .when_some(self.bookmarks.as_ref(), |panel, bookmarks| {
+                panel.child(bookmark_preview(
+                    bookmarks,
+                    |page, id| {
+                        if let Some(items) = &mut page.ask_ai.bookmarks {
+                            items.retain(|item| item.id != id);
+                        }
+                    },
+                    cx,
+                ))
+            })
             .child(
                 h_flex()
                     .flex_none()
@@ -501,7 +558,7 @@ impl Panel {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .h(px(52.))
+                            .h(px(88.))
                             .px(px(12.))
                             .py(px(10.))
                             .rounded(px(8.))
@@ -509,13 +566,17 @@ impl Panel {
                             .border_color(lb.separator)
                             .bg(lb.chip_fill)
                             .child(
-                                Input::new(&self.input)
+                                Textarea::new(&self.input)
+                                    .size_full()
                                     .appearance(false)
                                     .text_size(ty::BODY),
                             ),
                     )
                     .child(
                         Button::new("ask-ai-send")
+                            .disabled(
+                                !self.loading && self.bookmarks.as_ref().is_some_and(Vec::is_empty),
+                            )
                             .outline()
                             .h(px(52.))
                             .min_w(px(112.))

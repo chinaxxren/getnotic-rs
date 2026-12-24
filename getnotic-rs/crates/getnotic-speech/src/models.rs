@@ -407,6 +407,10 @@ pub fn transcription_models() -> &'static [SpeechModel] {
     &MODELS[..SUPPORT_START]
 }
 
+pub fn supporting_models() -> &'static [SpeechModel] {
+    &MODELS[SUPPORT_START..]
+}
+
 pub fn vad_model() -> &'static SpeechModel {
     &MODELS[SUPPORT_START]
 }
@@ -422,11 +426,11 @@ pub fn find(id: &str) -> Option<&'static SpeechModel> {
 
 /// Models a transcription needs besides the transcription model itself.
 pub fn supporting_ids(diarize: bool) -> Vec<String> {
-    let mut ids = vec![VAD_MODEL.to_string()];
-    if diarize {
-        ids.extend(diarization_models().iter().map(|m| m.id.to_string()));
-    }
-    ids
+    supporting_models()
+        .iter()
+        .filter(|model| diarize || model.kind == ModelKind::VoiceActivity)
+        .map(|model| model.id.to_string())
+        .collect()
 }
 
 /// `<root>/models/speech/<id>/`.

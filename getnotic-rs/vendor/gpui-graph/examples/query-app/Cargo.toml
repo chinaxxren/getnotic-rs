@@ -1,0 +1,13 @@
+[package]
+name = "query-app"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+gpui.workspace = true
+gpui-base.workspace = true
+gpui_platform.workspace = true
+gpui-graph.workspace = true

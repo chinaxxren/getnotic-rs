@@ -637,13 +637,6 @@ struct Sticky {
     lead: Option<(BlockId, Stuck)>,
 }
 
-impl IntoElement for Sticky {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Sticky {
     type RequestLayoutState = ();
     type PrepaintState = Option<Bounds<Pixels>>;

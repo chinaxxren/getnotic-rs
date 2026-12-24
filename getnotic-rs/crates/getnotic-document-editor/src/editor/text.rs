@@ -957,13 +957,6 @@ pub fn build_runs(
     runs
 }
 
-impl IntoElement for RichTextElement {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for RichTextElement {
     type RequestLayoutState = Rc<RefCell<Option<Prepared>>>;
     type PrepaintState = Vec<PlacedEq>;

@@ -43,7 +43,7 @@ fn uses_local_realtime(settings: &Settings) -> bool {
 }
 
 pub use events::*;
-pub use models::local_text_requirements;
+pub use models::{local_text_requirements, missing_model_downloads, transcription_downloads};
 pub use recording::recover_unfinished_recordings;
 
 /// State every subsystem shares.

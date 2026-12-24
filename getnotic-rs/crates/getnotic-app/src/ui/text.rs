@@ -28,13 +28,6 @@ struct Layout {
     align: TextAlign,
 }
 
-impl IntoElement for Paragraph {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Paragraph {
     type RequestLayoutState = Layout;
     type PrepaintState = ();

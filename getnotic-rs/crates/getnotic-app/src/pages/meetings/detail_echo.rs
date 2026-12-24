@@ -2,14 +2,20 @@
 //! and bilingual modes, the Apple Notes style summary and the mind map.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, div, px,
 };
 
+use getnotic_ai::getnotic_api::{BookmarkSourceRange, NewClassroomBookmark};
 use getnotic_ai::getnotic_summary::MindmapNode;
+use getnotic_ai::getnotic_transcript::TranscriptItem;
+use getnotic_core::MeetingBookmark;
+use uuid::Uuid;
 
 use super::MeetingsPage;
 use super::model::MeetingDoc;
@@ -18,6 +24,436 @@ use crate::i18n::h_flex;
 use crate::ui::{self, Ico, echo};
 
 impl MeetingsPage {
+    fn begin_bookmark_edit(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<(getnotic_core::Meeting, Option<(String, String)>)> {
+        let meeting = &self.doc.as_ref()?.meeting;
+        if self.official.bookmark_busy
+            || self.official.bookmark_meeting != Some(meeting.id)
+            || !matches!(self.official.bookmarks, Load::Ready(_) | Load::Empty)
+        {
+            return None;
+        }
+        let remote = if meeting.server_meeting_id.is_some() {
+            let (Some(id), Some(token)) = (
+                meeting.getnotic_meeting_id(),
+                getnotic_engine::secrets::getnotic_token(),
+            ) else {
+                self.data.update(cx, |data, cx| {
+                    data.show_error(getnotic_i18n::tr("Sign in to view official meetings"), cx)
+                });
+                return None;
+            };
+            Some((id, token))
+        } else {
+            None
+        };
+        self.official.bookmark_busy = true;
+        cx.notify();
+        Some((meeting.clone(), remote))
+    }
+
+    fn toggle_classroom_bookmark(&mut self, item: TranscriptItem, cx: &mut Context<Self>) {
+        if item.source_ranges.is_empty() || item.text.trim().is_empty() {
+            return;
+        }
+        let base = getnotic_core::config::Config::global().base_url();
+        let library = self.data.read(cx).library.clone();
+        let existing = match &self.official.bookmarks {
+            Load::Ready(items) => items
+                .iter()
+                .find(|bookmark| {
+                    bookmark.source_ranges.iter().any(|range| {
+                        item.source_ranges.iter().any(|source| {
+                            source.utterance_id == range.utterance_id
+                                && source.start < range.end
+                                && range.start < source.end
+                        })
+                    })
+                })
+                .cloned(),
+            _ => None,
+        };
+        if let Some(existing) = existing {
+            self.delete_classroom_bookmark(&existing.id, cx);
+            return;
+        }
+        let Some((meeting, remote)) = self.begin_bookmark_edit(cx) else {
+            return;
+        };
+        let local_id = meeting.id;
+        let source_ranges = item
+            .source_ranges
+            .iter()
+            .map(|range| BookmarkSourceRange {
+                utterance_id: range.utterance_id.clone(),
+                start: range.start,
+                end: range.end,
+            })
+            .collect::<Vec<_>>();
+        let payload = NewClassroomBookmark {
+            source_ranges: source_ranges.clone(),
+            transcript_text: item.text.clone(),
+            translation_text: item.translation.clone(),
+            speaker: item.speaker.clone(),
+            time_label: getnotic_core::time::timer(item.start).to_string(),
+            timestamp: item.timestamp.round() as i64,
+        };
+        let local_bookmark = MeetingBookmark {
+            id: Uuid::new_v4().to_string(),
+            source_ranges: source_ranges
+                .into_iter()
+                .map(|range| getnotic_core::MeetingBookmarkSourceRange {
+                    utterance_id: range.utterance_id,
+                    start: range.start,
+                    end: range.end,
+                })
+                .collect(),
+            transcript_text: item.text.clone(),
+            translation_text: item.translation.clone(),
+            speaker: item.speaker.clone(),
+            time_label: getnotic_core::time::timer(item.start).to_string(),
+            timestamp: item.timestamp,
+            created_at: chrono::Utc::now().timestamp(),
+        };
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    if let Some((meeting_id, token)) = remote {
+                        let api = getnotic_ai::getnotic_api::GetNoticApi::new(base, token);
+                        return api
+                            .create_meeting_bookmark(&meeting_id, &payload)
+                            .map(|item| MeetingBookmark {
+                                id: item.id,
+                                source_ranges: item
+                                    .source_ranges
+                                    .into_iter()
+                                    .map(|range| getnotic_core::MeetingBookmarkSourceRange {
+                                        utterance_id: range.utterance_id,
+                                        start: range.start,
+                                        end: range.end,
+                                    })
+                                    .collect(),
+                                transcript_text: item.transcript_text,
+                                translation_text: item.translation_text,
+                                speaker: item.speaker,
+                                time_label: item.time_label,
+                                timestamp: item.timestamp,
+                                created_at: item.created_at,
+                            });
+                    }
+                    library.save_classroom_bookmark(&meeting, &local_bookmark)?;
+                    Ok(local_bookmark)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.official.bookmark_meeting != Some(local_id) {
+                    return;
+                }
+                this.official.bookmark_busy = false;
+                match result {
+                    Ok(bookmark) => {
+                        let items = match &mut this.official.bookmarks {
+                            Load::Ready(items) => items,
+                            _ => {
+                                this.official.bookmarks = Load::Ready(Vec::new());
+                                match &mut this.official.bookmarks {
+                                    Load::Ready(items) => items,
+                                    _ => unreachable!(),
+                                }
+                            }
+                        };
+                        items.retain(|item| item.id != bookmark.id);
+                        items.push(bookmark);
+                        items.sort_by(|a, b| a.timestamp.total_cmp(&b.timestamp));
+                    }
+                    Err(err) => this
+                        .data
+                        .update(cx, |data, cx| data.show_error(err.to_string(), cx)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn locate_classroom_bookmark(&mut self, bookmark: &MeetingBookmark, cx: &mut Context<Self>) {
+        self.set_tab(crate::state::MeetingTab::Transcript, cx);
+        self.focus_at = match &self.official.transcript {
+            Load::Ready(items) => items
+                .iter()
+                .find(|item| {
+                    item.source_ranges.iter().any(|source| {
+                        bookmark.source_ranges.iter().any(|range| {
+                            source.utterance_id == range.utterance_id
+                                && source.start < range.end
+                                && range.start < source.end
+                        })
+                    })
+                })
+                .map(|item| item.start),
+            _ => None,
+        }
+        .or_else(|| {
+            let parts = bookmark
+                .time_label
+                .split(':')
+                .filter_map(|part| part.parse::<f64>().ok())
+                .collect::<Vec<_>>();
+            match parts.as_slice() {
+                [minutes, seconds] => Some(minutes * 60. + seconds),
+                [hours, minutes, seconds] => Some(hours * 3600. + minutes * 60. + seconds),
+                _ => None,
+            }
+        });
+        if self.focus_at.is_none() {
+            return;
+        }
+        self.pending_reveal = true;
+        self.reveal_focus();
+        cx.notify();
+    }
+
+    pub(super) fn render_classroom_bookmarks(&self, cx: &mut Context<Self>) -> AnyElement {
+        let e = echo::echo(cx);
+        match &self.official.bookmarks {
+            Load::Loading => notice(getnotic_i18n::tr("Loading classroom bookmarks…"), cx),
+            Load::Failed(message) => notice_owned(message.clone(), cx),
+            Load::Off => empty(getnotic_i18n::tr("No meeting selected"), cx),
+            Load::Empty => empty(
+                getnotic_i18n::tr(
+                    "Click the bookmark icon beside a transcript line to save it here",
+                ),
+                cx,
+            ),
+            Load::Generating => notice(getnotic_i18n::tr("Loading classroom bookmarks…"), cx),
+            Load::Ready(bookmarks) => {
+                let selected = &self.official.selected_bookmarks;
+                let count = selected.len();
+                let busy = self.official.bookmark_busy;
+                let ask = getnotic_i18n::tr("Ask AI");
+                v_flex()
+                    .gap(px(12.))
+                    .w_full()
+                    .child(
+                        h_flex()
+                            .gap(px(8.))
+                            .items_center()
+                            .text_size(px(13.))
+                            .text_color(e.secondary)
+                            .child(
+                                Checkbox::new("bookmark-all")
+                                    .accessibility_label(getnotic_i18n::tr(
+                                        "Select all classroom excerpts",
+                                    ))
+                                    .checked(count == bookmarks.len())
+                                    .indeterminate(count > 0 && count < bookmarks.len())
+                                    .on_click(cx.listener(|this, checked, _, cx| {
+                                        this.official.select_all_bookmarks(*checked);
+                                        cx.notify();
+                                    })),
+                            )
+                            .when(count == 0, |row| {
+                                row.child(getnotic_i18n::tr("Select multiple excerpts for Ask AI"))
+                            })
+                            .when(count > 0, |row| {
+                                row.child(
+                                    Button::new("ask-selected-bookmarks")
+                                        .primary()
+                                        .small()
+                                        .label(format!("{ask} ({count})"))
+                                        .disabled(busy)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.ask_meeting(None, window, cx)
+                                        })),
+                                )
+                                .child(
+                                    Button::new("cancel-bookmark-selection")
+                                        .ghost()
+                                        .small()
+                                        .label(getnotic_i18n::tr("Cancel"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.official.selected_bookmarks.clear();
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .child(div().flex_1())
+                            .child(format!(
+                                "{} · {}",
+                                getnotic_i18n::tr("Classroom bookmarks"),
+                                bookmarks.len()
+                            )),
+                    )
+                    .children(bookmarks.iter().map(|bookmark| {
+                        let checked = selected.contains(&bookmark.id);
+                        let id = bookmark.id.clone();
+                        let ask_id = id.clone();
+                        let delete_id = id.clone();
+                        let locate = bookmark.clone();
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                Checkbox::new(format!("select-bookmark-{id}"))
+                                    .accessibility_label(format!(
+                                        "{} {}",
+                                        getnotic_i18n::tr("Select classroom excerpt"),
+                                        bookmark.time_label
+                                    ))
+                                    .checked(checked)
+                                    .on_click(cx.listener(move |this, checked, _, cx| {
+                                        if *checked {
+                                            this.official.selected_bookmarks.insert(id.clone());
+                                        } else {
+                                            this.official.selected_bookmarks.remove(&id);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(6.))
+                                    .p(px(10.))
+                                    .rounded(px(8.))
+                                    .border_1()
+                                    .border_color(if checked { e.accent } else { e.border })
+                                    .bg(if checked {
+                                        e.accent.opacity(0.06)
+                                    } else {
+                                        e.card
+                                    })
+                                    .child(
+                                        h_flex()
+                                            .w_full()
+                                            .flex_wrap()
+                                            .gap(px(6.))
+                                            .items_center()
+                                            .text_size(px(12.))
+                                            .text_color(e.muted)
+                                            .child(bookmark.time_label.clone())
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .child(bookmark.speaker.clone()),
+                                            )
+                                            .child(
+                                                Button::new(format!(
+                                                    "locate-bookmark-{}",
+                                                    bookmark.id
+                                                ))
+                                                .ghost()
+                                                .small()
+                                                .label(getnotic_i18n::tr("Locate"))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.locate_classroom_bookmark(&locate, cx)
+                                                })),
+                                            )
+                                            .child(
+                                                Button::new(format!("ask-bookmark-{ask_id}"))
+                                                    .ghost()
+                                                    .small()
+                                                    .label(ask)
+                                                    .disabled(count > 0 || busy)
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.ask_meeting(
+                                                                Some(&ask_id),
+                                                                window,
+                                                                cx,
+                                                            )
+                                                        },
+                                                    )),
+                                            )
+                                            .child(
+                                                Button::new(format!("delete-bookmark-{delete_id}"))
+                                                    .ghost()
+                                                    .small()
+                                                    .label(getnotic_i18n::tr("Delete"))
+                                                    .disabled(busy)
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            this.delete_classroom_bookmark(
+                                                                &delete_id, cx,
+                                                            )
+                                                        },
+                                                    )),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(14.))
+                                            .text_color(e.transcript)
+                                            .child(bookmark.transcript_text.clone()),
+                                    )
+                                    .when(!bookmark.translation_text.trim().is_empty(), |v| {
+                                        v.child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .text_color(e.secondary)
+                                                .child(bookmark.translation_text.clone()),
+                                        )
+                                    }),
+                            )
+                    }))
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn delete_classroom_bookmark(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some((meeting, remote)) = self.begin_bookmark_edit(cx) else {
+            return;
+        };
+        let local_id = meeting.id;
+        let base = getnotic_core::config::Config::global().base_url();
+        let library = self.data.read(cx).library.clone();
+        let id = id.to_string();
+        let request_id = id.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    if let Some((meeting_id, token)) = remote {
+                        getnotic_ai::getnotic_api::GetNoticApi::new(base, token)
+                            .delete_meeting_bookmark(&meeting_id, &request_id)
+                    } else {
+                        library.delete_classroom_bookmark(&meeting, &request_id)
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.official.bookmark_meeting != Some(local_id) {
+                    return;
+                }
+                this.official.bookmark_busy = false;
+                match result {
+                    Ok(()) => {
+                        this.official.selected_bookmarks.remove(&id);
+                        if let Load::Ready(items) = &mut this.official.bookmarks {
+                            items.retain(|item| item.id != id);
+                            if items.is_empty() {
+                                this.official.bookmarks = Load::Empty;
+                            }
+                        }
+                    }
+                    Err(err) => this
+                        .data
+                        .update(cx, |data, cx| data.show_error(err.to_string(), cx)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Plain text and Markdown for the selected transcript or summary tab.
     pub(super) fn selected_tab_content(&self) -> Option<(String, String)> {
         let doc = self.doc.as_ref()?;
@@ -116,13 +552,25 @@ impl MeetingsPage {
         // (start, speaker name, speaker color, text, translation) per turn.
         // An official meeting shows the server's transcript and translations,
         // as the web meeting page reads them (`/api/meetings/{id}/download`).
-        let (turns, server_error) = match &self.official.transcript {
-            super::official::Load::Ready(items) if !items.is_empty() => (server_turns(items), None),
+        let (turns, server_items, server_error) = match &self.official.transcript {
+            super::official::Load::Ready(items) if !items.is_empty() => {
+                (server_turns(items), Some(items.clone()), None)
+            }
             super::official::Load::Loading => {
                 return empty(getnotic_i18n::tr("Syncing transcript\u{2026}"), cx);
             }
-            super::official::Load::Failed(message) => (local_turns(doc), Some(message.clone())),
-            _ => (local_turns(doc), None),
+            super::official::Load::Failed(message) => {
+                (local_turns(doc), None, Some(message.clone()))
+            }
+            _ if self.official.meeting.is_none() => {
+                let items = doc
+                    .transcript
+                    .as_ref()
+                    .map(local_transcript_items)
+                    .unwrap_or_default();
+                (server_turns(&items), Some(items), None)
+            }
+            _ => (local_turns(doc), None, None),
         };
         if turns.is_empty() {
             return empty(getnotic_i18n::tr("No transcript yet"), cx);
@@ -130,14 +578,31 @@ impl MeetingsPage {
         let has_translations = turns.iter().any(|t| !t.4.is_empty());
         // Keep each single-language tab limited to its own text. The web
         // translated view also omits rows whose translation is not ready.
+        let mut bookmark_items = server_items.unwrap_or_default();
+        let mut kept = Vec::new();
         let turns = turns
             .into_iter()
-            .filter(|turn| match mode {
-                0 => !turn.3.trim().is_empty(),
-                1 => !turn.4.trim().is_empty(),
-                _ => !turn.3.trim().is_empty() || !turn.4.trim().is_empty(),
+            .enumerate()
+            .filter_map(|(ix, turn)| {
+                let keep = match mode {
+                    0 => !turn.3.trim().is_empty(),
+                    1 => !turn.4.trim().is_empty(),
+                    _ => !turn.3.trim().is_empty() || !turn.4.trim().is_empty(),
+                };
+                if keep {
+                    kept.push(ix);
+                    Some(turn)
+                } else {
+                    None
+                }
             })
             .collect::<Vec<_>>();
+        if !bookmark_items.is_empty() {
+            bookmark_items = kept
+                .into_iter()
+                .filter_map(|ix| bookmark_items.get(ix).cloned())
+                .collect();
+        }
         if turns.is_empty() {
             return empty(
                 if mode == 1 {
@@ -153,6 +618,7 @@ impl MeetingsPage {
             .into_iter()
             .enumerate()
             .map(|(ix, (start, name, color, text, translated))| {
+                let bookmark_item = bookmark_items.get(ix).cloned();
                 // 翻译 shows the translation in place of the original when
                 // there is one; 转录和翻译 shows it below.
                 let (primary, secondary) = match mode {
@@ -197,7 +663,43 @@ impl MeetingsPage {
                                         }
                                         cx.notify();
                                     })),
-                            ),
+                            )
+                            .when_some(bookmark_item.clone(), |row, item| {
+                                let marked = match &self.official.bookmarks {
+                                    Load::Ready(bookmarks) => bookmarks.iter().any(|bookmark| {
+                                        bookmark.source_ranges.iter().any(|range| {
+                                            item.source_ranges.iter().any(|source| {
+                                                source.utterance_id == range.utterance_id
+                                                    && source.start < range.end
+                                                    && range.start < source.end
+                                            })
+                                        })
+                                    }),
+                                    _ => false,
+                                };
+                                row.child(
+                                    Button::new(("bookmark-turn", ix))
+                                        .disabled(
+                                            self.official.bookmark_busy
+                                                || item.source_ranges.is_empty()
+                                                || item.text.trim().is_empty()
+                                                || !matches!(
+                                                    self.official.bookmarks,
+                                                    Load::Ready(_) | Load::Empty
+                                                ),
+                                        )
+                                        .ghost()
+                                        .small()
+                                        .icon(ui::violet_icon(if marked {
+                                            Ico::BookmarkCheck
+                                        } else {
+                                            Ico::Bookmark
+                                        }))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.toggle_classroom_bookmark(item.clone(), cx)
+                                        })),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -667,17 +1169,24 @@ fn local_turns(doc: &MeetingDoc) -> Vec<Turn> {
 }
 
 fn local_transcript_turns(transcript: &getnotic_core::Transcript) -> Vec<Turn> {
+    let items = local_transcript_items(transcript);
+    server_turns(&items)
+}
+
+fn local_transcript_items(transcript: &getnotic_core::Transcript) -> Vec<TranscriptItem> {
     use getnotic_ai::getnotic_transcript::{TranscriptMessage, build_items};
     let messages = transcript
         .segments
         .iter()
-        .map(|segment| TranscriptMessage {
-            text: Some(segment.text.clone()),
-            timestamp: Some(segment.start),
-            speaker: Some(getnotic_core::Transcript::canonical_speaker_key(
-                &segment.speaker,
-            )),
-            ..Default::default()
+        .map(|segment| {
+            let speaker = getnotic_core::Transcript::canonical_speaker_key(&segment.speaker);
+            TranscriptMessage {
+                text: Some(segment.text.clone()),
+                timestamp: Some(segment.start),
+                utterance_id: Some(format!("local:{:016x}:{speaker}", segment.start.to_bits())),
+                speaker: Some(speaker),
+                ..Default::default()
+            }
         })
         .chain(
             transcript
@@ -704,7 +1213,7 @@ fn local_transcript_turns(transcript: &getnotic_core::Transcript) -> Vec<Turn> {
     for item in &mut items {
         item.start += offset;
     }
-    server_turns(&items)
+    items
 }
 
 fn empty(text: &'static str, cx: &App) -> AnyElement {
@@ -854,7 +1363,7 @@ mod tests {
         assert_eq!(turns[0].0, 5.25);
         assert_eq!(turns[1].0, 9.25);
         assert_eq!(turns[0].3, "Hello, world.");
-        assert_eq!(turns[0].4, "你好，世界。");
+        assert_eq!(turns[0].4, "你好， 世界。");
         assert_eq!(turns[1].4, "下一个。");
         assert_eq!((turns[0].2, turns[1].2), (0, 1));
         assert_eq!(
@@ -863,11 +1372,11 @@ mod tests {
         );
         assert_eq!(
             super::transcript_search_segments(&turns, 1),
-            ["你好，世界。", "下一个。"]
+            ["你好， 世界。", "下一个。"]
         );
         assert_eq!(
             super::transcript_search_segments(&turns, 2),
-            ["Hello, world.", "你好，世界。", "Next.", "下一个。"]
+            ["Hello, world.", "你好， 世界。", "Next.", "下一个。"]
         );
     }
 

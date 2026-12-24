@@ -53,6 +53,30 @@ pub struct PendingTranslation {
     pub text: String,
 }
 
+/// A locally saved classroom moment anchored to the original transcript text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeetingBookmark {
+    pub id: String,
+    #[serde(default)]
+    pub source_ranges: Vec<MeetingBookmarkSourceRange>,
+    pub transcript_text: String,
+    #[serde(default)]
+    pub translation_text: String,
+    pub speaker: String,
+    pub time_label: String,
+    pub timestamp: f64,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeetingBookmarkSourceRange {
+    pub utterance_id: String,
+    pub start: usize,
+    pub end: usize,
+}
+
 /// The translation of one live speaker turn starting at `start`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

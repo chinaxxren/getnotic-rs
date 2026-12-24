@@ -1,7 +1,7 @@
 use super::{MeetingListKind, MeetingsPage};
 use crate::pages::folders::{FolderNote, FolderPage, FolderView, NoteFolder};
-use crate::state::AuthState;
 use getnotic_core::{Meeting, MeetingFolder};
+use gpui_kit::component::button::Button;
 use gpui_kit::{App, AppContext as _, Context};
 
 impl From<MeetingFolder> for NoteFolder {
@@ -108,6 +108,10 @@ impl MeetingsPage {
 }
 
 impl FolderPage for MeetingsPage {
+    fn new_folder_button(id: &'static str, label: &'static str, _cx: &App) -> Button {
+        Self::history_button(id, crate::ui::Ico::Plus).label(label)
+    }
+
     fn folders(&self) -> &[NoteFolder] {
         self.folders.as_deref().unwrap_or_default()
     }
@@ -125,9 +129,9 @@ impl FolderPage for MeetingsPage {
     fn folders_loading(&self) -> bool {
         self.folders_loading
     }
-    fn can_manage_folders(&self, cx: &App) -> bool {
+    fn require_folder_access(&self, cx: &mut App) -> bool {
         self.list_kind == MeetingListKind::Local
-            || self.data.read(cx).auth_state != AuthState::LoggedOut
+            || self.data.update(cx, |data, cx| data.require_login(cx))
     }
     fn folder_notes(&self, cx: &App) -> Vec<FolderNote> {
         let notes = match self.list_kind {
@@ -355,8 +359,11 @@ mod tests {
         view.update(|window, _| {
             let scaled = bounds.scale(window.scale_factor());
             window.painted_quads().iter().any(|quad| {
-                quad.bounds == scaled
-                    && quad.border_widths.bottom > px(0.).scale(window.scale_factor())
+                quad.bounds.left() == scaled.left()
+                    && quad.bounds.right() == scaled.right()
+                    && quad.bounds.bottom() == scaled.bottom()
+                    && quad.bounds.size.height.0 <= 1.1
+                    && quad.background.as_solid().is_some()
             })
         })
     }
@@ -385,33 +392,52 @@ mod tests {
         }
     }
 
-    fn check_folder_action(view: &mut gpui::VisualTestContext, selector: &'static str) {
+    fn button_appearance(
+        view: &mut gpui::VisualTestContext,
+        selector: &'static str,
+    ) -> impl PartialEq + std::fmt::Debug + use<> {
         let bounds = view.debug_bounds(selector).unwrap();
         assert_eq!(bounds.size.height, metric::CONTROL_HEIGHT);
         let outside = gpui_kit::point(px(1.), px(1.));
-        for point in [outside, bounds.center(), outside] {
-            view.simulate_mouse_move(point, None, Default::default());
-            let background = view.update(|window, cx| {
+        let states = [false, true, false].map(|hovered| {
+            view.simulate_mouse_move(
+                if hovered { bounds.center() } else { outside },
+                None,
+                Default::default(),
+            );
+            let style = view.update(|window, cx| {
                 window.draw(cx).clear(cx);
                 let scaled = bounds.scale(window.scale_factor());
                 window
                     .painted_quads()
                     .into_iter()
-                    .find(|q| {
+                    .filter(|q| {
                         q.bounds.contains(&scaled.center())
                             && q.bounds.size.height == scaled.size.height
                     })
-                    .and_then(|q| q.background.as_solid())
-                    .expect("folder action background")
+                    .map(|q| {
+                        (
+                            q.background,
+                            q.border_color,
+                            q.border_widths,
+                            q.corner_radii,
+                        )
+                    })
+                    .collect::<Vec<_>>()
             });
-            assert_eq!(background, black());
+            assert!(!style.is_empty());
+            if selector == "meeting-folder-edit" {
+                assert_eq!(style[0].0.as_solid(), Some(black()));
+            }
             assert_eq!(view.debug_bounds(selector).unwrap(), bounds);
-        }
+            style
+        });
+        (bounds.top(), states)
     }
 
     #[gpui::test]
     fn folder_header_switches_between_create_and_edit(cx: &mut gpui_kit::TestAppContext) {
-        use crate::state::{AppData, AppHandle};
+        use crate::state::{AppData, AppHandle, AuthState};
 
         let root = tempfile::tempdir().unwrap();
         let library =
@@ -467,6 +493,15 @@ mod tests {
             view.run_until_parked();
             view.update(|window, cx| window.draw(cx).clear(cx));
         };
+        let open_folders = |view: &mut gpui::VisualTestContext| {
+            let live = button_appearance(view, "meeting-live-transcription");
+            click(view, "Folders");
+            assert!(view.debug_bounds("meeting-live-transcription").is_none());
+            let tools = view.debug_bounds("page-tools").unwrap();
+            let create = view.debug_bounds("meeting-folder-create").unwrap();
+            assert_eq!(tools.left(), create.left());
+            assert_eq!(live, button_appearance(view, "meeting-folder-create"));
+        };
         for (width, scale) in [(720., 1.), (1440., 2.)] {
             view.simulate_scale_factor_change(scale);
             view.simulate_resize(gpui_kit::size(px(width), px(760.)));
@@ -509,7 +544,7 @@ mod tests {
                         }
                     }
                 }
-                assert_eq!(lines.len(), 10); // Header and nine row separators.
+                assert_eq!(lines.len(), 0); // Separators are painted as background quads.
             });
             for section in [rows, footer] {
                 assert_eq!(section.left(), page.left());
@@ -537,7 +572,7 @@ mod tests {
         click(&mut view, "meeting-folder-back");
         click(&mut view, "Local notes");
         assert!(view.debug_bounds("meeting-folder-create").is_none());
-        click(&mut view, "Folders");
+        open_folders(&mut view);
         assert!(!has_bottom_border(&mut view, "Folders"));
         assert!(has_bottom_border(&mut view, "folder-columns"));
         let page = view.debug_bounds("list-surface").unwrap();
@@ -587,7 +622,6 @@ mod tests {
         click(&mut view, "meeting-folder-back");
         assert!(view.debug_bounds("meeting-folder-open-1").is_none());
         ui::list_table::click_control(&mut view, "history-prev");
-        check_folder_action(&mut view, "meeting-folder-create");
         assert_eq!(
             view.debug_bounds("Folders").unwrap().size.height,
             metric::CONTROL_HEIGHT
@@ -609,7 +643,8 @@ mod tests {
             "{name:?} {tools:?} {edit:?} {page:?}"
         );
         assert!(view.debug_bounds("meeting-folder-create").is_none());
-        check_folder_action(&mut view, "meeting-folder-edit");
+        assert!(view.debug_bounds("meeting-live-transcription").is_some());
+        button_appearance(&mut view, "meeting-folder-edit");
         click(&mut view, "meeting-folder-edit");
         assert!(view.debug_bounds("Edit folder").is_some());
         click(&mut view, "meeting-folder-cancel");
@@ -620,8 +655,7 @@ mod tests {
         });
         click(&mut view, "Local notes");
         check_folder_links(&mut view);
-        click(&mut view, "Folders");
-        check_folder_action(&mut view, "meeting-folder-create");
+        open_folders(&mut view);
         click(&mut view, "meeting-folder-create");
         assert!(view.debug_bounds("New folder").is_some());
         assert_eq!(
@@ -664,10 +698,31 @@ mod tests {
             view.debug_bounds("Folders").unwrap().right()
                 <= view.debug_bounds("page-tools").unwrap().left()
         );
-        click(&mut view, "Folders");
+        open_folders(&mut view);
         assert!(view.debug_bounds("folder-columns").is_some());
+        let data = view.update(|_, cx| AppData::global(cx));
+        let mut events = view.events(&data);
+        click(&mut view, "meeting-folder-create");
+        assert_eq!(
+            events.try_recv().unwrap(),
+            crate::state::AppEvent::ShowLogin
+        );
+        assert!(view.debug_bounds("New folder").is_none());
         click(&mut view, "Official notes");
+        assert!(view.debug_bounds("meeting-live-transcription").is_some());
+        assert!(view.debug_bounds("meeting-folder-create").is_none());
         assert!(view.debug_bounds("folder-columns").is_none());
+        let login = view.debug_bounds("history-login-official").unwrap();
+        assert_eq!(login.size.width, px(120.));
+        assert_eq!(
+            login.center().x,
+            view.debug_bounds("list-surface").unwrap().center().x
+        );
+        click(&mut view, "history-login-official");
+        assert_eq!(
+            events.try_recv().unwrap(),
+            crate::state::AppEvent::ShowLogin
+        );
     }
 
     #[test]

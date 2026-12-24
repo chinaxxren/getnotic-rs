@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use getnotic_core::settings::GlobalAskMode;
-use getnotic_core::{AskSession, KnowledgeCitation};
+use getnotic_core::{AskSession, KnowledgeCitation, MeetingBookmark};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -298,9 +298,93 @@ fn ask_context(
     context
 }
 
+pub(super) fn bookmark_question(draft: &str) -> String {
+    let prompt = getnotic_i18n::tr("Explain this");
+    let draft = draft
+        .lines()
+        .filter(|line| line.trim() != prompt)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if draft.trim().is_empty() {
+        prompt.into()
+    } else {
+        format!("{}\n\n{prompt}", draft.trim())
+    }
+}
+
+pub(super) fn bookmark_text(bookmarks: &[MeetingBookmark]) -> String {
+    bookmarks
+        .iter()
+        .map(|item| item.transcript_text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n---\n\n")
+}
+
+pub(super) fn bookmark_preview<T: 'static>(
+    bookmarks: &[MeetingBookmark],
+    remove: fn(&mut T, &str),
+    cx: &Context<T>,
+) -> AnyElement {
+    let lb = cx.lb().clone();
+    v_flex()
+        .flex_none()
+        .w_full()
+        .gap(px(5.))
+        .p(px(8.))
+        .text_size(ty::CAPTION)
+        .text_color(lb.text_secondary)
+        .child(format!(
+            "{} · {}",
+            getnotic_i18n::tr("Classroom excerpts"),
+            bookmarks.len()
+        ))
+        .when(bookmarks.is_empty(), |v| {
+            v.child(getnotic_i18n::tr(
+                "Select at least one excerpt or close Ask AI.",
+            ))
+        })
+        .child(
+            div()
+                .id("ask-bookmark-preview")
+                .max_h(px(144.))
+                .overflow_y_scroll()
+                .children(bookmarks.iter().map(|item| {
+                    let id = item.id.clone();
+                    h_flex()
+                        .w_full()
+                        .items_start()
+                        .gap(px(6.))
+                        .mb(px(4.))
+                        .rounded(px(6.))
+                        .p(px(6.))
+                        .bg(lb.chip_fill)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_color(lb.text)
+                                .child(item.transcript_text.clone()),
+                        )
+                        .child(
+                            Button::new(format!("remove-excerpt-{id}"))
+                                .ghost()
+                                .small()
+                                .icon(ui::violet_icon(Ico::X))
+                                .tooltip(getnotic_i18n::tr("Remove"))
+                                .on_click(cx.listener(move |page, _, _, cx| {
+                                    remove(page, &id);
+                                    cx.notify();
+                                })),
+                        )
+                })),
+        )
+        .into_any_element()
+}
+
 fn scoped_hit(
     library: &getnotic_core::Library,
     scope: &AskScope,
+    excerpts: &[KnowledgeCitation],
     load_document: impl FnOnce(&str) -> anyhow::Result<getnotic_document_core::model::Document>,
 ) -> anyhow::Result<getnotic_core::KnowledgeHit> {
     use anyhow::{Context as _, ensure};
@@ -318,13 +402,34 @@ fn scoped_hit(
                 .transcript(&meeting)?
                 .filter(|transcript| !transcript.segments.is_empty())
                 .with_context(unavailable)?;
+            let selected = if excerpts.is_empty() {
+                String::new()
+            } else {
+                let bookmarks = library.classroom_bookmarks(&meeting)?;
+                let selected = excerpts
+                    .iter()
+                    .map(|cite| {
+                        bookmarks
+                            .iter()
+                            .find(|item| item.id == cite.source_id)
+                            .map(|item| item.transcript_text.as_str())
+                            .with_context(|| {
+                                getnotic_i18n::tr("A selected excerpt is no longer available.")
+                            })
+                    })
+                    .collect::<anyhow::Result<Vec<_>>>()?;
+                format!(
+                    "Selected classroom excerpts (focus the answer on these):\n{}\n\n",
+                    selected.join("\n\n---\n\n")
+                )
+            };
             let summary = library.summary(&meeting)?.unwrap_or_default();
             let notes = library.notes(&meeting)?;
             (
                 "audio",
                 meeting.title,
                 format!(
-                    "Summary:\n{summary}\n\nUser notes:\n{notes}\n\nTranscript:\n{}",
+                    "{selected}Summary:\n{summary}\n\nUser notes:\n{notes}\n\nTranscript:\n{}",
                     transcript.markdown()
                 ),
             )
@@ -431,6 +536,7 @@ pub struct AskPage {
     history_collapsed: bool,
     active: Option<Uuid>,
     scope: Option<(AskScope, String)>,
+    bookmarks: Option<Vec<MeetingBookmark>>,
     side_open: bool,
     side_expanded: bool,
     side_wide: bool,
@@ -497,8 +603,19 @@ impl AskPage {
         let subscriptions = vec![
             question_subscription,
             cx.subscribe_in(&data, window, |this, _, event, window, cx| {
-                if let AppEvent::OpenScopedAsk(scope, title) = event {
+                if let AppEvent::OpenScopedAsk(scope, title, bookmarks) = event {
+                    let draft = if this.scope.as_ref().map(|s| &s.0) == Some(scope) {
+                        this.question.read(cx).value().to_string()
+                    } else {
+                        String::new()
+                    };
                     this.open_scoped(scope.clone(), title.clone(), window, cx);
+                    if !bookmarks.is_empty() && matches!(scope, AskScope::LocalMeeting(_)) {
+                        this.bookmarks = Some(bookmarks.clone());
+                        this.question.update(cx, |input, cx| {
+                            input.set_value(bookmark_question(&draft), window, cx)
+                        });
+                    }
                     this.side_open = true;
                     this.side_expanded = false;
                     this.question.focus_handle(cx).focus(window, cx);
@@ -554,6 +671,7 @@ impl AskPage {
             history_collapsed: false,
             active: None,
             scope: None,
+            bookmarks: None,
             side_open: false,
             side_expanded: false,
             side_wide: false,
@@ -605,6 +723,7 @@ impl AskPage {
     }
 
     fn close_side_panel(&mut self) {
+        self.bookmarks = None;
         self.side_open = false;
         self.side_expanded = false;
     }
@@ -779,6 +898,7 @@ impl AskPage {
     }
 
     fn reset_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.bookmarks = None;
         self.question
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.attachments.clear();
@@ -979,7 +1099,7 @@ impl AskPage {
             return;
         }
         let question = self.question.read(cx).value().trim().to_string();
-        if question.is_empty() {
+        if question.is_empty() || self.bookmarks.as_ref().is_some_and(Vec::is_empty) {
             return;
         }
         if self.active.is_none() {
@@ -988,7 +1108,7 @@ impl AskPage {
         let Some(session_id) = self.active else {
             return;
         };
-        let attachment_citations = self
+        let mut attachment_citations = self
             .attachments
             .iter()
             .filter(|_| self.scope.is_none())
@@ -999,6 +1119,15 @@ impl AskPage {
                 excerpt: file.content.clone(),
             })
             .collect::<Vec<_>>();
+        if let Some(bookmarks) = &self.bookmarks {
+            // Keep only references in history so retries respect local bookmark deletion.
+            attachment_citations.extend(bookmarks.iter().map(|item| KnowledgeCitation {
+                source_type: "classroom_bookmark".into(),
+                source_id: item.id.clone(),
+                title: item.time_label.clone(),
+                excerpt: String::new(),
+            }));
+        }
         let history = ask_history(&self.messages);
         let library = self.data.read(cx).library.clone();
         let user_message =
@@ -1019,6 +1148,7 @@ impl AskPage {
             loading: false,
         });
         self.refresh_history(cx);
+        self.bookmarks = None;
         self.attachments.clear();
         self.question
             .update(cx, |input, cx| input.set_value("", window, cx));
@@ -1054,7 +1184,12 @@ impl AskPage {
         let attachments = message
             .citations
             .into_iter()
-            .filter(|cite| cite.source_type == "ask_attachment")
+            .filter(|cite| {
+                matches!(
+                    cite.source_type.as_str(),
+                    "ask_attachment" | "classroom_bookmark"
+                )
+            })
             .collect();
         self.retrieve(
             message.content,
@@ -1084,7 +1219,7 @@ impl AskPage {
             cx.spawn(async move |this, cx| {
                 let result = cx
                     .background_spawn(async move {
-                        scoped_hit(&library, &scope, |id| {
+                        scoped_hit(&library, &scope, &attachments, |id| {
                             getnotic_document_core::store::Store::open()?.load(id)
                         })
                     })
@@ -1542,7 +1677,10 @@ impl Render for AskPage {
                 .iter()
                 .filter(|_| !quick)
                 .filter(|cite| {
-                    cite.source_type != "ask_message" && cite.source_type != "ask_attachment"
+                    !matches!(
+                        cite.source_type.as_str(),
+                        "ask_message" | "ask_attachment" | "classroom_bookmark"
+                    )
                 })
                 .enumerate()
                 .map(|(source_index, cite)| {
@@ -1788,6 +1926,13 @@ impl Render for AskPage {
                                     .border_1()
                                     .border_color(lb.separator)
                                     .bg(lb.elevated)
+                                    .when_some(self.bookmarks.as_ref(), |v, bookmarks| {
+                                        v.child(bookmark_preview(bookmarks, |page, id| {
+                                            if let Some(items) = &mut page.bookmarks {
+                                                items.retain(|item| item.id != id);
+                                            }
+                                        }, cx))
+                                    })
                                     .when(!scoped && !self.attachments.is_empty(), |v| {
                                         v.child(h_flex().flex_wrap().gap(px(6.)).children(attachments))
                                     })
@@ -1922,6 +2067,7 @@ impl Render for AskPage {
                                                     .disabled(
                                                         self.loading
                                                             || indexing
+                                                            || self.bookmarks.as_ref().is_some_and(Vec::is_empty)
                                                             || self.attachment_loading,
                                                     )
                                                     .label(if self.loading {
@@ -1981,6 +2127,68 @@ mod tests {
     use getnotic_core::{Library, LibraryPaths, Settings, settings::SummarizerBackend};
 
     #[test]
+    fn local_classroom_context_resolves_only_selected_ids_and_respects_deletion() {
+        use super::{AskScope, KnowledgeCitation, MeetingBookmark, bookmark_question, scoped_hit};
+        use getnotic_core::Transcript;
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(LibraryPaths::new(dir.path())).unwrap();
+        let meeting = library
+            .create_meeting("Lesson", "GetNotic", chrono::Utc::now())
+            .unwrap();
+        let transcript = Transcript {
+            segments: vec![
+                serde_json::from_str(
+                    r#"{"start":0,"end":2,"speaker":"A","text":"Lesson transcript"}"#,
+                )
+                .unwrap(),
+            ],
+            ..Default::default()
+        };
+        library.save_transcript(&meeting, &transcript).unwrap();
+        let mut refs = Vec::new();
+        for id in ["one", "two", "three"] {
+            let item = MeetingBookmark {
+                id: id.into(),
+                source_ranges: vec![],
+                transcript_text: format!("Excerpt {id}"),
+                translation_text: "Translation".into(),
+                speaker: "A".into(),
+                time_label: "00:00".into(),
+                timestamp: 0.,
+                created_at: 1,
+            };
+            library.save_classroom_bookmark(&meeting, &item).unwrap();
+            if id != "two" {
+                refs.push(KnowledgeCitation {
+                    source_type: "classroom_bookmark".into(),
+                    source_id: item.id,
+                    title: item.time_label,
+                    excerpt: String::new(),
+                });
+            }
+        }
+        let load = || {
+            scoped_hit(
+                &library,
+                &AskScope::LocalMeeting(meeting.id),
+                &refs,
+                |_| unreachable!(),
+            )
+        };
+        let content = load().unwrap().content;
+        assert!(content.contains("Excerpt one\n\n---\n\nExcerpt three"));
+        assert!(!content.contains("Excerpt two") && !content.contains("Translation"));
+        library.delete_classroom_bookmark(&meeting, "one").unwrap();
+        assert!(load().is_err());
+        let draft = bookmark_question("Why?");
+        assert_eq!(
+            draft,
+            format!("Why?\n\n{}", getnotic_i18n::tr("Explain this"))
+        );
+        assert_eq!(bookmark_question(&draft), draft);
+    }
+
+    #[test]
     fn scoped_document_reads_only_the_requested_note_even_with_an_index() {
         use super::{AskScope, scoped_hit};
         use getnotic_document_core::{model::Block, store::Store};
@@ -2004,15 +2212,16 @@ mod tests {
             )
             .unwrap();
 
-        let hit = scoped_hit(&library, &AskScope::Document(id.clone()), |id| {
+        let hit = scoped_hit(&library, &AskScope::Document(id.clone()), &[], |id| {
             store.load(id)
         })
         .unwrap();
         assert_eq!(hit.source_id, id);
         assert_eq!(hit.content, "Current note content");
         assert!(
-            scoped_hit(&library, &AskScope::Document("missing".into()), |id| store
-                .load(id))
+            scoped_hit(&library, &AskScope::Document("missing".into()), &[], |id| {
+                store.load(id)
+            })
             .is_err()
         );
     }
@@ -2038,17 +2247,24 @@ mod tests {
         let earlier = library
             .add_ask_message(audio.id, "user", "Earlier audio question", &[])
             .unwrap();
-        let (data, window, page) = cx.update(|cx| {
+        cx.update(|cx| {
             gpui_kit::init(cx);
             cx.set_global(crate::theme::LbTheme(crate::theme::Palette::light()));
-            let data = cx.new(|_| AppData::new(library.clone(), Settings::default()));
-            data.update(cx, |data, cx| data.navigate(Section::Documents, cx));
-            let (window, page) = gpui_kit::open_window(Default::default(), cx, |window, cx| {
-                cx.new(|cx| AskPage::new(data.clone(), window, cx))
-            })
-            .unwrap();
-            (data, window, page)
         });
+        let mut data_result = None;
+        let mut page_result = None;
+        let window: gpui_kit::AnyWindowHandle = cx
+            .add_window(|window, cx| {
+                let data = cx.new(|_| AppData::new(library.clone(), Settings::default()));
+                data.update(cx, |data, cx| data.navigate(Section::Documents, cx));
+                data_result = Some(data.clone());
+                let page = cx.new(|cx| AskPage::new(data, window, cx));
+                page_result = Some(page.clone());
+                gpui_kit::component::Root::new(page, window, cx)
+            })
+            .into();
+        let data = data_result.unwrap();
+        let page = page_result.unwrap();
         let note = AskScope::Document("text-1".into());
         cx.update(|cx| {
             data.update(cx, |data, cx| {

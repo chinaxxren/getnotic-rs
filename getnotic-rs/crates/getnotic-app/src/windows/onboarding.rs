@@ -122,15 +122,19 @@ fn open_window(kind: WindowKind, cx: &mut App) {
         window_decorations: Some(gpui_kit::WindowDecorations::Client),
         ..TitleBar::window_options()
     };
-    match gpui_kit::open_window(options, cx, |window, cx| {
+    let task = gpui_kit::open_window(options, cx, |window, cx| {
         window.set_window_title(getnotic_i18n::tr("Welcome to GetNotic"));
         let data = AppData::global(cx);
         window.on_window_should_close(cx, move |_, cx| data.read(cx).settings.onboarding_completed);
         cx.new(|cx| Onboarding::new(cx))
-    }) {
-        Ok((handle, _)) => super::secondary(cx).onboarding = Some(handle),
+    });
+    cx.spawn(async move |cx| match task.await {
+        Ok((handle, _)) => {
+            cx.update(|cx| super::secondary(cx).onboarding = Some(handle));
+        }
         Err(err) => log::error!("could not open onboarding: {err:#}"),
-    }
+    })
+    .detach();
 }
 
 pub struct Onboarding {

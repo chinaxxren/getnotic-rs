@@ -38,6 +38,7 @@ pub enum MeetingTab {
     Transcript,
     Notes,
     ManualNotes,
+    ClassroomBookmarks,
 }
 
 /// Settings categories, in sidebar order.
@@ -490,7 +491,7 @@ impl AppData {
     }
 
     pub fn open_scoped_ask(&mut self, scope: AskScope, title: String, cx: &mut Context<Self>) {
-        cx.emit(AppEvent::OpenScopedAsk(scope, title));
+        cx.emit(AppEvent::OpenScopedAsk(scope, title, Vec::new()));
     }
 
     pub fn open_settings(&mut self, category: SettingsCategory, cx: &mut Context<Self>) {
@@ -1046,7 +1047,7 @@ impl AskScope {
 /// `digest_running`, …) followed by `revision` bumps when files changed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AppEvent {
-    OpenScopedAsk(AskScope, String),
+    OpenScopedAsk(AskScope, String, Vec<getnotic_core::MeetingBookmark>),
     /// Navigation away from the live transcription page while recording.
     ConfirmLeaveLiveTranscription(LiveExit),
     ShowLogin,

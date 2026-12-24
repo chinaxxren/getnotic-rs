@@ -743,13 +743,6 @@ fn truncated(
     window.text_system().shape_line(s, font_size, &out, None)
 }
 
-impl IntoElement for UiText {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for UiText {
     type RequestLayoutState = UiTextLayout;
     type PrepaintState = Option<ShapedLine>;
@@ -880,13 +873,6 @@ pub fn ui_para(text: impl Into<SharedString>) -> UiPara {
 pub struct UiPara {
     text: SharedString,
     inner: Option<StyledText>,
-}
-
-impl IntoElement for UiPara {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for UiPara {

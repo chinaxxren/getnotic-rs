@@ -39,8 +39,21 @@ pub struct TranscriptItem {
     pub speaker: String,
     /// Seconds from the first message.
     pub start: f64,
+    /// Original server timestamp in seconds, used by the bookmark API.
+    #[serde(default)]
+    pub timestamp: f64,
     pub text: String,
     pub translation: String,
+    #[serde(default)]
+    pub source_ranges: Vec<TranscriptSourceRange>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptSourceRange {
+    pub utterance_id: String,
+    pub start: usize,
+    pub end: usize,
 }
 
 /// Why the transcript could not be loaded, worded as the web client words it.
@@ -114,6 +127,12 @@ pub fn to_markdown(items: &[TranscriptItem]) -> String {
                 },
                 text
             );
+            if !item.source_ranges.is_empty() {
+                line.push_str("\n  <!-- source-ranges: ");
+                line.push_str(&serde_json::to_string(&item.source_ranges).unwrap_or_default());
+                line.push_str(" -->");
+                line.push_str(&format!("\n  <!-- timestamp: {} -->", item.timestamp));
+            }
             if !translation.is_empty() {
                 line.push_str(&format!("\n  > {translation}"));
             }
@@ -166,17 +185,32 @@ pub fn from_markdown(markdown: &str) -> Vec<TranscriptItem> {
         };
         let speaker = rest[..separator].trim().to_string();
         let text = rest[separator + 4..].trim().to_string();
-        let translation = lines
-            .next()
-            .and_then(|line| line.trim().strip_prefix("> "))
-            .unwrap_or_default()
-            .trim()
-            .to_string();
+        let mut source_ranges = Vec::new();
+        let mut timestamp = start;
+        let mut translation = String::new();
+        for line in lines {
+            let line = line.trim();
+            if let Some(raw) = line
+                .strip_prefix("<!-- source-ranges: ")
+                .and_then(|s| s.strip_suffix(" -->"))
+            {
+                source_ranges = serde_json::from_str(raw).unwrap_or_default();
+            } else if let Some(raw) = line
+                .strip_prefix("<!-- timestamp: ")
+                .and_then(|s| s.strip_suffix(" -->"))
+            {
+                timestamp = raw.parse().unwrap_or(start);
+            } else if let Some(text) = line.strip_prefix("> ") {
+                translation = text.trim().to_string();
+            }
+        }
         items.push(TranscriptItem {
             speaker,
             start,
+            timestamp,
             text,
             translation,
+            source_ranges,
         });
     }
     items
@@ -242,6 +276,8 @@ fn is_translation(message: &TranscriptMessage) -> bool {
 
 struct Original {
     item: TranscriptItem,
+    // UTF-16 positions in the grouped text, including any inter-utterance spaces.
+    source_starts: Vec<usize>,
     timestamp: Option<i64>,
     utterance: Option<String>,
     language: String,
@@ -257,6 +293,7 @@ pub fn build_items(messages: &[TranscriptMessage]) -> Vec<TranscriptItem> {
     };
     let mut originals: Vec<Original> = Vec::new();
     let mut translations = Vec::new();
+    let mut utterance_offsets = std::collections::HashMap::<String, usize>::new();
     for message in messages {
         let text = message_text(message);
         if text.is_empty() {
@@ -267,12 +304,46 @@ pub fn build_items(messages: &[TranscriptMessage]) -> Vec<TranscriptItem> {
             continue;
         }
         let ts = timestamp_ms(message);
+        let language = message.language.clone().unwrap_or_default();
+        let text = if message
+            .utterance_id
+            .as_deref()
+            .is_some_and(|id| !id.is_empty())
+        {
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
+        } else {
+            text
+        };
+        let source_ranges = message
+            .utterance_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .map(|id| {
+                let start = *utterance_offsets.get(id).unwrap_or(&0);
+                let end = start + text.encode_utf16().count();
+                let language_key = language.to_lowercase().replace('_', "-");
+                let language_key = language_key.split('-').next().unwrap_or_default();
+                let gap = usize::from(!matches!(language_key, "ja" | "th" | "zh"));
+                utterance_offsets.insert(id.to_string(), end + gap);
+                vec![TranscriptSourceRange {
+                    utterance_id: id.to_string(),
+                    start,
+                    end,
+                }]
+            })
+            .unwrap_or_default();
         originals.push(Original {
+            source_starts: vec![0; source_ranges.len()],
             item: TranscriptItem {
                 speaker: speaker_of(message),
                 start: start_of(ts),
+                timestamp: message
+                    .timestamp
+                    .filter(|value| value.is_finite())
+                    .unwrap_or_default(),
                 text,
                 translation: String::new(),
+                source_ranges,
             },
             timestamp: ts,
             utterance: message.utterance_id.clone().filter(|u| !u.is_empty()),
@@ -315,15 +386,22 @@ pub fn build_items(messages: &[TranscriptMessage]) -> Vec<TranscriptItem> {
         match target {
             Some(ix) => {
                 let original = &mut originals[ix];
-                original.item.translation.push_str(&text);
-                original.translation_language = message.language.clone().unwrap_or_default();
+                let language = message.language.clone().unwrap_or_default();
+                original.item.translation = join(&original.item.translation, &text, &language);
+                original.translation_language = language;
             }
             None => translation_only.push(Original {
+                source_starts: Vec::new(),
                 item: TranscriptItem {
                     speaker: speaker.map(str::to_string).unwrap_or_else(default_speaker),
                     start: start_of(ts),
+                    timestamp: message
+                        .timestamp
+                        .filter(|value| value.is_finite())
+                        .unwrap_or_default(),
                     text: String::new(),
                     translation: text,
+                    source_ranges: Vec::new(),
                 },
                 timestamp: ts,
                 utterance: None,
@@ -341,7 +419,17 @@ pub fn build_items(messages: &[TranscriptMessage]) -> Vec<TranscriptItem> {
         match pending.as_mut() {
             Some(p) if p.item.speaker == current.item.speaker => {
                 p.item.text = join(&p.item.text, &current.item.text, &p.language);
-                p.item.translation.push_str(&current.item.translation);
+                if !current.item.source_ranges.is_empty() {
+                    let prefix = p.item.text.len() - current.item.text.len();
+                    p.source_starts
+                        .push(p.item.text[..prefix].encode_utf16().count());
+                }
+                p.item.translation = join(
+                    &p.item.translation,
+                    &current.item.translation,
+                    &p.translation_language,
+                );
+                p.item.source_ranges.extend(current.item.source_ranges);
                 if p.translation_language.is_empty() {
                     p.translation_language = current.translation_language;
                 }
@@ -456,12 +544,39 @@ fn split_long_item(original: Original) -> Vec<TranscriptItem> {
     if count <= 1 {
         return vec![original.item];
     }
+    let mut rest = original.item.text.as_str();
+    let mut offset = 0;
     (0..count)
-        .map(|index| TranscriptItem {
-            speaker: original.item.speaker.clone(),
-            start: original.item.start,
-            text: text.get(index).cloned().unwrap_or_default(),
-            translation: translation.get(index).cloned().unwrap_or_default(),
+        .map(|index| {
+            let chunk = text.get(index).cloned().unwrap_or_default();
+            let start = offset;
+            let end = start + chunk.encode_utf16().count();
+            let after = &rest[chunk.len()..];
+            rest = after.trim_start();
+            offset = end + after[..after.len() - rest.len()].encode_utf16().count();
+            let source_ranges = original
+                .item
+                .source_ranges
+                .iter()
+                .zip(&original.source_starts)
+                .filter_map(|(range, &pos)| {
+                    let from = start.max(pos);
+                    let to = end.min(pos + (range.end - range.start));
+                    (from < to).then(|| TranscriptSourceRange {
+                        utterance_id: range.utterance_id.clone(),
+                        start: range.start + (from - pos),
+                        end: range.start + (to - pos),
+                    })
+                })
+                .collect();
+            TranscriptItem {
+                speaker: original.item.speaker.clone(),
+                start: original.item.start,
+                timestamp: original.item.timestamp,
+                text: chunk,
+                translation: translation.get(index).cloned().unwrap_or_default(),
+                source_ranges,
+            }
         })
         .collect()
 }
@@ -538,7 +653,9 @@ fn is_abbreviation(before: &str) -> bool {
 }
 
 fn join(left: &str, right: &str, language: &str) -> String {
-    if dense(language, left) {
+    let language = language.trim().to_lowercase().replace('_', "-");
+    let language = language.split('-').next().unwrap_or_default();
+    if matches!(language, "ja" | "th" | "zh") {
         format!("{}{}", left.trim(), right.trim())
     } else {
         format!("{} {}", left.trim(), right.trim())
@@ -622,6 +739,11 @@ mod tests {
         paired.utterance_id = Some("u1".into());
         let items = build_items(&[first, paired, translation("2", "Lonely.", 1_000.0)]);
         assert_eq!(items[0].translation, "First.");
+        assert_eq!(items[0].source_ranges[0].utterance_id, "u1");
+        assert_eq!(
+            items[0].source_ranges[0].end,
+            "第一句。".encode_utf16().count()
+        );
         assert_eq!(
             (items[1].text.as_str(), items[1].translation.as_str()),
             ("", "Lonely.")
@@ -637,6 +759,49 @@ mod tests {
         ]);
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].text, "今天开会。");
+    }
+
+    #[test]
+    fn transcript_segments_follow_web_spacing_rules() {
+        let mut arabic = original("1", "مرحبا", 0.0);
+        arabic.language = Some("ar".into());
+        let mut arabic_next = original("1", "بكم.", 1.0);
+        arabic_next.language = Some("ar".into());
+        let items = build_items(&[arabic, arabic_next]);
+        assert_eq!(items[0].text, "مرحبا بكم.");
+
+        let mut thai = original("1", "ภาษา", 0.0);
+        thai.language = Some("th".into());
+        let mut thai_next = original("1", "ไทย.", 1.0);
+        thai_next.language = Some("th".into());
+        let items = build_items(&[thai, thai_next]);
+        assert_eq!(items[0].text, "ภาษาไทย.");
+    }
+
+    #[test]
+    fn separate_classroom_bookmarks_for_split_turns_use_utf16_offsets() {
+        let left = format!("{}😀，", "甲".repeat(44));
+        let right = format!("{}。", "乙".repeat(45));
+        let mut message = original("1", &format!("{left}{right}"), 0.);
+        message.utterance_id = Some("u".into());
+        let rows = build_items(&[message]);
+        assert_eq!(rows.len(), 2);
+        let boundary = left.encode_utf16().count();
+        assert_eq!(rows[0].source_ranges[0].end, boundary);
+        assert_eq!(rows[1].source_ranges[0].start, boundary);
+        assert_eq!(
+            rows[1].source_ranges[0].end,
+            boundary + right.encode_utf16().count()
+        );
+        let mut a = original("1", &left, 0.);
+        let mut b = original("1", &right, 1.);
+        a.utterance_id = Some("a".into());
+        b.utterance_id = Some("b".into());
+        let rows = build_items(&[a, b]);
+        assert_eq!(rows[0].source_ranges.len(), 1);
+        assert_eq!(rows[1].source_ranges.len(), 1);
+        assert_eq!(rows[1].source_ranges[0].utterance_id, "b");
+        assert_eq!(rows[1].source_ranges[0].start, 0);
     }
 
     #[test]
@@ -661,8 +826,10 @@ mod tests {
         let items = vec![TranscriptItem {
             speaker: "Speaker 1".into(),
             start: 61.125,
+            timestamp: 61.125,
             text: "你好，世界。".into(),
             translation: "Hello, world.".into(),
+            source_ranges: vec![],
         }];
         let markdown = to_markdown(&items);
         assert_eq!(
@@ -670,5 +837,22 @@ mod tests {
             "[00:01:01.125] **Speaker 1**: 你好，世界。\n  > Hello, world."
         );
         assert_eq!(from_markdown(&markdown), items);
+    }
+
+    #[test]
+    fn markdown_cache_round_trips_bookmark_source_ranges() {
+        let items = vec![TranscriptItem {
+            speaker: "Speaker 1".into(),
+            start: 1.0,
+            timestamp: 1.0,
+            text: "你好🙂".into(),
+            translation: String::new(),
+            source_ranges: vec![TranscriptSourceRange {
+                utterance_id: "u-1".into(),
+                start: 0,
+                end: "你好🙂".encode_utf16().count(),
+            }],
+        }];
+        assert_eq!(from_markdown(&to_markdown(&items)), items);
     }
 }

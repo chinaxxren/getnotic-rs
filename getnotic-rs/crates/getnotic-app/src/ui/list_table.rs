@@ -15,7 +15,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled, Window, div, px, relative,
 };
 
-const DIVIDER_WIDTH: Pixels = px(0.5);
+const DIVIDER_WIDTH: Pixels = px(1.);
 
 pub struct Pagination {
     current: usize,
@@ -165,9 +165,17 @@ impl Pagination {
     }
 }
 
-pub fn row_divider<T: Styled>(row: T, cx: &App) -> T {
-    row.border_t(DIVIDER_WIDTH)
-        .border_color(crate::ui::echo::echo(cx).border.opacity(0.45))
+pub fn row_divider<T: Styled + gpui_kit::ParentElement>(row: T, cx: &App) -> T {
+    let color = crate::ui::echo::echo(cx).border.opacity(0.45);
+    row.relative().child(
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(DIVIDER_WIDTH)
+            .bg(color),
+    )
 }
 
 pub fn surface(cx: &App) -> Div {
@@ -226,11 +234,19 @@ pub fn header_row(cx: &App) -> Div {
         .px(px(24.))
         .py(px(12.))
         .items_center()
-        .border_b(DIVIDER_WIDTH)
-        .border_color(e.border.opacity(0.6))
+        .relative()
         .text_size(px(12.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(e.secondary)
+        .child(
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .h(DIVIDER_WIDTH)
+                .bg(e.border.opacity(0.6)),
+        )
 }
 
 fn header_inner(with_memberships: bool, cx: &App) -> Div {

@@ -64,7 +64,7 @@ fn open(cx: &mut App) -> Option<AnyWindowHandle> {
         display.origin.x + (display.size.width - size.width - px(RIGHT_MARGIN)).max(px(0.)),
         display.origin.y + px(TOP_MARGIN),
     );
-    let options = |kind| WindowOptions {
+    let options = move |kind| WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds { origin, size })),
         titlebar: None,
         kind,
@@ -87,7 +87,7 @@ fn open(cx: &mut App) -> Option<AnyWindowHandle> {
     #[cfg(not(target_os = "linux"))]
     let layer_kind: Option<WindowKind> = None;
 
-    let open_with_kind = |kind, cx: &mut App| {
+    let open_with_kind = move |kind, cx: &mut App| {
         cx.open_window(options(kind), |window, cx| {
             window.set_window_title(getnotic_i18n::tr("Live transcript"));
             window.on_window_should_close(cx, |_, cx| {
@@ -98,12 +98,21 @@ fn open(cx: &mut App) -> Option<AnyWindowHandle> {
             cx.new(Hud::new)
         })
     };
-    let result = if let Some(kind) = layer_kind {
-        open_with_kind(kind, cx).or_else(|_| open_with_kind(WindowKind::PopUp, cx))
-    } else {
-        open_with_kind(WindowKind::PopUp, cx)
-    };
-    result.ok().map(Into::into)
+    let fallback = layer_kind.is_some();
+    let task = open_with_kind(layer_kind.unwrap_or(WindowKind::PopUp), cx);
+    cx.spawn(async move |cx| {
+        let result = task.await;
+        let result = if result.is_err() && fallback {
+            cx.update(|cx| open_with_kind(WindowKind::PopUp, cx)).await
+        } else {
+            result
+        };
+        if let Ok(handle) = result {
+            cx.update(|cx| cx.set_global(HudWindow(*handle)));
+        }
+    })
+    .detach();
+    None
 }
 
 struct Hud {

@@ -1,0 +1,20 @@
+[workspace]
+members = ["crates/gpui-graph", "examples/basic", "examples/query-app"]
+default-members = ["examples/query-app"]
+resolver = "2"
+
+[workspace.package]
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/JetSquirrel/gpui-graph"
+homepage = "https://github.com/JetSquirrel/gpui-graph"
+
+[workspace.dependencies]
+gpui-graph = { path = "crates/gpui-graph" }
+gpui-base = "=1.1.0"
+# Must match the GPUI snapshot that gpui-base 0.13.0 was built against.
+gpui = "=0.3.0"
+gpui_platform = { package = "gpui_platform", version = "=0.3.0", features = ["font-kit"] }
+
+[profile.dev.package."*"]
+opt-level = 2

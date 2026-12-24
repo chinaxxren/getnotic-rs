@@ -147,7 +147,7 @@ impl Workspace {
         }
     }
 
-    pub fn save_documents_before_close(&mut self, cx: &mut Context<Self>) -> bool {
+    pub fn should_close(&mut self, cx: &mut Context<Self>) -> bool {
         let saved = self
             .documents
             .update(cx, |page, cx| page.save_before_window_close(cx));
@@ -156,8 +156,16 @@ impl Workspace {
                 data.section = Section::Documents;
                 cx.notify();
             });
+            return false;
         }
-        saved
+        if self.data.read(cx).settings.run_in_tray
+            && crate::desktop::desktop(cx).is_some_and(|d| d.has_tray())
+        {
+            cx.set_activation_policy(gpui_kit::ActivationPolicy::Accessory);
+        } else {
+            cx.quit();
+        }
+        true
     }
 
     /// Title, leading controls, trailing controls and body of the current page.
@@ -410,16 +418,12 @@ impl Workspace {
             _ => None,
         };
         let background = data.background.clone();
-        let logged_in = matches!(data.auth_state, crate::state::AuthState::LoggedIn);
-        let data_entity = self.data.clone();
-        let login = self.login.clone();
-        let login_for_click = login.clone();
 
         v_flex()
             .p(px(10.))
             .gap(px(10.))
             .when_some(recording, |this, (_title, elapsed)| {
-                let data_entity = data_entity.clone();
+                let data_entity = self.data.clone();
                 this.child(
                     ui::status_surface(lb.recording, cx)
                         .p(px(10.))
@@ -513,28 +517,11 @@ impl Workspace {
                         }),
                 )
             })
-            .when(!logged_in, |this| {
-                this.child(
-                    h_flex().w_full().justify_center().relative().child(
-                        Button::new("sidebar-login")
-                            .primary()
-                            .w(px(120.))
-                            .label(getnotic_i18n::tr("Sign in to GetNotic"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.login_open = true;
-                                login_for_click.update(cx, |login, cx| {
-                                    login.request_qr(cx);
-                                });
-                                cx.notify();
-                            })),
-                    ),
-                )
-            })
     }
 
     /// EchoMind's 56 px page header. It is also the window's title bar, so the
     /// empty parts move the window. With the sidebar collapsed it leaves room
-    /// for the macOS window buttons and shows the button that reopens it.
+    /// for the window buttons and shows the button that reopens it.
     fn render_toolbar(
         title: SharedString,
         leading: Option<AnyElement>,
@@ -544,6 +531,7 @@ impl Workspace {
     ) -> impl IntoElement + use<> {
         let e = echo::echo(cx);
         TitleBar::new()
+            .window_controls(false)
             .h(metric::TOOLBAR_HEIGHT)
             .pl(px(24.))
             .bg(e.header)
@@ -562,8 +550,6 @@ impl Workspace {
                                 .pr(px(8.))
                                 .border_r_1()
                                 .border_color(e.border)
-                                // The macOS window buttons sit here (see `main.rs`).
-                                .when(cfg!(target_os = "macos"), |this| this.pl(px(48.)))
                                 .child(expand),
                         )
                     })
@@ -663,6 +649,146 @@ impl Workspace {
     }
 }
 
+// Overlay the top left so collapsing the sidebar never moves the window buttons.
+fn window_buttons(
+    window: &Window,
+    close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> gpui_kit::Div {
+    use gpui_kit::component::Icon;
+    use gpui_kit::{Role, WindowControlArea as Area};
+
+    let supported = window.window_controls();
+    let button = |id: &'static str, label, color, icon: Ico, area| {
+        div()
+            .id(id)
+            .debug_selector(|| id.into())
+            .role(Role::Button)
+            .aria_label(getnotic_i18n::tr(label))
+            .size(px(24.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .active(|s| s.opacity(0.7))
+            // Native caption hit testing keeps Windows snap layouts and WM_CLOSE.
+            .when(cfg!(target_os = "windows"), |this| {
+                this.window_control_area(area)
+            })
+            .child(
+                ui::status_dot(rgb(color).into(), px(14.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .flex()
+                            .size(px(10.))
+                            .opacity(0.)
+                            .group_hover("window-buttons", |s| s.opacity(1.))
+                            .child(Icon::new(icon).size(px(10.)).text_color(rgb(0x302015))),
+                    ),
+            )
+    };
+    let maximized = window.is_maximized();
+    div()
+        .absolute()
+        .left(px(4.))
+        .top(px(4.))
+        .flex()
+        .flex_row()
+        .group("window-buttons")
+        .occlude()
+        .child(
+            button("window-close", "Close", 0xff5f57, Ico::X, Area::Close)
+                .when(!cfg!(target_os = "windows"), |this| this.on_click(close)),
+        )
+        .when(supported.minimize && window.is_minimizable(), |row| {
+            row.child(
+                button(
+                    "window-minimize",
+                    "Minimize",
+                    0xffbd2e,
+                    Ico::Minus,
+                    Area::Min,
+                )
+                .when(!cfg!(target_os = "windows"), |this| {
+                    this.on_click(|_, window, _| window.minimize_window())
+                }),
+            )
+        })
+        .when(supported.maximize && window.is_resizable(), |row| {
+            row.child(
+                button(
+                    "window-maximize",
+                    if maximized { "Restore" } else { "Maximize" },
+                    0x28c840,
+                    if maximized {
+                        Ico::Minimize
+                    } else {
+                        Ico::Expand
+                    },
+                    Area::Max,
+                )
+                .when(!cfg!(target_os = "windows"), |this| {
+                    this.on_click(|_, window, _| window.zoom_window())
+                }),
+            )
+        })
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn window_buttons_stay_top_left_and_block_titlebar_clicks(cx: &mut gpui::TestAppContext) {
+    #[derive(Default)]
+    struct Header {
+        closed: bool,
+    }
+
+    impl Render for Header {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .relative()
+                .size_full()
+                .child(
+                    div()
+                        .id("drag-area")
+                        .size_full()
+                        .on_mouse_down(MouseButton::Left, |_, _, _| panic!("pressed title bar")),
+                )
+                .child(window_buttons(
+                    window,
+                    cx.listener(|this, _, _, _| this.closed = true),
+                ))
+        }
+    }
+
+    cx.update(|cx| gpui_kit::init(cx));
+    let (header, view) = cx.add_window_view(|_, _| Header::default());
+    for scale in [1., 2.] {
+        view.simulate_scale_factor_change(scale);
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        for (id, x, color) in [
+            ("window-close", 16., 0xff5f57),
+            ("window-minimize", 40., 0xffbd2e),
+            ("window-maximize", 64., 0x28c840),
+        ] {
+            let bounds = view.debug_bounds(id).unwrap();
+            assert_eq!(bounds.center(), gpui::point(px(x), px(16.)));
+            assert_eq!(bounds.size, gpui::size(px(24.), px(24.)));
+            view.update(|window, _| {
+                let center = bounds.scale(window.scale_factor()).center();
+                assert!(window.painted_quads().iter().any(|q| {
+                    q.bounds.center() == center
+                        && q.background.as_solid() == Some(rgb(color).into())
+                }));
+            });
+        }
+    }
+    if !cfg!(target_os = "windows") {
+        view.simulate_click(gpui::point(px(16.), px(16.)), Default::default());
+        assert!(view.update(|_, cx| header.read(cx).closed));
+    }
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let section = self.data.read(cx).section;
@@ -671,9 +797,18 @@ impl Render for Workspace {
         let login = self.login.clone();
         let toast = self.render_toast(cx);
         let sidebar_open = self.sidebar_open;
+        // Some Linux compositors supply a system title bar even when we request client decorations.
+        let custom_buttons = cfg!(target_os = "windows")
+            || (cfg!(target_os = "linux")
+                && matches!(
+                    window.window_decorations(),
+                    gpui_kit::Decorations::Client { .. }
+                ));
         let expand = (!sidebar_open).then(|| {
             let e = echo::echo(cx);
             echo::icon_button("sidebar-expand", Ico::PanelLeft, e.muted, &e)
+                .when(cfg!(target_os = "macos"), |this| this.ml(px(48.)))
+                .when(custom_buttons, |this| this.ml(px(56.)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.sidebar_open = true;
@@ -751,6 +886,16 @@ impl Render for Workspace {
                             .children(toast),
                     ),
             )
+            .when(custom_buttons, |this| {
+                this.child(window_buttons(
+                    window,
+                    cx.listener(|this, _, window, cx| {
+                        if this.should_close(cx) {
+                            window.remove_window();
+                        }
+                    }),
+                ))
+            })
             .when(self.login_open, |this| {
                 this.child(
                     div()

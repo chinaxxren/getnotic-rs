@@ -27,8 +27,22 @@ use crate::ui::{self, Ico, list_table};
 use uuid::Uuid;
 
 impl MeetingsPage {
+    pub(super) fn history_button(id: &'static str, icon: Ico) -> Button {
+        Button::new(id)
+            .debug_selector(|| id.into())
+            .outline()
+            .small()
+            .h(metric::CONTROL_HEIGHT)
+            .rounded(metric::ROW_RADIUS)
+            .icon(ui::violet_icon(icon))
+    }
+
     /// Actions to the right of the notes and folders tabs.
     pub(super) fn history_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.folder_view == FolderView::Folders {
+            return h_flex().children(self.folder_action(cx)).into_any_element();
+        }
+
         let e = echo::echo(cx);
         let data = self.data.clone();
         let live_data = self.data.clone();
@@ -49,14 +63,12 @@ impl MeetingsPage {
             .min_w_0()
             .gap(px(8.))
             .items_center()
-            .when(self.folder_view != FolderView::Folders, |row| {
-                row.child(
-                    Input::new(&self.search)
-                        .w(if compact { px(140.) } else { px(192.) })
-                        .prefix(ui::icon(Ico::Search, px(14.), e.muted))
-                        .cleanable(true),
-                )
-            })
+            .child(
+                Input::new(&self.search)
+                    .w(if compact { px(140.) } else { px(192.) })
+                    .prefix(ui::icon(Ico::Search, px(14.), e.muted))
+                    .cleanable(true),
+            )
             .child(
                 Button::new(if local {
                     "meeting-link-download"
@@ -112,13 +124,7 @@ impl MeetingsPage {
                 }),
             )
             .child(
-                Button::new("meeting-live-transcription")
-                    .debug_selector(|| "meeting-live-transcription".into())
-                    .outline()
-                    .small()
-                    .h(metric::CONTROL_HEIGHT)
-                    .rounded(px(8.))
-                    .icon(ui::violet_icon(Ico::Radio))
+                Self::history_button("meeting-live-transcription", Ico::Radio)
                     .accessibility_label(live_label)
                     .when(compact_live, |button| {
                         button.w(metric::CONTROL_HEIGHT).tooltip(live_label)
@@ -286,9 +292,10 @@ impl MeetingsPage {
                     .when(needs_login, |this| {
                         this.child(
                             Button::new("history-login-official")
-                                .outline()
-                                .small()
-                                .label(getnotic_i18n::tr("Log in"))
+                                .debug_selector(|| "history-login-official".into())
+                                .primary()
+                                .w(px(120.))
+                                .label(getnotic_i18n::tr("Sign in to GetNotic"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.data.update(cx, |data, cx| {
                                         data.request(AppEvent::ShowLogin, cx)

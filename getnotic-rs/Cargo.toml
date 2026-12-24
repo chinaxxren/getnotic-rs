@@ -25,11 +25,10 @@ getnotic-document-core = { path = "crates/getnotic-document-core" }
 getnotic-document-editor = { path = "crates/getnotic-document-editor" }
 getnotic-update = { path = "crates/getnotic-update", default-features = false }
 
-# UI. GPUI Kit pins the exact GPUI snapshot it was released against; see
-# docs/dependency-provenance.md before changing either version.
-gpui-kit = "=0.9.1"
-gpui = { package = "gpui-pre", version = "=0.3.12" }
-gpui-graph = { git = "https://github.com/JetSquirrel/gpui-graph", tag = "gpui-graph-v0.2.2" }
+# UI. Keep the direct GPUI and graph dependencies on GPUI Kit's engine version.
+gpui-kit = "=1.1.0"
+gpui = "=0.3.0"
+gpui-graph = { path = "vendor/gpui-graph/crates/gpui-graph" }
 typst-as-lib = { version = "0.17", features = ["typst-kit-fonts", "typst-kit-embed-fonts"] }
 typst-layout = "0.15"
 typst-pdf = "0.15"
@@ -64,6 +63,11 @@ moka = { version = "0.12", features = ["sync"] }
 # Limit on-disk artifacts for both development and test builds.
 debug = "line-tables-only"
 incremental = false
+
+[patch.crates-io]
+gpui-macros = { path = "vendor/gpui-macros" }
+gpui = { path = "vendor/gpui" }
+gpui-pre-macros = { path = "vendor/gpui-pre-macros" }
 
 [profile.dev.package."*"]
 opt-level = 1

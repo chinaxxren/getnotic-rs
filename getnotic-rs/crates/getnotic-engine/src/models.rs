@@ -12,6 +12,7 @@ use anyhow::{Context as _, Result, anyhow};
 use parking_lot::Mutex;
 
 use getnotic_core::settings::{SummarizerBackend, TranscriptionProviderConfig};
+use getnotic_speech::models as speech;
 
 use crate::{BackgroundItem, BackgroundKind, DownloadUpdate, EngineEvent, ModelStatus, Shared};
 
@@ -40,10 +41,53 @@ pub fn local_text_requirements(settings: &getnotic_core::Settings) -> Vec<String
     vec![settings.built_in_model_id.clone(), RUNTIME_ID.to_string()]
 }
 
+fn transcription_model(id: &str) -> Option<(&'static str, u64)> {
+    if id == crate::r2t2::local::ID {
+        return Some((crate::r2t2::local::ID, crate::r2t2::local::size_bytes()));
+    }
+    speech::find(id)
+        .filter(|model| model.is_transcription())
+        .map(|model| (model.id, model.archive.size))
+}
+
+/// Missing components first, so a new recognizer only becomes selectable once its bundle is ready.
+pub fn transcription_downloads(
+    id: &str,
+    installed: impl Fn(&str) -> bool,
+) -> Vec<(&'static str, u64)> {
+    let Some(main) = transcription_model(id) else {
+        return Vec::new();
+    };
+    speech::supporting_models()
+        .iter()
+        .map(|m| (m.id, m.archive.size))
+        .chain([main])
+        .filter(|(id, _)| !installed(id))
+        .collect()
+}
+
+/// A missing shared component is repaired through the selected model's download.
+pub fn missing_model_downloads(ids: &[String], installed: impl Fn(&str) -> bool) -> Vec<String> {
+    let main = ids.iter().find(|id| transcription_model(id).is_some());
+    let mut missing = Vec::new();
+    for id in ids.iter().filter(|id| !installed(id)) {
+        let request = if speech::supporting_models().iter().any(|m| m.id == id) {
+            main.unwrap_or(id)
+        } else {
+            id
+        };
+        if !missing.contains(request) {
+            missing.push(request.clone());
+        }
+    }
+    missing
+}
+
 #[derive(Clone)]
 pub struct Models {
     shared: Arc<Shared>,
     active: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    component_install: Arc<Mutex<()>>,
 }
 
 fn configured_speech_model(settings: &getnotic_core::Settings) -> Option<String> {
@@ -69,6 +113,7 @@ impl Models {
         Self {
             shared,
             active: Arc::new(Mutex::new(HashMap::new())),
+            component_install: Arc::default(),
         }
     }
 
@@ -164,10 +209,7 @@ impl Models {
     }
 
     pub fn missing(&self, ids: &[String]) -> Vec<String> {
-        ids.iter()
-            .filter(|id| !self.is_installed(id))
-            .cloned()
-            .collect()
+        missing_model_downloads(ids, |id| self.is_installed(id))
     }
 
     pub fn publish_status(&self) {
@@ -247,6 +289,10 @@ impl Models {
         let id = id.to_string();
         std::thread::spawn(move || {
             if let Err(err) = this.download_blocking(&id)
+                && !matches!(
+                    getnotic_ai::ai_error(&err),
+                    Some(getnotic_ai::AiError::Cancelled)
+                )
                 && !err.to_string().contains("cancelled")
             {
                 this.shared
@@ -317,7 +363,23 @@ impl Models {
             }
             active.insert(id.to_string(), cancel.clone());
         }
+        let model = if Self::resolve(id).is_some() {
+            id
+        } else {
+            "unknown"
+        };
+        log::info!("model download: starting model={model}");
         let result = self.download_inner(id, &cancel);
+        match &result {
+            Ok(()) => log::info!("model download: installed model={model}"),
+            Err(_) if cancel.load(Ordering::Relaxed) => {
+                log::info!("model download: cancelled model={model}")
+            }
+            Err(err) => log::warn!(
+                "model download: failed model={model} reason={}",
+                getnotic_ai::diagnostic_code(err)
+            ),
+        }
         self.active.lock().remove(id);
         self.shared.clear_background(&format!("download:{id}"));
         let error = result.as_ref().err().map(|err| format!("{err:#}"));
@@ -333,7 +395,6 @@ impl Models {
     }
 
     fn download_inner(&self, id: &str, cancel: &AtomicBool) -> Result<()> {
-        let paths = self.shared.library.paths().clone();
         let model = Self::resolve(id).with_context(|| format!("unknown model {id}"))?;
         let name = match &model {
             ModelRef::Gguf(entry) => entry.display_name.to_string(),
@@ -371,13 +432,50 @@ impl Models {
                 error: None,
             }));
         };
+        if transcription_model(id).is_some() {
+            let files = transcription_downloads(id, |part| self.is_installed(part));
+            let total = files.iter().map(|(_, bytes)| bytes).sum();
+            let mut completed = 0;
+            progress(0, total);
+            for (part, bytes) in files {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(getnotic_ai::AiError::Cancelled.into());
+                }
+                let item = Self::resolve(part).context("unknown transcription component")?;
+                self.install(item, cancel, &mut |done, _| {
+                    progress(completed + done, total)
+                })
+                .with_context(|| format!("installing {part}"))?;
+                if part != id {
+                    self.publish_status();
+                }
+                completed += bytes;
+                progress(completed, total);
+            }
+            return Ok(());
+        }
+        self.install(model, cancel, &mut progress)
+    }
+
+    fn install(
+        &self,
+        model: ModelRef,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<()> {
+        let paths = self.shared.library.paths().clone();
         match model {
-            ModelRef::R2t2 => crate::r2t2::local::install(&paths, cancel, &mut progress),
+            ModelRef::R2t2 => crate::r2t2::local::install(&paths, cancel, progress),
             ModelRef::Gguf(entry) => {
                 let spec = getnotic_ai::catalog::download_spec(&paths, entry);
-                getnotic_ai::download::download(&spec, cancel, &mut progress)
+                getnotic_ai::download::download(&spec, cancel, progress)
             }
             ModelRef::Speech(model) => {
+                // Concurrent model downloads share the same staging files for these components.
+                let _guard = (!model.is_transcription()).then(|| self.component_install.lock());
+                if speech::is_installed(&paths, model) {
+                    return Ok(());
+                }
                 let parts = getnotic_speech::models::download_parts(model);
                 let total = if parts.is_empty() {
                     model.archive.size
@@ -429,12 +527,10 @@ impl Models {
                 let settings = self.shared.settings();
                 self.shared
                     .runtime
-                    .ensure_runtime(&settings, cancel, &mut progress)
+                    .ensure_runtime(&settings, cancel, progress)
             }
-            ModelRef::Ocr => getnotic_ai::pdf_ocr::download(&paths, cancel, &mut progress),
-            ModelRef::Pdfium => {
-                getnotic_ai::pdf_ocr::download_pdfium(&paths, cancel, &mut progress)
-            }
+            ModelRef::Ocr => getnotic_ai::pdf_ocr::download(&paths, cancel, progress),
+            ModelRef::Pdfium => getnotic_ai::pdf_ocr::download_pdfium(&paths, cancel, progress),
         }
     }
 }
@@ -444,6 +540,33 @@ mod tests {
     use super::*;
     use getnotic_core::Settings;
     use getnotic_core::settings::{ModelSource, RemoteTranscriptionProvider};
+
+    #[test]
+    fn transcription_downloads_bundle_shared_components() {
+        for id in speech::transcription_models()
+            .iter()
+            .map(|m| m.id)
+            .chain([crate::r2t2::local::ID])
+        {
+            let mut requirements = vec![id.to_owned()];
+            requirements.extend(speech::supporting_ids(true));
+            let models = transcription_downloads(id, |_| false);
+            assert_eq!(models.len(), 4);
+            assert_eq!(models.last().unwrap().0, id);
+            assert_eq!(missing_model_downloads(&requirements, |_| false), [id]);
+            assert_eq!(
+                missing_model_downloads(&requirements, |part| part != speech::VAD_MODEL),
+                [id]
+            );
+            assert_eq!(transcription_downloads(id, |part| part != id).len(), 1);
+            assert_eq!(
+                transcription_downloads(id, |part| part != speech::VAD_MODEL),
+                [(speech::VAD_MODEL, speech::vad_model().archive.size)]
+            );
+            assert!(transcription_downloads(id, |_| true).is_empty());
+        }
+        assert!(transcription_downloads(RUNTIME_ID, |_| false).is_empty());
+    }
 
     #[test]
     fn live_translation_uses_the_selected_local_text_model() {

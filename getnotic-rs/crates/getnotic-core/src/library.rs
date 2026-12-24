@@ -23,6 +23,7 @@ use crate::paths::LibraryPaths;
 pub const META_FILE: &str = "meta.json";
 pub const SUMMARY_FILE: &str = "summary.md";
 pub const NOTES_FILE: &str = "notes.md";
+const CLASSROOM_BOOKMARKS_FILE: &str = "classroom-bookmarks.json";
 const REMOVED_ACTION_FILES: &[&str] = &[
     "outcomes.json",
     "outcome-state.json",
@@ -1340,6 +1341,50 @@ impl Library {
         })
     }
 
+    pub fn classroom_bookmarks(&self, meeting: &Meeting) -> Result<Vec<MeetingBookmark>> {
+        Ok(
+            read_json(&self.meeting_dir(meeting).join(CLASSROOM_BOOKMARKS_FILE))?
+                .unwrap_or_default(),
+        )
+    }
+
+    pub fn save_classroom_bookmark(
+        &self,
+        meeting: &Meeting,
+        bookmark: &MeetingBookmark,
+    ) -> Result<()> {
+        if self.is_read_only() {
+            bail!("the library is open read-only");
+        }
+        let mut bookmarks = self.classroom_bookmarks(meeting)?;
+        bookmarks.retain(|item| item.id != bookmark.id);
+        bookmarks.push(bookmark.clone());
+        bookmarks.sort_by(|a, b| a.timestamp.total_cmp(&b.timestamp));
+        write_json(
+            &self.meeting_dir(meeting).join(CLASSROOM_BOOKMARKS_FILE),
+            &bookmarks,
+        )
+    }
+
+    pub fn delete_classroom_bookmark(&self, meeting: &Meeting, id: &str) -> Result<()> {
+        if self.is_read_only() {
+            bail!("the library is open read-only");
+        }
+        let mut bookmarks = self.classroom_bookmarks(meeting)?;
+        bookmarks.retain(|item| item.id != id);
+        let path = self.meeting_dir(meeting).join(CLASSROOM_BOOKMARKS_FILE);
+        if bookmarks.is_empty() {
+            match fs::remove_file(path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err.into()),
+            }
+            Ok(())
+        } else {
+            write_json(&path, &bookmarks)
+        }
+    }
+
     /// Stores the structured transcript in SQLite. Markdown is generated only
     /// in memory for presentation and is never persisted as a file.
     pub fn save_transcript(&self, meeting: &Meeting, transcript: &Transcript) -> Result<()> {
@@ -1703,6 +1748,44 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_classroom_bookmarks_round_trip_and_delete_with_the_meeting() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(LibraryPaths::new(dir.path())).unwrap();
+        let meeting = Meeting::new(
+            "Local lesson",
+            "GetNotic",
+            chrono::Utc::now(),
+            "meetings/2026/12/local-lesson",
+        );
+        library.save_meeting(&meeting).unwrap();
+        let bookmark = MeetingBookmark {
+            id: Uuid::new_v4().to_string(),
+            source_ranges: vec![MeetingBookmarkSourceRange {
+                utterance_id: "local:1:teacher".into(),
+                start: 0,
+                end: 8,
+            }],
+            transcript_text: "Key idea".into(),
+            translation_text: "重点".into(),
+            speaker: "Teacher".into(),
+            time_label: "00:12".into(),
+            timestamp: 12.0,
+            created_at: 1,
+        };
+        library
+            .save_classroom_bookmark(&meeting, &bookmark)
+            .unwrap();
+        assert_eq!(
+            library.classroom_bookmarks(&meeting).unwrap(),
+            [bookmark.clone()]
+        );
+        library
+            .delete_classroom_bookmark(&meeting, &bookmark.id)
+            .unwrap();
+        assert!(library.classroom_bookmarks(&meeting).unwrap().is_empty());
+    }
 
     fn fixture_root() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))

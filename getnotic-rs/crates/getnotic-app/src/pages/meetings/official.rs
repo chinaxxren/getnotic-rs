@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use getnotic_ai::getnotic_summary::{MindmapNode, SummaryClient, SummaryState};
 use getnotic_ai::getnotic_transcript::{self, TranscriptError, TranscriptItem};
+use getnotic_core::MeetingBookmark;
 use gpui_kit::{AppContext as _, Context, Task};
 use uuid::Uuid;
 
@@ -50,13 +51,41 @@ impl From<SummaryState> for Load<String> {
 #[derive(Default)]
 pub(crate) struct Official {
     pub meeting: Option<Uuid>,
+    pub bookmark_meeting: Option<Uuid>,
     pub transcript: Load<Vec<TranscriptItem>>,
     pub summary: Load<String>,
     pub mindmap: Load<MindmapNode>,
     pub manual_notes: Load<String>,
+    pub bookmarks: Load<Vec<MeetingBookmark>>,
+    pub selected_bookmarks: std::collections::HashSet<String>,
+    pub bookmark_busy: bool,
     /// The laid-out graph for a ready mind map.
     pub mindmap_graph: Option<gpui_kit::Entity<crate::ui::flow::FlowGraph>>,
     _tasks: Vec<Task<()>>,
+}
+
+impl Official {
+    pub(super) fn ask_bookmarks(&self, single: Option<&str>) -> Vec<MeetingBookmark> {
+        let Load::Ready(items) = &self.bookmarks else {
+            return Vec::new();
+        };
+        items
+            .iter()
+            .filter(|item| match single {
+                Some(id) => item.id == id,
+                None => self.selected_bookmarks.contains(&item.id),
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub(super) fn select_all_bookmarks(&mut self, checked: bool) {
+        self.selected_bookmarks.clear();
+        if checked && let Load::Ready(items) = &self.bookmarks {
+            self.selected_bookmarks
+                .extend(items.iter().map(|item| item.id.clone()));
+        }
+    }
 }
 
 impl MeetingsPage {
@@ -67,9 +96,52 @@ impl MeetingsPage {
         let server_id = meeting.as_ref().and_then(|m| m.getnotic_meeting_id());
         let token = getnotic_engine::secrets::getnotic_token();
         let transcript_library = self.data.read(cx).library.clone();
-        let (Some(meeting), Some(id), Some(token)) = (meeting, server_id, token) else {
+        let Some(meeting) = meeting else {
             self.official = Official::default();
             self.update_find_matches();
+            return;
+        };
+        let (Some(id), Some(token)) = (server_id, token) else {
+            if meeting.server_meeting_id.is_some() {
+                self.official = Official {
+                    bookmark_meeting: Some(meeting.id),
+                    bookmarks: Load::Failed(
+                        getnotic_i18n::tr("Sign in to view official meetings").into(),
+                    ),
+                    ..Official::default()
+                };
+                self.update_find_matches();
+                return;
+            }
+            if self.official.bookmark_meeting == Some(meeting.id) {
+                return;
+            }
+            let local_id = meeting.id;
+            let library = transcript_library;
+            self.official = Official {
+                bookmark_meeting: Some(local_id),
+                bookmarks: Load::Loading,
+                ..Official::default()
+            };
+            self.update_find_matches();
+            let bookmarks = cx.spawn(async move |this, cx| {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { library.classroom_bookmarks(&meeting) })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.official.bookmark_meeting != Some(local_id) {
+                        return;
+                    }
+                    this.official.bookmarks = match result {
+                        Ok(items) if items.is_empty() => Load::Empty,
+                        Ok(items) => Load::Ready(items),
+                        Err(err) => Load::Failed(err.to_string()),
+                    };
+                    cx.notify();
+                });
+            });
+            self.official._tasks = vec![bookmarks];
             return;
         };
         let (just_stopped, wait_for_auto_summary) = self.data.update(cx, |data, _| {
@@ -101,6 +173,7 @@ impl MeetingsPage {
             let local = meeting.id;
             self.official = Official {
                 meeting: None,
+                bookmark_meeting: Some(local),
                 transcript: Load::Failed(getnotic_i18n::tr("Network unavailable").into()),
                 summary: Load::Failed(
                     getnotic_i18n::tr("Unavailable offline. Will load when connected.").into(),
@@ -111,8 +184,10 @@ impl MeetingsPage {
                 manual_notes: Load::Failed(
                     getnotic_i18n::tr("Unavailable offline. Will load when connected.").into(),
                 ),
-                mindmap_graph: None,
-                _tasks: Vec::new(),
+                bookmarks: Load::Failed(
+                    getnotic_i18n::tr("Unavailable offline. Will load when connected.").into(),
+                ),
+                ..Official::default()
             };
             self.update_find_matches();
             let wait = cx.spawn(async move |this, cx| {
@@ -142,6 +217,7 @@ impl MeetingsPage {
         let notes_meeting = meeting.clone();
         self.official = Official {
             meeting: Some(local),
+            bookmark_meeting: Some(local),
             transcript: Load::Loading,
             summary: if wait_for_auto_summary {
                 Load::Generating
@@ -150,8 +226,8 @@ impl MeetingsPage {
             },
             mindmap: Load::Loading,
             manual_notes: Load::Loading,
-            mindmap_graph: None,
-            _tasks: Vec::new(),
+            bookmarks: Load::Loading,
+            ..Official::default()
         };
         self.update_find_matches();
 
@@ -200,11 +276,13 @@ impl MeetingsPage {
         };
 
         let manual_id = id.clone();
+        let summary_id = id.clone();
+        let mindmap_id = id.clone();
         // The mind map is made from the summary, so it follows it.
         let summary = cx.spawn(async move |this, cx| {
             let client = SummaryClient::new(&base, &token);
             let summary = {
-                let (client, id) = (client.clone(), id.clone());
+                let (client, id) = (client.clone(), summary_id.clone());
                 cx.background_executor().spawn(async move {
                     if wait_for_auto_summary {
                         client.wait_for_summary(&id, || {})
@@ -230,9 +308,9 @@ impl MeetingsPage {
                 return;
             }
             let mindmap = cx.background_executor().spawn(async move {
-                    let markdown = match client.mindmap(&id)? {
+                    let markdown = match client.mindmap(&mindmap_id)? {
                         Some(markdown) => markdown,
-                        None => client.generate_mindmap(&id)?,
+                        None => client.generate_mindmap(&mindmap_id)?,
                     };
                     getnotic_ai::getnotic_summary::parse_mindmap(&markdown).map_err(|err| {
                         getnotic_ai::getnotic_summary::ApiError { status: None, message: err.to_string() }
@@ -294,7 +372,59 @@ impl MeetingsPage {
                 cx.notify();
             });
         });
-        self.official._tasks = vec![transcript, summary, manual_notes];
+        let bookmarks_base = getnotic_core::config::Config::global().base_url();
+        let bookmarks_token = getnotic_engine::secrets::getnotic_token().unwrap_or_default();
+        let bookmarks_id = id.clone();
+        let bookmarks = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    getnotic_ai::getnotic_api::GetNoticApi::new(bookmarks_base, bookmarks_token)
+                        .list_meeting_bookmarks(&bookmarks_id)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.official.meeting != Some(local) {
+                    return;
+                }
+                this.official.bookmarks = match result {
+                    Ok(items) => {
+                        if items.is_empty() {
+                            Load::Empty
+                        } else {
+                            Load::Ready(
+                                items
+                                    .into_iter()
+                                    .map(|item| MeetingBookmark {
+                                        id: item.id,
+                                        source_ranges: item
+                                            .source_ranges
+                                            .into_iter()
+                                            .map(|range| {
+                                                getnotic_core::MeetingBookmarkSourceRange {
+                                                    utterance_id: range.utterance_id,
+                                                    start: range.start,
+                                                    end: range.end,
+                                                }
+                                            })
+                                            .collect(),
+                                        transcript_text: item.transcript_text,
+                                        translation_text: item.translation_text,
+                                        speaker: item.speaker,
+                                        time_label: item.time_label,
+                                        timestamp: item.timestamp,
+                                        created_at: item.created_at,
+                                    })
+                                    .collect(),
+                            )
+                        }
+                    }
+                    Err(err) => Load::Failed(err.to_string()),
+                };
+                cx.notify();
+            });
+        });
+        self.official._tasks = vec![transcript, summary, manual_notes, bookmarks];
         self.load_manual_summary(&manual_id, cx);
     }
 }
@@ -302,6 +432,35 @@ impl MeetingsPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classroom_selection_follows_list_order_not_click_order_or_creation_time() {
+        let bookmark = |id: &str| MeetingBookmark {
+            id: id.into(),
+            source_ranges: vec![],
+            transcript_text: format!("Original {id}"),
+            translation_text: "Not selected".into(),
+            speaker: "Teacher".into(),
+            time_label: "00:12".into(),
+            timestamp: 12.,
+            created_at: 1,
+        };
+        let mut state = Official {
+            bookmarks: Load::Ready(vec![bookmark("3"), bookmark("1"), bookmark("2")]),
+            ..Default::default()
+        };
+        state.selected_bookmarks.insert("2".into());
+        state.selected_bookmarks.insert("3".into());
+        assert_eq!(
+            crate::pages::ask::bookmark_text(&state.ask_bookmarks(None)),
+            "Original 3\n\n---\n\nOriginal 2"
+        );
+        state.select_all_bookmarks(true);
+        assert_eq!(state.ask_bookmarks(None).len(), 3);
+        state.select_all_bookmarks(false);
+        assert!(state.ask_bookmarks(None).is_empty());
+        assert_eq!(state.ask_bookmarks(Some("1")), [bookmark("1")]);
+    }
 
     #[test]
     fn only_auto_opened_meetings_with_the_setting_enabled_wait_for_a_job() {

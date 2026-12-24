@@ -90,7 +90,9 @@ pub(super) trait FolderPage: Sized + 'static {
     fn folder_view(&self) -> &FolderView;
     fn select_folder_view(&mut self, view: FolderView, cx: &mut Context<Self>);
     fn folder_notes(&self, cx: &App) -> Vec<FolderNote>;
-    fn can_manage_folders(&self, cx: &App) -> bool;
+    fn require_folder_access(&self, _cx: &mut App) -> bool {
+        true
+    }
     fn folders_loading(&self) -> bool {
         false
     }
@@ -255,30 +257,38 @@ pub(super) trait FolderPage: Sized + 'static {
         }
     }
 
+    fn new_folder_button(id: &'static str, label: &'static str, cx: &App) -> Button {
+        folder_action_button(id, Ico::Plus, label, cx)
+    }
+
     fn folder_action(&self, cx: &mut Context<Self>) -> Option<Button> {
-        let (id, icon, label, folder) = match self.folder_view() {
+        let (button, folder) = match self.folder_view() {
             FolderView::Notes => return None,
-            FolderView::Folders => ("meeting-folder-create", Ico::Plus, "New folder", None),
+            FolderView::Folders => (
+                Self::new_folder_button(
+                    "meeting-folder-create",
+                    getnotic_i18n::tr("New folder"),
+                    cx,
+                ),
+                None,
+            ),
             FolderView::Folder(id) => {
                 let folder = self.folders().iter().find(|folder| &folder.id == id)?;
                 (
-                    "meeting-folder-edit",
-                    Ico::Pencil,
-                    "Edit folder",
+                    folder_action_button(
+                        "meeting-folder-edit",
+                        Ico::Pencil,
+                        getnotic_i18n::tr("Edit folder"),
+                        cx,
+                    ),
                     Some(folder.clone()),
                 )
             }
         };
         let page = cx.entity();
-        let disabled = !self.can_manage_folders(cx);
-        Some(
-            folder_action_button(id, icon, getnotic_i18n::tr(label), cx)
-                .disabled(disabled)
-                .when(disabled, |button| button.opacity(0.5))
-                .on_click(move |_, window, cx| {
-                    open_folder_name_dialog(page.clone(), folder.clone(), None, window, cx)
-                }),
-        )
+        Some(button.on_click(move |_, window, cx| {
+            open_folder_name_dialog(page.clone(), folder.clone(), None, window, cx)
+        }))
     }
 
     fn folder_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -658,6 +668,9 @@ fn open_folder_name_dialog<P: FolderPage>(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if !page.update(cx, |page, cx| page.require_folder_access(cx)) {
+        return;
+    }
     let (title, submit) = if folder.is_some() {
         ("Edit folder", "Save")
     } else {

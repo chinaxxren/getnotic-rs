@@ -109,6 +109,46 @@ pub struct AskAiAnswer {
     pub answer: String,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ClassroomBookmark {
+    pub id: String,
+    pub meeting_id: u64,
+    #[serde(default)]
+    pub source_ranges: Vec<BookmarkSourceRange>,
+    #[serde(default)]
+    pub transcript_text: String,
+    #[serde(default)]
+    pub translation_text: String,
+    #[serde(default)]
+    pub speaker: String,
+    #[serde(default)]
+    pub time_label: String,
+    #[serde(default)]
+    pub timestamp: f64,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BookmarkSourceRange {
+    pub utterance_id: String,
+    pub start: usize,
+    pub end: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewClassroomBookmark {
+    pub source_ranges: Vec<BookmarkSourceRange>,
+    pub transcript_text: String,
+    pub translation_text: String,
+    pub speaker: String,
+    pub time_label: String,
+    pub timestamp: i64,
+}
+
 const MEETINGS_PAGE_SIZE: usize = 10;
 
 pub struct GetNoticApi {
@@ -328,6 +368,70 @@ impl GetNoticApi {
         }
         Ok(())
     }
+    pub fn list_meeting_bookmarks(&self, id: &str) -> Result<Vec<ClassroomBookmark>> {
+        let envelope: Envelope<Vec<ClassroomBookmark>> = crate::network::default_agent()
+            .get(self.bookmarks_url(id)?.as_str())
+            .header("Authorization", format!("Bearer {}", self.token))
+            .call()
+            .context("loading GetNotic classroom bookmarks")?
+            .into_body()
+            .read_json()
+            .context("decoding GetNotic classroom bookmarks")?;
+        if !envelope.success {
+            bail!(
+                envelope
+                    .message
+                    .unwrap_or_else(|| "GetNotic classroom bookmarks request failed".into())
+            );
+        }
+        Ok(envelope.data.unwrap_or_default())
+    }
+    pub fn create_meeting_bookmark(
+        &self,
+        id: &str,
+        bookmark: &NewClassroomBookmark,
+    ) -> Result<ClassroomBookmark> {
+        let envelope: Envelope<ClassroomBookmark> = crate::network::default_agent()
+            .post(self.bookmarks_url(id)?.as_str())
+            .header("Authorization", format!("Bearer {}", self.token))
+            .send_json(bookmark)
+            .context("creating GetNotic classroom bookmark")?
+            .into_body()
+            .read_json()
+            .context("decoding GetNotic classroom bookmark")?;
+        if !envelope.success {
+            bail!(
+                envelope
+                    .message
+                    .unwrap_or_else(|| "GetNotic classroom bookmark request failed".into())
+            );
+        }
+        envelope
+            .data
+            .context("GetNotic classroom bookmark response has no data")
+    }
+    pub fn delete_meeting_bookmark(&self, id: &str, bookmark_id: &str) -> Result<()> {
+        let mut url = self.bookmarks_url(id)?;
+        url.path_segments_mut()
+            .expect("URL path segments remain available")
+            .push(bookmark_id);
+        let envelope: Envelope<serde_json::Value> = crate::network::default_agent()
+            .delete(url.as_str())
+            .header("Authorization", format!("Bearer {}", self.token))
+            .call()
+            .context("deleting GetNotic classroom bookmark")?
+            .into_body()
+            .read_json()
+            .context("decoding GetNotic classroom bookmark deletion")?;
+        if !envelope.success {
+            bail!(
+                envelope
+                    .message
+                    .unwrap_or_else(|| "GetNotic classroom bookmark delete failed".into())
+            );
+        }
+        Ok(())
+    }
     pub fn ask_ai_history(
         &self,
         id: &str,
@@ -359,11 +463,11 @@ impl GetNoticApi {
         }
         envelope.data.context("Ask AI history response has no data")
     }
-    pub fn ask_ai(&self, id: &str, question: &str) -> Result<String> {
+    pub fn ask_ai(&self, id: &str, question: &str, transcript_context: &str) -> Result<String> {
         let envelope: Envelope<AskAiAnswer> = crate::network::default_agent()
             .post(self.ask_ai_url(id, "")?.as_str())
             .header("Authorization", format!("Bearer {}", self.token))
-            .send_json(serde_json::json!({ "question": question }))
+            .send_json(serde_json::json!({ "question": question, "transcript_context": transcript_context }))
             .context("sending meeting Ask AI question")?
             .into_body()
             .read_json()
@@ -395,6 +499,13 @@ impl GetNoticApi {
     }
     fn manual_note_url(&self, id: &str) -> Result<String> {
         manual_note_url(&self.base_url, id)
+    }
+    fn bookmarks_url(&self, id: &str) -> Result<url::Url> {
+        let mut url = url::Url::parse(&self.base_url).context("invalid GetNotic base URL")?;
+        url.path_segments_mut()
+            .map_err(|_| anyhow::anyhow!("GetNotic base URL cannot accept a path"))?
+            .extend(["api2", "meetings", id, "bookmarks"]);
+        Ok(url)
     }
     fn mutate_meeting(
         &self,
@@ -507,8 +618,9 @@ fn manual_note_url(base_url: &str, id: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Envelope, FolderChange, ManualNoteData, MeetingListData, MeetingSummary, NoteFolder,
-        manual_note_url, meetings_list_url, note_folders_url,
+        BookmarkSourceRange, Envelope, FolderChange, ManualNoteData, MeetingListData,
+        MeetingSummary, NewClassroomBookmark, NoteFolder, manual_note_url, meetings_list_url,
+        note_folders_url,
     };
 
     #[test]
@@ -582,6 +694,50 @@ mod tests {
 
         let null: MeetingSummary = serde_json::from_str(r#"{"id": "3","title":null}"#).unwrap();
         assert_eq!(null.title, "New Note");
+    }
+
+    #[test]
+    fn classroom_ask_sends_excerpts_separately_from_the_question() {
+        use crate::http::testing::{Reply, StubServer};
+        let server = StubServer::start(|_| {
+            Reply::Json(
+                200,
+                serde_json::json!({
+                    "success": true, "data": {"answer": "OK"}
+                }),
+            )
+        });
+        let api = super::GetNoticApi::new(server.url(""), "test-token");
+        let context = "第一段\n\n---\n\n第二段";
+        assert_eq!(api.ask_ai("42", "解释一下", context).unwrap(), "OK");
+        assert_eq!(
+            server.last_json("/api2/meetings/42/ask-ai"),
+            serde_json::json!({"question": "解释一下", "transcript_context": context})
+        );
+    }
+
+    #[test]
+    fn classroom_bookmark_payload_uses_web_field_names() {
+        let bookmark = NewClassroomBookmark {
+            source_ranges: vec![BookmarkSourceRange {
+                utterance_id: "u1".into(),
+                start: 2,
+                end: 6,
+            }],
+            transcript_text: "你好".into(),
+            translation_text: "Hello".into(),
+            speaker: "Speaker 1".into(),
+            time_label: "00:12".into(),
+            timestamp: 1_793_000_012,
+        };
+        assert_eq!(
+            serde_json::to_value(bookmark).unwrap(),
+            serde_json::json!({
+                "sourceRanges": [{"utteranceId":"u1", "start":2, "end":6}],
+                "transcriptText":"你好", "translationText":"Hello", "speaker":"Speaker 1",
+                "timeLabel":"00:12", "timestamp":1_793_000_012
+            })
+        );
     }
 
     #[test]

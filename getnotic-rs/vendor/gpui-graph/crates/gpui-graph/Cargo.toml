@@ -1,0 +1,20 @@
+[package]
+name = "gpui-graph"
+version = "0.4.0"
+description = "Force-directed network graph component for GPUI, built on gpui-base."
+keywords = ["gpui", "graph", "network", "force-directed", "visualization"]
+categories = ["gui", "visualization"]
+repository = "https://github.com/JetSquirrel/gpui-graph"
+homepage = "https://github.com/JetSquirrel/gpui-graph"
+documentation = "https://docs.rs/gpui-graph"
+readme = "README.md"
+edition = "2024"
+license = "Apache-2.0"
+
+[dependencies]
+gpui = "=0.3.0"
+gpui-base = "=1.1.0"
+
+[dev-dependencies]
+gpui = { version = "=0.3.0", features = ["test-support"] }
+gpui-base = { version = "=1.1.0", features = ["test-support"] }

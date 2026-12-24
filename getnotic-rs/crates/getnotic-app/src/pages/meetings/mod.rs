@@ -65,7 +65,8 @@ fn tab_index(tab: MeetingTab) -> usize {
         MeetingTab::Transcript => 0,
         MeetingTab::ManualNotes => 3,
         MeetingTab::Summary => 4,
-        MeetingTab::Notes => 5,
+        MeetingTab::ClassroomBookmarks => 5,
+        MeetingTab::Notes => 6,
     }
 }
 
@@ -74,6 +75,7 @@ fn tab_at(index: usize) -> MeetingTab {
         0 | 1 | 2 => MeetingTab::Transcript,
         3 => MeetingTab::ManualNotes,
         4 => MeetingTab::Summary,
+        5 => MeetingTab::ClassroomBookmarks,
         _ => MeetingTab::Notes,
     }
 }
@@ -628,6 +630,8 @@ impl MeetingsPage {
                 this.doc = Some(doc);
                 this.doc_loading = false;
                 if switched {
+                    this.ask_ai.close();
+                    this.official.selected_bookmarks.clear();
                     this.load_notes_editor(window, cx);
                 }
                 if switched || audio_changed {
@@ -942,18 +946,29 @@ impl MeetingsPage {
         });
     }
 
-    fn ask_meeting(&mut self, cx: &mut Context<Self>) {
+    fn ask_meeting(&mut self, single: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(doc) = self.doc.as_ref() else {
             return;
         };
+        let bookmarks = self.official.ask_bookmarks(single);
+        if (single.is_some() || !self.official.selected_bookmarks.is_empty())
+            && bookmarks.is_empty()
+        {
+            return;
+        }
         if let Some(meeting_id) = doc.meeting.getnotic_meeting_id() {
-            self.ask_ai.open_for(meeting_id, cx);
-        } else if doc.has_transcript() {
+            self.ask_ai.open_for(meeting_id, bookmarks, window, cx);
+        } else if doc.meeting.server_meeting_id.is_none() && doc.has_transcript() {
             let scope = crate::state::AskScope::LocalMeeting(doc.meeting.id);
             let title = doc.meeting.title.clone();
-            self.data
-                .update(cx, |data, cx| data.open_scoped_ask(scope, title, cx));
+            self.data.update(cx, |_, cx| {
+                cx.emit(AppEvent::OpenScopedAsk(scope, title, bookmarks))
+            });
+        } else {
+            return;
         }
+        self.official.selected_bookmarks.clear();
+        cx.notify();
     }
 
     fn copy_text(&self, text: String, message: &str, cx: &mut Context<Self>) {
@@ -1124,7 +1139,11 @@ impl MeetingsPage {
     fn tabs_geometry(&self) -> Option<(Pixels, Pixels)> {
         let page = self.page_bounds.get()?;
         let width = page.size.width;
-        let tabs = crate::ui::echo::DETAIL_TABS_WIDTH;
+        let tabs = if self.official.bookmark_meeting.is_some() {
+            px(660.)
+        } else {
+            crate::ui::echo::DETAIL_TABS_WIDTH
+        };
         let x = (page.origin.x + width / 2. - tabs / 2.)
             .min(page.origin.x + width - px(300.) - tabs)
             .max(page.origin.x + px(200.));
@@ -1139,11 +1158,11 @@ impl MeetingsPage {
         } else {
             tab_index(self.tab)
         };
-        if index == 5 && self.official.meeting.is_none() {
-            4
-        } else {
-            index
-        }
+        index.min(
+            crate::ui::echo::detail_tabs(self.official.meeting.is_some())
+                .len()
+                .saturating_sub(1),
+        )
     }
 
     fn toolbar_tabs(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1300,7 +1319,7 @@ impl Page for MeetingsPage {
                         doc.summary.as_ref().is_some_and(|s| !s.trim().is_empty())
                     })));
         let mindmap_pdf_enabled =
-            self.shown_tab() == 5 && matches!(self.official.mindmap, official::Load::Ready(_));
+            self.shown_tab() == 6 && matches!(self.official.mindmap, official::Load::Ready(_));
         let page = cx.entity().downgrade();
         let export_page = page.clone();
         let pdf_page = page.clone();
@@ -1347,8 +1366,8 @@ impl Page for MeetingsPage {
                                 .separator()
                             })
                             .when(can_ask_ai, |menu| {
-                                menu.item(item(getnotic_i18n::tr("Ask AI"), |this, _, cx| {
-                                    this.ask_meeting(cx)
+                                menu.item(item(getnotic_i18n::tr("Ask AI"), |this, window, cx| {
+                                    this.ask_meeting(None, window, cx)
                                 }))
                             })
                             .when(searchable_tab, |menu| {

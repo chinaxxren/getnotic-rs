@@ -1728,9 +1728,6 @@ impl FolderPage for DocumentsPage {
     fn folder_view(&self) -> &FolderView {
         &self.filter
     }
-    fn can_manage_folders(&self, _: &App) -> bool {
-        self.store.is_some()
-    }
 
     fn select_folder_view(&mut self, view: FolderView, cx: &mut Context<Self>) {
         if (self.rename.is_some() || self.draft.is_some() || self.editing)
@@ -1896,7 +1893,10 @@ impl Page for DocumentsPage {
                                     }
                                 }),
                         )
-                        .children(self.folder_action(cx))
+                        .children(
+                            self.folder_action(cx)
+                                .map(|button| button.disabled(self.store.is_none())),
+                        )
                 })
         });
         let toolbar = toolbar.when(self.editing, |toolbar| {

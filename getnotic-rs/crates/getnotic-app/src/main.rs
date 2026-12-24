@@ -363,7 +363,7 @@ pub(crate) fn open_main_window(data: Entity<AppData>, cx: &mut App) {
         window_decorations: Some(gpui_kit::WindowDecorations::Client),
         ..TitleBar::window_options()
     };
-    let result = gpui_kit::open_window(options, cx, |window, cx| {
+    let result = gpui_kit::open_window(options, cx, move |window, cx| {
         window.set_window_title("GetNotic");
         apply_appearance(&data, window, cx);
         let observed = data.clone();
@@ -380,38 +380,27 @@ pub(crate) fn open_main_window(data: Entity<AppData>, cx: &mut App) {
         let closing_workspace = workspace.downgrade();
         // Save the document before the window disappears, including when the
         // app stays in the tray and won't run its quit handlers yet.
-        let closing = data.clone();
         window.on_window_should_close(cx, move |_, cx| {
-            let saved = closing_workspace
-                .update(cx, |workspace, cx| {
-                    workspace.save_documents_before_close(cx)
-                })
-                .unwrap_or(true);
-            if !saved {
-                return false;
-            }
-            let keep = closing.read(cx).settings.run_in_tray
-                && desktop::desktop(cx).is_some_and(|d| d.has_tray());
-            if keep {
-                cx.set_activation_policy(gpui_kit::ActivationPolicy::Accessory);
-            } else {
-                cx.quit();
-            }
-            true
+            closing_workspace
+                .update(cx, shell::Workspace::should_close)
+                .unwrap_or(true)
         });
         workspace
     });
-    match result {
+    cx.spawn(async move |cx| match result.await {
         Ok((handle, _)) => {
-            if let Some(desktop) = desktop::desktop(cx) {
-                *desktop.main_window.lock() = Some(handle);
-            }
+            cx.update(|cx| {
+                if let Some(desktop) = desktop::desktop(cx) {
+                    *desktop.main_window.lock() = Some(handle);
+                }
+            });
         }
         Err(err) => {
             log::error!("could not open the main window: {err:#}");
-            cx.quit();
+            cx.update(|cx| cx.quit());
         }
-    }
+    })
+    .detach();
 }
 
 fn configured_window_size(preference: Option<[u32; 2]>) -> [u32; 2] {

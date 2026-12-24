@@ -67,13 +67,14 @@ impl MeetingsPage {
         let lb = cx.lb().clone();
         let show_find = self.find.open && self.shown_tab() <= 4;
         let on_transcript = self.shown_tab() <= 2;
-        // EchoMind: transcript modes (0–2), manual notes (3), summary (4), mind map (5).
+        // EchoMind: transcript modes (0–2), manual notes (3), summary (4), classroom bookmarks (5), mind map (6).
         // 思维导图 fills the whole content area instead of scrolling with the page.
-        let mindmap_tab = self.shown_tab() == 5;
+        let mindmap_tab = self.shown_tab() == 6;
         let body: AnyElement = match self.shown_tab() {
             mode @ 0..=2 => self.render_echo_transcript(&doc, mode, cx),
             3 => self.render_manual_notes(&doc, cx),
             4 => self.render_echo_summary(&doc, cx),
+            5 => self.render_classroom_bookmarks(cx),
             _ => self.render_echo_mindmap(cx),
         };
         // Absolute inside the flex slot, so the scroll area fills what the

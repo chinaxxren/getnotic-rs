@@ -162,6 +162,7 @@ pub fn detail_tabs(include_mindmap: bool) -> Vec<(&'static str, Ico)> {
         (getnotic_i18n::tr("Manual notes"), Ico::PenLine),
         (getnotic_i18n::tr("Summary"), Ico::FileText),
     ];
+    tabs.push((getnotic_i18n::tr("Classroom bookmarks"), Ico::Bookmark));
     if include_mindmap {
         tabs.push((getnotic_i18n::tr("Mind map"), Ico::Network));
     }

@@ -19,6 +19,14 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
+#[cfg(target_os = "macos")]
+use system_configuration::core_foundation::{
+    array::CFArray,
+    base::{CFType, TCFType},
+    dictionary::CFDictionary,
+    number::CFNumber,
+    string::CFString,
+};
 
 use crate::error::AiError;
 
@@ -111,6 +119,7 @@ pub(crate) fn download_with(
     if let Some(available) = free_space(dir) {
         let needed = spec.size.saturating_sub(stashed);
         if available < needed {
+            log::warn!("download: stage=preflight reason=insufficient_disk_space");
             bail!(
                 "Not enough free disk space: {} needed, {} available.",
                 gigabytes(needed),
@@ -121,11 +130,12 @@ pub(crate) fn download_with(
 
     progress(0, spec.size);
     crate::error::check_cancelled(cancel)?;
-    let agent = download_agent(options);
+    let agent = download_agent(options, &spec.url);
     let probe = probe(&agent, &spec.url)?;
     if let Some(total) = probe.total_bytes
         && total != spec.size
     {
+        log::warn!("download: stage=probe reason=size_mismatch");
         bail!(
             "Download failed: the server reported {total} bytes for a {}-byte file.",
             spec.size
@@ -152,6 +162,7 @@ pub(crate) fn download_with(
 
     let actual = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
     if actual != spec.size {
+        log::warn!("download: stage=verify reason=size_mismatch");
         let _ = fs::remove_file(&part);
         let _ = fs::remove_file(&manifest);
         bail!(
@@ -160,12 +171,14 @@ pub(crate) fn download_with(
         );
     }
     if is_gguf_name(&spec.dest) && !crate::catalog::looks_like_gguf(&part) {
+        log::warn!("download: stage=verify reason=invalid_gguf");
         let _ = fs::remove_file(&part);
         let _ = fs::remove_file(&manifest);
         bail!("The downloaded file is not a GGUF model.");
     }
     let digest = sha256_file(&part, Some(cancel))?;
     if !digest.eq_ignore_ascii_case(&spec.sha256) {
+        log::warn!("download: stage=verify reason=sha256_mismatch");
         let _ = fs::remove_file(&part);
         let _ = fs::remove_file(&manifest);
         bail!(
@@ -210,8 +223,34 @@ fn installed(dest: &Path, size: u64, sha256: &str) -> bool {
         && read_sidecar(dest).is_some_and(|digest| digest.eq_ignore_ascii_case(sha256))
 }
 
-fn download_agent(options: &Options) -> ureq::Agent {
+fn download_agent(options: &Options, url: &str) -> ureq::Agent {
+    let proxy = if getnotic_core::access::is_loopback_url(url) {
+        None
+    } else {
+        let proxy = ureq::Proxy::try_from_env();
+        #[cfg(target_os = "macos")]
+        let proxy = proxy.or_else(|| {
+            if getnotic_core::access::is_private_network_url(url) {
+                return None;
+            }
+            let store = system_configuration::dynamic_store::SCDynamicStoreBuilder::new("GetNotic")
+                .build()?;
+            macos_https_proxy(&store.get_proxies()?)
+        });
+        proxy
+    };
+    log::info!(
+        "download: host={} route={}",
+        crate::http::host_label(url),
+        match proxy.as_ref() {
+            None => "direct",
+            Some(p) if url.parse().is_ok_and(|uri| p.is_no_proxy(&uri)) => "bypass",
+            Some(p) if p.is_from_env() => "environment_proxy",
+            Some(_) => "system_proxy",
+        }
+    );
     let config = ureq::Agent::config_builder()
+        .proxy(proxy)
         .middleware(crate::network::observe)
         .https_only(!options.allow_loopback_http)
         .http_status_as_error(false)
@@ -229,6 +268,47 @@ fn download_agent(options: &Options) -> ureq::Agent {
     ureq::Agent::new_with_config(config)
 }
 
+#[cfg(target_os = "macos")]
+fn macos_https_proxy(settings: &CFDictionary<CFString, CFType>) -> Option<ureq::Proxy> {
+    let number = |key: &str| {
+        settings
+            .find(CFString::new(key))?
+            .downcast::<CFNumber>()?
+            .to_i32()
+    };
+    if number("HTTPSEnable")? != 1 {
+        return None;
+    }
+    let host = settings
+        .find(CFString::new("HTTPSProxy"))?
+        .downcast::<CFString>()?
+        .to_string();
+    let port = u16::try_from(number("HTTPSPort")?).ok()?;
+    if port == 0 || host.trim().is_empty() || host.contains(['@', '/', '?', '#']) {
+        return None;
+    }
+    // macOS's HTTPS proxy tunnels TLS via HTTP CONNECT.
+    let mut proxy = ureq::Proxy::builder(ureq::ProxyProtocol::Http)
+        .host(&host)
+        .port(port);
+    if let Some(list) = settings
+        .find(CFString::new("ExceptionsList"))
+        .and_then(|v| v.downcast::<CFArray>())
+    {
+        // SAFETY: SystemConfiguration returns a property-list array of CF objects.
+        let entries = unsafe { CFArray::<CFType>::wrap_under_get_rule(list.as_concrete_TypeRef()) };
+        for entry in entries.iter().filter_map(|v| v.downcast::<CFString>()) {
+            proxy = proxy.no_proxy(&entry.to_string());
+        }
+    }
+    if let Ok(exceptions) = std::env::var("NO_PROXY").or_else(|_| std::env::var("no_proxy")) {
+        for entry in exceptions.split(',') {
+            proxy = proxy.no_proxy(entry.trim());
+        }
+    }
+    proxy.build().ok()
+}
+
 struct Probe {
     total_bytes: Option<u64>,
     supports_ranges: bool,
@@ -238,7 +318,7 @@ struct Probe {
 fn probe(agent: &ureq::Agent, url: &str) -> Result<Probe> {
     let response = match agent.head(url).call() {
         Ok(response) => response,
-        Err(err) => return Err(transport_error(err)),
+        Err(err) => return Err(transport_error("probe", err)),
     };
     let status = response.status().as_u16();
     if status == 405 || status == 501 {
@@ -249,6 +329,7 @@ fn probe(agent: &ureq::Agent, url: &str) -> Result<Probe> {
         });
     }
     if !(200..300).contains(&status) {
+        log::warn!("download: stage=probe http_status={status}");
         bail!("Download failed (HTTP {status}).");
     }
     let header = |name: &str| {
@@ -499,9 +580,10 @@ fn fetch_part(
         .timeout_recv_body(Some(Duration::from_secs(20 * 60)))
         .build()
         .call()
-        .map_err(transport_error)?;
+        .map_err(|err| transport_error("range", err))?;
     let status = response.status().as_u16();
     if status != 206 {
+        log::warn!("download: stage=range http_status={status}");
         bail!("Download failed: server did not honor byte ranges (HTTP {status}).");
     }
     let expected = format!("bytes {}-{}/{}", range.start, range.end, total);
@@ -577,7 +659,7 @@ fn download_single(
         .timeout_recv_body(Some(Duration::from_secs(60 * 60)))
         .build()
         .call()
-        .map_err(transport_error)?;
+        .map_err(|err| transport_error("stream", err))?;
     let status = response.status().as_u16();
     match status {
         206 if offset > 0 => {
@@ -594,7 +676,10 @@ fn download_single(
             }
         }
         200..=299 => offset = 0,
-        _ => bail!("Download failed (HTTP {status})."),
+        _ => {
+            log::warn!("download: stage=stream http_status={status}");
+            bail!("Download failed (HTTP {status}).")
+        }
     }
     let mut file = if offset > 0 {
         OpenOptions::new().append(true).open(part)?
@@ -627,7 +712,19 @@ fn download_single(
     Ok(())
 }
 
-fn transport_error(err: ureq::Error) -> anyhow::Error {
+fn transport_error(stage: &str, err: ureq::Error) -> anyhow::Error {
+    // Never log raw error strings: redirects may contain signed URLs.
+    let reason = match &err {
+        ureq::Error::Timeout(_) => "timeout".into(),
+        ureq::Error::Io(io) => format!("io_{:?}", io.kind()),
+        ureq::Error::HostNotFound => "dns".into(),
+        ureq::Error::ConnectionFailed => "connection_failed".into(),
+        ureq::Error::ConnectProxyFailed(_) | ureq::Error::InvalidProxyUrl => "proxy_failed".into(),
+        ureq::Error::Tls(_) | ureq::Error::Rustls(_) => "tls".into(),
+        ureq::Error::TooManyRedirects | ureq::Error::RedirectFailed => "redirect".into(),
+        _ => "transport".into(),
+    };
+    log::warn!("download: stage={stage} reason={reason}");
     match err {
         ureq::Error::RequireHttpsOnly(_) => anyhow!("Model downloads must use an https:// URL."),
         ureq::Error::Io(io) => anyhow::Error::new(io).context("Download failed"),
@@ -1239,7 +1336,7 @@ mod tests {
         );
         let cancel = AtomicBool::new(false);
         let options = options();
-        let agent = download_agent(&options);
+        let agent = download_agent(&options, &spec.url);
         let probe = probe(&agent, &spec.url).unwrap();
         download_ranged(
             &agent,
@@ -1272,6 +1369,66 @@ mod tests {
             gets
         );
         assert_eq!(fs::read(&spec.dest).unwrap(), bytes);
+    }
+
+    #[test]
+    fn local_download_bypasses_proxy() {
+        let agent = download_agent(&options(), "http://127.0.0.1:8000/test");
+        assert!(agent.config().proxy().is_none());
+    }
+
+    #[test]
+    #[ignore = "requires GETNOTIC_GGUF_URL and network access"]
+    fn probe_gguf_header() -> Result<()> {
+        let url = std::env::var("GETNOTIC_GGUF_URL")?;
+        let agent = download_agent(&Options::default(), &url);
+        let total = probe(&agent, &url)?.total_bytes.expect("model size");
+        let part = tempfile::NamedTempFile::new()?;
+        fetch_part(
+            &agent,
+            &url,
+            ByteRange {
+                index: 0,
+                start: 0,
+                end: 3,
+            },
+            total,
+            part.path(),
+            &AtomicU64::new(0),
+            &AtomicBool::new(false),
+        )?;
+        assert_eq!(fs::read(part.path())?, b"GGUF");
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_download_uses_enabled_connect_proxy_and_its_exceptions() {
+        let settings = |enabled: i32, port: i32| {
+            CFDictionary::from_CFType_pairs(&[
+                (
+                    CFString::new("HTTPSEnable"),
+                    CFNumber::from(enabled).as_CFType(),
+                ),
+                (
+                    CFString::new("HTTPSProxy"),
+                    CFString::new("127.0.0.1").as_CFType(),
+                ),
+                (CFString::new("HTTPSPort"), CFNumber::from(port).as_CFType()),
+                (
+                    CFString::new("ExceptionsList"),
+                    CFArray::from_CFTypes(&[CFString::new("*.example.test")]).as_CFType(),
+                ),
+            ])
+        };
+        assert!(macos_https_proxy(&settings(0, 8118)).is_none());
+        assert!(macos_https_proxy(&settings(1, 0)).is_none());
+        assert!(macos_https_proxy(&settings(1, 65536)).is_none());
+        let proxy = macos_https_proxy(&settings(1, 8118)).unwrap();
+        assert_eq!(proxy.protocol(), ureq::ProxyProtocol::Http);
+        assert_eq!(proxy.host(), "127.0.0.1");
+        assert_eq!(proxy.port(), 8118);
+        assert!(proxy.is_no_proxy(&"https://local.example.test/file".parse().unwrap()));
     }
 
     fn tar_gz(entries: &[(&str, &[u8])], links: &[(&str, &str)]) -> Vec<u8> {

@@ -540,6 +540,19 @@ impl LinkDownload {
             let language_page = page.downgrade();
             let tabs_page = page.downgrade();
             let web = view.web_tab;
+            // Tab::icon is icon-only; keep the icon and visible label in the same content row.
+            let kind_tab = |id: &'static str, icon: Ico, label: &'static str| {
+                Tab::new()
+                    .debug_selector(|| id.into())
+                    .aria_label(label)
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(Icon::new(icon).size(px(14.)))
+                            .child(label),
+                    )
+            };
             let lb = cx.lb();
             let language = Button::new("download-translation-target")
                 .ghost()
@@ -588,16 +601,15 @@ impl LinkDownload {
                         .gap(px(8.))
                         .child(
                             TabBar::new("download-kind")
-                                .segmented()
-                                .small()
+                                .pill()
                                 .self_start()
                                 .selected_index(usize::from(web))
-                                .child(
-                                    Tab::new()
-                                        .icon(Icon::new(Ico::Video))
-                                        .label(tr("Audio and video")),
-                                )
-                                .child(Tab::new().icon(Icon::new(Ico::Globe)).label(tr("Web page")))
+                                .child(kind_tab(
+                                    "download-media-tab",
+                                    Ico::Video,
+                                    tr("Audio and video"),
+                                ))
+                                .child(kind_tab("download-web-tab", Ico::Globe, tr("Web page")))
                                 .on_click(move |index, window, cx| {
                                     let _ = tabs_page.update(cx, |view, cx| {
                                         view.set_web_tab(*index == 1, window, cx)
@@ -1385,10 +1397,10 @@ impl LinkDownload {
         let install = tool.filter(|tool| tool.download_bytes() > 0);
         let data = self.data.read(cx);
         let missing: Vec<_> = if failure == Some(Failure::MissingModel) {
-            download::transcription_models(&data.settings)
-                .into_iter()
-                .filter(|id| !data.models.installed.contains(id))
-                .collect()
+            getnotic_engine::missing_model_downloads(
+                &download::transcription_models(&data.settings),
+                |id| data.models.installed.iter().any(|item| item == id),
+            )
         } else {
             Vec::new()
         };
@@ -1736,14 +1748,16 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let library = Library::open(LibraryPaths::new(root.path())).unwrap();
         let mut downloads = None;
-        let window = cx.add_window(|window, cx| {
-            gpui_kit::init(cx);
-            crate::theme::apply(false, None, cx);
-            let data = cx.new(|_| AppData::new(library, Settings::default()));
-            let page = cx.new(|cx| LinkDownload::new(data, window, cx));
-            downloads = Some(page.clone());
-            gpui_kit::component::Root::new(page, window, cx)
-        });
+        let window: gpui_kit::AnyWindowHandle = cx
+            .add_window(|window, cx| {
+                gpui_kit::init(cx);
+                crate::theme::apply(false, None, cx);
+                let data = cx.new(|_| AppData::new(library, Settings::default()));
+                let page = cx.new(|cx| LinkDownload::new(data, window, cx));
+                downloads = Some(page.clone());
+                gpui_kit::component::Root::new(page, window, cx)
+            })
+            .into();
         let mut view = gpui::VisualTestContext::from_window(window.into(), cx);
         list_table::assert_fills_pane(&mut view);
         assert!(view.debug_bounds("history-footer").is_none());
@@ -1976,16 +1990,21 @@ mod tests {
     fn viewing_failed_download_details_does_not_retry(cx: &mut gpui_kit::TestAppContext) {
         let root = tempfile::tempdir().unwrap();
         let library = Library::open(LibraryPaths::new(root.path())).unwrap();
-        let (window, page) = cx.update(|cx| {
+        cx.update(|cx| {
             gpui_kit::init(cx);
             cx.set_global(crate::theme::LbTheme(crate::theme::Palette::light()));
-            let data = cx.new(|_| AppData::new(library, Settings::default()));
-            data.update(cx, |data, cx| data.navigate(Section::Downloads, cx));
-            gpui_kit::open_window(Default::default(), cx, |window, cx| {
-                cx.new(|cx| LinkDownload::new(data, window, cx))
-            })
-            .unwrap()
         });
+        let mut page_result = None;
+        let window: gpui_kit::AnyWindowHandle = cx
+            .add_window(|window, cx| {
+                let data = cx.new(|_| AppData::new(library, Settings::default()));
+                data.update(cx, |data, cx| data.navigate(Section::Downloads, cx));
+                let page = cx.new(|cx| LinkDownload::new(data, window, cx));
+                page_result = Some(page.clone());
+                gpui_kit::component::Root::new(page, window, cx)
+            })
+            .into();
+        let page = page_result.unwrap();
         window
             .update(cx, |_, window, cx| {
                 page.update(cx, |this, cx| {
@@ -2012,21 +2031,73 @@ mod tests {
     }
 
     #[gpui::test]
+    fn download_tabs_show_labels_and_highlight_the_current_mode(cx: &mut gpui::TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let library = Library::open(LibraryPaths::new(root.path())).unwrap();
+        let mut page = None;
+        let window = cx.add_window(|window, cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+            crate::theme::apply(false, None, cx);
+            let data = cx.new(|_| AppData::new(library, Settings::default()));
+            let downloads = cx.new(|cx| LinkDownload::new(data, window, cx));
+            page = Some(downloads.clone());
+            gpui_kit::component::Root::new(downloads, window, cx)
+        });
+        let page = page.unwrap();
+        let mut view = gpui::VisualTestContext::from_window(window.into(), cx);
+        view.update(|window, cx| page.update(cx, |page, cx| page.open_add_dialog(window, cx)));
+        for dark in [false, true] {
+            view.update(|window, cx| crate::theme::apply(dark, Some(window), cx));
+            for (step, web) in [false, true, false].into_iter().enumerate() {
+                view.run_until_parked();
+                view.update(|window, cx| window.draw(cx).clear(cx));
+                let media = view.debug_bounds("download-media-tab").unwrap();
+                let capture = view.debug_bounds("download-web-tab").unwrap();
+                assert!(
+                    media.size.width > px(48.) && capture.size.width > px(48.),
+                    "{media:?} {capture:?}"
+                );
+                let (active, idle) = if web {
+                    (capture, media)
+                } else {
+                    (media, capture)
+                };
+                view.update(|window, cx| {
+                    assert_eq!(page.read(cx).web_tab, web);
+                    let scale = window.scale_factor();
+                    assert!(window.painted_quads().iter().any(|q| {
+                        q.background.as_solid() == Some(cx.lb().accent_fill)
+                            && q.bounds.contains(&active.scale(scale).center())
+                            && !q.bounds.contains(&idle.scale(scale).center())
+                    }));
+                });
+                if step < 2 {
+                    view.simulate_click(idle.center(), Default::default());
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
     fn add_dialog_only_queues_on_submit_and_preserves_invalid_lines(
         cx: &mut gpui_kit::TestAppContext,
     ) {
         let root = tempfile::tempdir().unwrap();
         let library = Library::open(LibraryPaths::new(root.path())).unwrap();
-        let (window, page) = cx.update(|cx| {
+        cx.update(|cx| {
             gpui_kit::init(cx);
             cx.set_global(crate::theme::LbTheme(crate::theme::Palette::light()));
+        });
+        let mut page_result = None;
+        let window = cx.add_window(|window, cx| {
             let data = cx.new(|_| AppData::new(library, Settings::default()));
             data.update(cx, |data, cx| data.navigate(Section::Downloads, cx));
-            gpui_kit::open_window(Default::default(), cx, |window, cx| {
-                cx.new(|cx| LinkDownload::new(data, window, cx))
-            })
-            .unwrap()
+            let page = cx.new(|cx| LinkDownload::new(data, window, cx));
+            page_result = Some(page.clone());
+            gpui_kit::component::Root::new(page, window, cx)
         });
+        let page = page_result.unwrap();
         window
             .update(cx, |_, window, cx| {
                 page.update(cx, |page, cx| {
